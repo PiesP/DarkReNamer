@@ -1485,9 +1485,15 @@ release campaign or human visual acceptance.
 
 ### GUI Apply, feedback and idle close diagnostic
 
-The `gui-apply-feedback` diagnostic uses a clean source-built bundle and the
-revision-3 owned-resource profile on the fixed 1366×768, 96-DPI, text-100,
-System/Korean, Light desktop. Run one process per declared case:
+The `gui-apply-feedback` diagnostic is currently held by both the GUI runner
+and the authenticated controller. See the
+[retained-root and launch requirements](SAFETY.md#owned-resources-v2-runner-environment)
+for the missing disposition and separate execution admission.
+
+The intended configuration uses a clean source-built bundle and the revision-3
+owned-resource profile on the fixed 1366×768, 96-DPI, text-100, System/Korean,
+Light desktop. This example records the planned invocation for one case once
+the hold has been lifted:
 
 ```bash
 python3 -I scripts/run-gui-regression.py \
