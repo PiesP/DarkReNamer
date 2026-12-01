@@ -2139,11 +2139,11 @@ source-bound Windows or release validation.
 ## Dependency policy
 
 `Cargo.lock` and `--locked` define reproducible application resolution. Exact
-manifest pins are reserved for the typed `windows` native-boundary dependency,
-whose updates require focused Windows
-validation. Other external dependencies use compatible requirements and remain
-fixed by the lockfile. Review changes with the Windows target graph before
-altering this policy:
+manifest pins cover the typed `windows` native-boundary bindings and the
+compiler-aligned `unicode-ident` scanner dependency. The Windows bindings
+require focused Windows validation. Other external dependencies use compatible
+requirements and remain fixed by the lockfile. Review changes with the Windows
+target graph before altering this policy:
 
 ```text
 cargo tree --locked --target x86_64-pc-windows-msvc -e features
