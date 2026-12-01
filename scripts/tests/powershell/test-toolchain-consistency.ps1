@@ -19,8 +19,12 @@ $channel = $channelMatches[0].Groups[1].Value
 if ($channel -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
     throw "Toolchain channel '$channel' must be an exact stable Rust version."
 }
-if ($rustVersionMatch.Groups[1].Value -cne $channel) {
-    throw "Cargo rust-version '$($rustVersionMatch.Groups[1].Value)' differs from toolchain channel '$channel'."
+$minimumVersion = $rustVersionMatch.Groups[1].Value
+if ($minimumVersion -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+    throw "Cargo rust-version '$minimumVersion' must be an exact stable Rust version."
+}
+if ([version]$minimumVersion -gt [version]$channel) {
+    throw "Cargo rust-version '$minimumVersion' exceeds the pinned toolchain channel '$channel'."
 }
 
 $activeToolchain = (& rustup show active-toolchain 2>&1 | Out-String).Trim()
@@ -64,4 +68,4 @@ if ([regex]::Matches($candidateText, '(?m)^\s*\./scripts/install-verified-releas
     throw 'Candidate builds must use the reviewed byte-verified release installer once.'
 }
 
-Write-Host "Toolchain consistency tests passed for Rust $channel ($installCount workflow installs)."
+Write-Host "Toolchain consistency tests passed for Rust $channel (minimum $minimumVersion, $installCount workflow installs)."

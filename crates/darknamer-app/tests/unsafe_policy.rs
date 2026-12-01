@@ -696,7 +696,7 @@ fn unicode_source_whitespace_does_not_end_line_comments() {
 
 #[test]
 fn identifier_table_matches_the_selected_compiler_lexer() {
-    // Rust 1.100.0's Cargo.lock resolves unicode-ident 1.0.24 (Unicode 17).
+    // Rust 1.100.1's Cargo.lock resolves unicode-ident 1.0.24 (Unicode 17).
     // rustc_lexer uses that crate for XID_Start and XID_Continue; std's
     // Unicode 18 character tables are a different contract. Recheck both
     // rustc_lexer and its lockfile whenever the compiler pin changes.
