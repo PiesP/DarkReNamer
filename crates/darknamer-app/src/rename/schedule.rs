@@ -304,6 +304,85 @@ mod tests {
     }
 
     #[test]
+    fn small_rename_graphs_replay_without_overwriting_an_entry()
+    -> Result<(), Box<dyn std::error::Error>> {
+        const PATHS: [&str; 5] = [
+            r"C:\work\a.txt",
+            r"C:\work\b.txt",
+            r"C:\work\c.txt",
+            r"C:\work\d.txt",
+            r"C:\work\spare.txt",
+        ];
+        let paths = PATHS.map(LegacyText::from);
+        let sources = [0_u32, 1, 2, 3]
+            .map(|id| (EntryId::new(id), EntryIdentity::new(1, u128::from(id) + 1)));
+        let mut backend = MemoryBackend::new();
+        let mut initial = BTreeMap::new();
+        for (index, (entry, identity)) in sources.into_iter().enumerate() {
+            backend = backend.with_file_identity(PATHS[index], identity);
+            initial.insert(paths[index].clone(), (entry, identity));
+        }
+
+        let mut checked = 0;
+        for mut assignment in 0..PATHS.len().pow(4) {
+            let destinations: [usize; 4] = std::array::from_fn(|_| {
+                let destination = assignment % PATHS.len();
+                assignment /= PATHS.len();
+                destination
+            });
+            if destinations
+                .iter()
+                .enumerate()
+                .any(|(source, &destination)| {
+                    source == destination || destinations[..source].contains(&destination)
+                })
+            {
+                continue;
+            }
+
+            let plan = build_plan(
+                &backend,
+                destinations
+                    .iter()
+                    .enumerate()
+                    .map(|(source, &destination)| {
+                        (
+                            sources[source].0.value(),
+                            PATHS[source].to_owned(),
+                            PATHS[destination].to_owned(),
+                        )
+                    }),
+            )?;
+            let schedule = build_schedule(&plan, &mut backend.clone()).map_err(|error| {
+                std::io::Error::other(format!("schedule failed for {destinations:?}: {error:?}"))
+            })?;
+            let mut occupied = initial.clone();
+            for step in schedule {
+                let route = (&step.source, &step.destination);
+                assert_eq!(
+                    occupied.remove(&step.source),
+                    Some((step.entry, step.identity)),
+                    "source identity for {destinations:?}: {route:?}"
+                );
+                assert_eq!(
+                    occupied.insert(step.destination.clone(), (step.entry, step.identity)),
+                    None,
+                    "destination occupied for {destinations:?}: {route:?}"
+                );
+            }
+            let expected = destinations
+                .into_iter()
+                .zip(sources)
+                .map(|(destination, entry)| (paths[destination].clone(), entry))
+                .collect();
+            assert_eq!(occupied, expected, "final entries for {destinations:?}");
+            checked += 1;
+        }
+        assert_eq!(checked, 53);
+        Ok(())
+    }
+
+    #[test]
     fn ten_thousand_independent_entries_keep_input_order() -> Result<(), Box<dyn std::error::Error>>
     {
         const COUNT: usize = 10_000;
