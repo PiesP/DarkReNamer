@@ -4144,6 +4144,44 @@ mod tests {
     }
 
     #[test]
+    fn localized_confirmation_keeps_canonically_equivalent_filenames_distinct()
+    -> Result<(), crate::rename::PlanError> {
+        use crate::i18n::{Language, with_language};
+
+        let names = [
+            ("각📁A.txt", "각📁B.txt"),
+            (
+                "\u{1100}\u{1161}\u{11A8}📁A.txt",
+                "\u{1100}\u{1161}\u{11A8}📁B.txt",
+            ),
+        ];
+        let path = |name| darknamer_core::LegacyText::from(format!(r"C:\work\{name}"));
+        let pairs = names.map(|(source, destination)| (path(source), path(destination)));
+        let baseline = with_language(Language::Korean, || confirmation_utf16_plan(&pairs))?;
+        assert_eq!(baseline.changed_count(), pairs.len());
+
+        for language in [Language::Korean, Language::English, Language::Japanese] {
+            with_language(language, || -> Result<(), crate::rename::PlanError> {
+                let plan = confirmation_utf16_plan(&pairs)?;
+                for full in [false, true] {
+                    let text = apply_confirmation_examples(&plan, full);
+                    for (source, destination) in names {
+                        assert!(text.contains(source), "{language:?}: {text}");
+                        assert!(text.contains(destination), "{language:?}: {text}");
+                    }
+                }
+                assert_eq!(plan, baseline, "{language:?}");
+                for (row, (source, destination)) in plan.rows().iter().zip(&pairs) {
+                    assert_eq!(row.source().units(), source.units());
+                    assert_eq!(row.destination().units(), destination.units());
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn confirmation_worst_case_two_rows_fit_native_details_without_path_mutation()
     -> Result<(), Box<dyn std::error::Error>> {
         let parent = {
