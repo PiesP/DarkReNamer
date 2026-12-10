@@ -248,11 +248,12 @@ the complete observed 64-bit size. Text comparator callers must also provide a
 total order. Sort permutations move complete rows and preserve the existing
 no-change, revision, budget and selection-identity behavior.
 
-This contract is the proposal in [#277](https://github.com/PiesP/DarkReNamer/issues/277).
-Its compatibility decision requires explicit maintainer admission before landing;
-passing regressions alone do not establish that admission. Exact emulation of
-the inconsistent original relation would need a separately specified deterministic
-algorithm and its own compatibility evidence, rather than standard `sort_by`.
+[#277](https://github.com/PiesP/DarkReNamer/issues/277) records the legacy
+compatibility question. The portable core implements the unsigned order from
+[#282](https://github.com/PiesP/DarkReNamer/pull/282). Any future change to that
+contract requires explicit maintainer admission. Exact emulation of the
+original relation would require a separately specified deterministic algorithm
+and its own compatibility evidence.
 
 ## Native Windows development
 
@@ -394,24 +395,12 @@ interpreter explicitly with the documented `-I` commands and record its identity
 
 ### Documentation-only CI routing
 
-CI may use a shorter path only when every change from the protected `master`
-commit to the checked-out PR or merge-queue tree is a modification of an
-existing ordinary file in this reviewed list: `README.ko.md`, `README.ja.md`,
-`docs/USER-GUIDE.md`, `docs/USER-GUIDE.ko.md`, or
-`docs/history/WINDOWS-ACCEPTANCE.md`. These files are linked from other
-documents and checked by the tracked-document inventory. VM evidence tooling
-also hashes tracked blobs for source binding; no current build, runtime, or
-release tool consumes their content as an input. Reassess their consumers before
-expanding the list or adding such a reader. `README.md`, `DEVELOPMENT.md`,
-`DISTRIBUTION.md`, safety and security policy, the document inventory, and
-uncertain documents stay on the full path.
-
-The classifier executes the policy from the protected base. It compares the
-complete trees, including all commits in a PR or merge group; a push compares
-its prior protected commit with the checked-out commit. Additions, deletions,
-renames, mode/type changes, missing history or policy, malformed results, and
-manual runs select the full path. The implementation PR itself takes that full
-path because its workflow and classifier change.
+The [protected CI workflow](.github/workflows/ci.yaml) uses the document list
+and comparison rules in [the classifier](scripts/classify-ci-docs.py).
+The [tooling registry](config/tooling-tests.json) provides the
+`ci-docs-classifier` test selection. Reassess build, runtime, release and
+evidence consumers before expanding the list or adding a reader for a file on
+it.
 
 On the documentation path, `pr-gate/quality` still checks the Rust-only source
 and tracked-document inventory. `pr-gate/security` still validates its pinned
