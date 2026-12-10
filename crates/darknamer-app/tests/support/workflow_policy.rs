@@ -263,7 +263,7 @@ if [[ "$base" =~ ^[0-9a-f]{40}$ && "$head" == "$EVENT_SHA" ]] &&
   trap 'rm -f "$policy" "$runtime" "$decision"' EXIT
   if git show "$base:scripts/classify-ci-docs.py" > "$policy" &&
      git show "$base:scripts/check-python-runtime.py" > "$runtime"; then
-    if "$DARKRENAMER_PYTHON" -I "$runtime" --exact 3.14.10 &&
+    if "$DARKRENAMER_PYTHON" -I "$runtime" --exact 3.14.11 &&
        "$DARKRENAMER_PYTHON" -I "$policy" "$base" "$head" > "$decision" &&
        cmp -s "$decision" <(printf true); then
       docs_only=true

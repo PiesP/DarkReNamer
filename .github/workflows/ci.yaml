@@ -38,7 +38,7 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           # Classification must not bootstrap from proposed-tree inputs.
-          python-version: '3.14.10'
+          python-version: '3.14.11'
           architecture: x64
           freethreaded: false
 
@@ -71,7 +71,7 @@ jobs:
             trap 'rm -f "$policy" "$runtime" "$decision"' EXIT
             if git show "$base:scripts/classify-ci-docs.py" > "$policy" &&
                git show "$base:scripts/check-python-runtime.py" > "$runtime"; then
-              if "$DARKRENAMER_PYTHON" -I "$runtime" --exact 3.14.10 &&
+              if "$DARKRENAMER_PYTHON" -I "$runtime" --exact 3.14.11 &&
                  "$DARKRENAMER_PYTHON" -I "$policy" "$base" "$head" > "$decision" &&
                  cmp -s "$decision" <(printf true); then
                 docs_only=true
