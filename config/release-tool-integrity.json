@@ -55,10 +55,10 @@
     },
     {
       "id": "cargo-deny",
-      "version": "0.22.2",
-      "archivePath": "cargo-deny-0.22.2-x86_64-pc-windows-msvc/cargo-deny.exe",
-      "url": "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.2/cargo-deny-0.22.2-x86_64-pc-windows-msvc.tar.gz",
-      "sha256": "da696b3647f5a661d599807cadb13ed120e56fb421ee3ef113082c274194572c"
+      "version": "0.22.3",
+      "archivePath": "cargo-deny-0.22.3-x86_64-pc-windows-msvc/cargo-deny.exe",
+      "url": "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-pc-windows-msvc.tar.gz",
+      "sha256": "244ce1116e926a0c16dec32fffcaac92f6580c14768c8609c3be6861291d724c"
     },
     {
       "id": "cargo-about",
