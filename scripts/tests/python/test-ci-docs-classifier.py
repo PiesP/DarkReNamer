@@ -97,9 +97,9 @@ class GitHistoryTests(unittest.TestCase):
             "assert sys.flags.isolated\n"
             "assert os.path.samefile(sys.executable, os.environ['DARKRENAMER_PYTHON'])\n"
             "assert os.environ['PYTHON_JIT'] == '0'\n"
-            "assert sys.argv[1:] == ['--exact', '3.14.10']\n"
+            "assert sys.argv[1:] == ['--exact', '3.14.11']\n"
         )
-        (self.root / ".python-version").write_text("3.14.10\n")
+        (self.root / ".python-version").write_text("3.14.11\n")
         (self.root / "docs" / "USER-GUIDE.md").write_text("initial\n")
         (self.root / "README.md").write_text("initial\n")
         self.base = self.commit()

@@ -121,7 +121,7 @@ fn ci_document_routing_preserves_required_gates_and_fails_closed() -> Result<(),
     workflow_policy::validate_ci_docs_routing()?;
     let original = include_str!("../../../.github/workflows/ci.yaml");
     for changed in [
-        original.replacen("python-version: '3.14.10'", "python-version-file: .python-version", 1),
+        original.replacen("python-version: '3.14.11'", "python-version-file: .python-version", 1),
         original.replacen(
             "      - name: Classify with protected policy\n",
             "      - name: Verify proposed runtime\n        run: python scripts/check-python-runtime.py\n\n      - name: Classify with protected policy\n",
@@ -133,7 +133,7 @@ fn ci_document_routing_preserves_required_gates_and_fails_closed() -> Result<(),
             1,
         ),
         original.replacen(
-            "\"$DARKRENAMER_PYTHON\" -I \"$runtime\" --exact 3.14.10 &&",
+            "\"$DARKRENAMER_PYTHON\" -I \"$runtime\" --exact 3.14.11 &&",
             "true &&",
             1,
         ),

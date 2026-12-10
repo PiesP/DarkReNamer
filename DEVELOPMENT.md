@@ -350,20 +350,20 @@ harness, build and toolchain inputs, and proof runner changes.
 
 ## Python tooling runtime
 
-The repository supports ordinary CPython 3.11 or newer for local tooling. Hosted
-Ubuntu and Windows Python consumers select the exact `.python-version` release
-with `actions/setup-python` before execution. The current CI selection is
-CPython 3.14.10, the [October 2026 security release](https://blog.python.org/2026/10/python-3152-31410-31318-31216-31118/).
-The [Actions runtime release](https://github.com/actions/python-versions/releases/tag/3.14.10-40336797752)
-has ordinary GIL-enabled Ubuntu 24.04 x64 and Windows x64 artifacts. This pin
-does not raise the local minimum; it also does not prove that an independently
-prepared VM or host uses the same interpreter.
+The repository supports ordinary CPython 3.11 or newer for local tooling.
+Hosted Ubuntu and Windows Python jobs use `actions/setup-python` to select
+[CPython 3.14.11](https://www.python.org/downloads/release/python-31411/).
+The [Actions runtime release](https://github.com/actions/python-versions/releases/tag/3.14.11-48195171397)
+has ordinary GIL-enabled Ubuntu 24.04 x64 and Windows x64 artifacts. The pin
+applies to hosted jobs. Independently prepared VMs and hosts require their own
+interpreter readback.
 
 Each hosted Python job runs `scripts/check-python-runtime.py` before its tools.
-The documentation classifier selects its explicit patched version without
-reading the proposed tree's version file, then extracts both the runtime check
-and classification policy from the protected base. Its runtime identity stays
-step-local; missing trusted inputs or failed verification select full checks.
+The documentation classifier selects an explicit version in the workflow, then
+extracts both the runtime check and classification policy from the protected
+base. Its runtime identity stays step-local. Missing trusted inputs or failed
+verification select full checks. The other hosted Python jobs select the
+matching exact release from `.python-version`.
 The JSON log records the executable, full version, build/compiler and OpenSSL,
 GIL and JIT state, and verifies the exact selected executable and patch. The
 selected absolute path is then carried as `DARKRENAMER_PYTHON`; the tooling
