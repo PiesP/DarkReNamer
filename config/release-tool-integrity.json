@@ -50,7 +50,7 @@
       },
       "lock": {
         "path": "config/cargo-audit-0.23.0-patched.lock",
-        "sha256": "22fbc1d9084b6488702448b3dfb88eae183f63bf139097a9ce07e0dfcbdf40bc"
+        "sha256": "42e8b75f58bd743e099fc93ca541b972a9f8b1e0d557b762ea1f779bf70cbce3"
       }
     },
     {

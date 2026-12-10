@@ -449,7 +449,8 @@ and reviewed source or Windows artifact identities. `cargo-audit` 0.23.0 is
 built from its SHA-256-pinned published crate with
 `config/cargo-audit-0.23.0-patched.lock`; the published lock includes the reviewed
 `rustls` and `rustls-webpki` versions. The patch selects `h2` 0.4.20,
-`rustix` 1.1.6, and `serde_json` 1.0.157.
+`rustix` 1.1.6, `serde_json` 1.0.157, `pin-project-lite` 0.2.19, and
+the Serde crates at 1.0.230.
 `scripts/build-patched-cargo-audit.py` verifies both inputs
 before extraction or execution and uses `cargo build --locked` with isolated
 Cargo state. CI, the scheduled audit, and the Windows candidate installer use
