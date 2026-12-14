@@ -2444,15 +2444,15 @@ fn stem_extension_units(item: &LegacyListItem) -> (&[u16], &[u16]) {
     if item.is_directory {
         return (&item.proposed_name.units[name_start..], &[] as &[u16]);
     }
-    item.proposed_name
-        .units
+    item.proposed_name.units[name_start..]
         .iter()
         .rposition(|unit| *unit == DOT)
         .map_or_else(
             || (&item.proposed_name.units[name_start..], &[] as &[u16]),
-            |index| {
+            |offset| {
+                let index = name_start + offset;
                 (
-                    &item.proposed_name.units[name_start..index.max(name_start)],
+                    &item.proposed_name.units[name_start..index],
                     &item.proposed_name.units[index..],
                 )
             },
