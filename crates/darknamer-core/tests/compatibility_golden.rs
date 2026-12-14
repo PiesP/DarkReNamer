@@ -104,6 +104,37 @@ fn stem_commands_discard_manual_path_prefix_like_get_name() {
 }
 
 #[test]
+fn stem_commands_ignore_dots_before_the_leaf_separator() {
+    let mut deleted = list(&[(r"C:\root\source.txt", false)]);
+    assert_eq!(deleted.manual_change(0, r"a.b\file"), Ok(true));
+    deleted.delete_extension();
+    assert_eq!(proposed(&deleted), ["file"]);
+
+    let mut replaced = list(&[(r"C:\root\source.txt", false)]);
+    assert_eq!(replaced.manual_change(0, r"a.b\file"), Ok(true));
+    assert!(
+        replaced
+            .replace_extension(&LegacyText::from(".new"))
+            .is_ok()
+    );
+    assert_eq!(proposed(&replaced), ["file.new"]);
+
+    let mut suffixed = list(&[(r"C:\root\source.txt", false)]);
+    assert_eq!(suffixed.manual_change(0, r"a.b\file"), Ok(true));
+    assert!(
+        suffixed
+            .suffix_before_extension(&LegacyText::from("-tail"))
+            .is_ok()
+    );
+    assert_eq!(proposed(&suffixed), ["file-tail"]);
+
+    let mut cleared = list(&[(r"C:\root\source.txt", false)]);
+    assert_eq!(cleared.manual_change(0, r"a.b\file"), Ok(true));
+    cleared.clear_name();
+    assert_eq!(proposed(&cleared), [""]);
+}
+
+#[test]
 fn complete_replace_prefix_and_pre_extension_suffix_match_name_commands() {
     let mut list = list(&[
         (r"C:\root\archive.tar.gz", false),
