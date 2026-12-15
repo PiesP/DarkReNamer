@@ -3343,6 +3343,23 @@ mod native_tests {
         }
     }
 
+    fn await_icon_class_entry(
+        window: HWND,
+        entered: &mpsc::Receiver<()>,
+        timeout: Duration,
+        context: &str,
+    ) -> io::Result<()> {
+        // An initial class submission can return Busy. Its retry needs the
+        // normal UI pump while the worker is waiting for a request.
+        let mut result = Err(mpsc::TryRecvError::Empty);
+        pump_icon_test_until(window, timeout, || {
+            result = entered.try_recv();
+            result != Err(mpsc::TryRecvError::Empty)
+        })
+        .map_err(|error| io::Error::other(format!("{context}: {error}")))?;
+        result.map_err(|error| io::Error::other(format!("{context}: {error}")))
+    }
+
     const ICON_TEST_ACK_MESSAGE: u32 = WM_APP + 0x60;
     const ICON_TEST_ACK_SUBCLASS: usize = 0xD4B0;
     const ICON_TEST_DESTROY_SUBCLASS: usize = 0xD4B1;
@@ -3889,9 +3906,12 @@ mod native_tests {
                 assert!(state.icon_cache.len() <= 256);
                 assert_eq!(state.rendered_rows[0].icon, I_IMAGENONE);
             }
-            entered_rx
-                .recv_timeout(Duration::from_secs(2))
-                .map_err(|_| io::Error::other("class query did not enter the worker"))?;
+            await_icon_class_entry(
+                window,
+                &entered_rx,
+                Duration::from_secs(2),
+                "class query did not enter the worker",
+            )?;
             assert_eq!(guardian.shared.pending_count(), 64);
             assert_ui_ack_while_icon_blocked(window)?;
             let list = try_app_state(window)
@@ -4072,9 +4092,12 @@ mod native_tests {
                 );
                 refresh_all_rows(state);
             }
-            entered_rx
-                .recv_timeout(Duration::from_secs(2))
-                .map_err(|_| io::Error::other("ordinary close icon lookup did not block"))?;
+            await_icon_class_entry(
+                window,
+                &entered_rx,
+                Duration::from_secs(2),
+                "ordinary close icon lookup did not block",
+            )?;
             let held_at = Instant::now();
             let close_requested_at = Instant::now();
             let close_request_after_entry = close_requested_at.duration_since(held_at);
@@ -4211,9 +4234,12 @@ mod native_tests {
                 assert_eq!(state.icon_unresolved_rows, 2);
             }
             let queue_deadline = Instant::now() + Duration::from_secs(2);
-            entered_rx
-                .recv_timeout(queue_deadline.saturating_duration_since(Instant::now()))
-                .map_err(|_| io::Error::other("first class query did not block"))?;
+            await_icon_class_entry(
+                window,
+                &entered_rx,
+                queue_deadline.saturating_duration_since(Instant::now()),
+                "first class query did not block",
+            )?;
             // The second render may find the request lock busy while the first
             // class enters the worker. Pump its normal UI demand retry before
             // checking the queue, while the first class remains gate-held.
@@ -4291,15 +4317,12 @@ mod native_tests {
                         refresh_all_rows(state);
                         state.list_window
                     };
-                    // A busy first submit is retried by the ordinary UI poll.
-                    // Keep servicing that poll while awaiting the real worker
-                    // entry, under the original two-second bound.
-                    pump_icon_test_until(nested, Duration::from_secs(2), || {
-                        nested_rx.try_recv().is_ok()
-                    })
-                    .map_err(|error| {
-                        io::Error::other(format!("nested class query did not block: {error}"))
-                    })?;
+                    await_icon_class_entry(
+                        nested,
+                        &nested_rx,
+                        Duration::from_secs(2),
+                        "nested class query did not block",
+                    )?;
                     ICON_TEST_DESTROY_BUSY.with(|observed| observed.set(false));
                     // SAFETY: the test owns this live child; the exact
                     // subclass removes itself in its WM_NCDESTROY callback.
@@ -4759,8 +4782,13 @@ mod native_tests {
                     .preference_persistence
                     .submit_columns(state.column_states)?;
             }
+            await_icon_class_entry(
+                window,
+                &icon_entered_rx,
+                Duration::from_secs(5),
+                "held icon worker did not enter",
+            )?;
             for (label, receiver) in [
-                ("icon", icon_entered_rx),
                 ("import", import_entered_rx),
                 ("apply", apply_entered_rx),
                 ("preferences", preferences_entered_rx),
