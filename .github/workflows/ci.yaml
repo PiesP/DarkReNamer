@@ -139,6 +139,21 @@ jobs:
             exit 1
           fi
 
+      # Pin the same reviewed master revision for both jobs and all retries.
+      - &stage-lint-preparer
+        name: Read the reviewed linter preparer
+        if: ${{ !cancelled() && steps.verify-python.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $helper = Join-Path $env:RUNNER_TEMP 'prepare-tooling-linter.py'
+          $revision = '7055d3ed1fcac03d99982bc4d0f42378704a9620'
+          Write-Host "Linter preparer revision: $revision"
+          git fetch --no-tags --depth=1 origin $revision
+          if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the protected linter source.' }
+          git show "${revision}:scripts/prepare-tooling-linter.py" > $helper
+          if ($LASTEXITCODE -ne 0) { throw 'The protected linter preparer is missing.' }
+          "DARKRENAMER_LINT_PREPARER=$helper" >> $env:GITHUB_ENV
+
       - name: Test tooling
         if: ${{ !cancelled() && steps.inventory.outcome == 'success' && steps.verify-python.outcome == 'success' && (needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
         shell: pwsh
@@ -271,6 +286,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Selected Python runtime verification failed.' }
           "DARKRENAMER_PYTHON=$env:DARKRENAMER_PYTHON" >> $env:GITHUB_ENV
           'PYTHON_JIT=0' >> $env:GITHUB_ENV
+
+      - *stage-lint-preparer
 
       - name: Test tooling
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.verify-python.outcome == 'success' && (needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}

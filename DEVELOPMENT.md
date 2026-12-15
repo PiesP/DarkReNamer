@@ -257,9 +257,10 @@ and its own compatibility evidence.
 
 ## Native Windows development
 
-Install Git, PowerShell 7.4 or newer, Python 3.11 or newer, and rustup. The tooling
-runner invokes `python` on Windows, so that command must resolve to a usable
-Python installation. Check its path and version in PowerShell:
+Install Git, Python 3.11 or newer and rustup. The default Windows gate includes
+[tooling source lint](#tooling-source-lint), which requires Windows x64 and
+PowerShell 7.4.6 or newer. The tooling runner invokes `python` on Windows.
+Check its path and version in PowerShell.
 
 ```powershell
 Get-Command python -CommandType Application | Select-Object -First 1 -ExpandProperty Source
@@ -289,8 +290,9 @@ in `SAFETY.md`.
 ## Portable checks on Linux or WSL
 
 Install Git, PowerShell 7.4 or newer, and Python 3.11 or newer in addition to the
-pinned Rust toolchain. The tooling runner invokes `python3` on Linux/WSL. Check
-its path and version:
+pinned Rust toolchain. The default gate includes [tooling source lint](#tooling-source-lint),
+which requires x86-64 Linux with glibc. The tooling runner invokes `python3`
+on Linux and WSL. Check its path and version.
 
 ```bash
 command -v python3
@@ -700,6 +702,31 @@ either the staged `ruff` executable or the staged
 `PSScriptAnalyzer/PSScriptAnalyzer.psd1` manifest. Preparation only writes to
 the supplied destination. Run the offline fixture checks with
 `./scripts/test-tooling.ps1 -Id tooling-linter-preparation`.
+
+### Tooling source lint
+
+Both the Current and All selections run `source-lint`. To run it alone, use
+`./scripts/test-tooling.ps1 -Id source-lint` on the target platform. Each run
+uses a fresh temporary directory. Set `DARKRENAMER_LINT_ARCHIVE` to the
+reviewed local archive to work offline. Otherwise this test downloads the
+pinned archive. Listing the registry and selecting unrelated tests stay offline
+with respect to these tools.
+
+- Linux x64 with glibc runs Ruff on all tracked Python files under `scripts/`.
+  It checks undefined names, exports and locals (F821, F822, F823) against
+  Python 3.11 with isolated settings and inline ignores disabled.
+- Windows x64 requires PowerShell 7.4.6 or newer for this test. PSScriptAnalyzer
+  checks all tracked PowerShell scripts and modules under `scripts/` for parse
+  errors, misleading backticks, possible assignment and redirection mistakes,
+  and default values on mandatory parameters. Suppressed results count too.
+
+These scopes include tooling tests and generated script entrypoints. They
+exclude unexpanded templates, C# files, embedded C# and workflow snippets.
+Each platform first requires the expected diagnostic from a malformed fixture.
+The [CI jobs](.github/workflows/ci.yaml) share one preparer revision. Land and
+verify changes to the helper on master before updating the job pin and
+the [workflow policy test](crates/darknamer-app/tests/support/workflow_policy.rs).
+Check the actual source counts and control diagnostics in both job logs.
 
 ## Tooling command ownership
 

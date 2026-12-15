@@ -132,6 +132,7 @@ function Assert-FailsWith {
 
 $listed = Invoke-RegistryFixture -Root $repositoryRoot -Arguments @('-List')
 Assert-True ($listed.exitCode -eq 0) "Repository registry failed discovery: $($listed.stderr)"
+Assert-True ($listed.stdout -match '\bsource-lint\b') 'Current must select source-lint on this platform.'
 
 $roots = [Collections.Generic.List[string]]::new()
 try {
