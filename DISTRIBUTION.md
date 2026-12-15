@@ -346,6 +346,39 @@ the variable; it is not a claim that independent EXE or PDB builds are
 byte-for-byte reproducible. VM-Automated validation remains separate from
 packaging validation. The release scope does not claim power-loss durability.
 
+### Reproducibility and SBOM identity
+
+Keep a fresh UUID for each CycloneDX document. [CycloneDX 1.5](https://cyclonedx.org/docs/1.5/json/#serialNumber)
+recommends a distinct serial even when two documents have the same contents.
+A UUID derived solely from source would reuse that identity. Including the
+run and attempt would still produce different bytes on independent runs.
+
+Defer a mandatory second compilation in the candidate workflow. Comparing
+two clean builds of one revision could reveal nondeterministic output.
+[Five Windows candidates](https://github.com/PiesP/DarkReNamer/issues/321#issuecomment-7718285048)
+took 53.59–67 seconds per product release build (median 60 seconds) in
+476–641 second jobs. Those runs used different revisions. The incremental
+cost of a clean repeat and the frequency of byte differences remain unknown.
+
+A [paired WSL cross-build](https://github.com/PiesP/DarkReNamer/issues/321#issuecomment-7719353026)
+used `4f20cf61`, the same absolute paths and two clean targets. Both
+PE timestamps matched the commit time.
+The EXEs differed in eight bytes, all in the CodeView PDB identifier.
+The PDBs contained different compiler-generated Natvis paths. Keep each
+binary paired with its original symbols. This observation applies to that
+cross-toolchain and does not establish hosted Windows reproducibility.
+
+Before requiring a match, compare two clean targets with the same source,
+Rust toolchain, linker, SDK, path mapping, flags and source time. Record
+elapsed times and hashes separately for the EXE, PDB, symbols ZIP, SBOM
+and both published packages. The outer ZIP entries use fixed timestamps,
+but both packages contain a handoff identifying the run and attempt. The
+support package also includes the SBOM and nested symbols archive. A
+package difference alone cannot identify a compiler difference.
+
+Keep this comparison at candidate creation. Promotion verifies and uses
+the approved immutable files without rebuilding them.
+
 ## Immutable release promotion
 
 After inspecting the candidate, create the version tag on that exact `master`
