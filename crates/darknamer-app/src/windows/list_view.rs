@@ -8325,3 +8325,58 @@ mod native_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{RenderedRow, changed_column_mask};
+    use crate::NATIVE_STATUS_COLUMN_INDEX;
+    use crate::icon_cache::IconCacheKey;
+    use darknamer_core::LegacyText;
+
+    fn rendered_test_row(label: &str, icon: i32) -> RenderedRow {
+        RenderedRow {
+            values: core::array::from_fn(|column| LegacyText::from(format!("{label}-{column}"))),
+            icon,
+            icon_key: IconCacheKey::FileWithoutExtension,
+            icon_resolved: true,
+        }
+    }
+
+    #[test]
+    fn listview_diff_marks_only_the_changed_cell_or_icon() {
+        let original = rendered_test_row("row", 7);
+        let mut proposal = original.clone();
+        proposal.values[1] = LegacyText::from("changed");
+        assert_eq!(changed_column_mask(&original, &proposal), 1 << 1);
+
+        let mut status = original.clone();
+        status.values[NATIVE_STATUS_COLUMN_INDEX] = LegacyText::from("차단: 충돌");
+        assert_eq!(
+            changed_column_mask(&original, &status),
+            1 << NATIVE_STATUS_COLUMN_INDEX
+        );
+
+        let mut icon = original.clone();
+        icon.icon = 8;
+        assert_eq!(changed_column_mask(&original, &icon), 1);
+        assert_eq!(changed_column_mask(&original, &original), 0);
+    }
+
+    #[test]
+    fn listview_diff_for_ten_thousand_rows_has_one_native_row_update() {
+        let old = (0..10_000)
+            .map(|index| rendered_test_row(&format!("row-{index}"), 1))
+            .collect::<Vec<_>>();
+        let mut new = old.clone();
+        new[7_654].values[1] = LegacyText::from("one changed proposal");
+
+        let updates = old
+            .iter()
+            .zip(&new)
+            .filter(|(old, new)| changed_column_mask(old, new) != 0)
+            .collect::<Vec<_>>();
+
+        assert_eq!(updates.len(), 1);
+        assert_eq!(changed_column_mask(updates[0].0, updates[0].1), 1 << 1);
+    }
+}

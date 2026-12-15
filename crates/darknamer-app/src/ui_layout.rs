@@ -2103,3 +2103,196 @@ pub(crate) const NATIVE_STATUS_COLUMN_INDEX: usize = COLUMNS.len();
 /// Total columns rendered by the native report ListView.
 #[cfg(any(windows, test))]
 pub(crate) const NATIVE_LIST_COLUMN_COUNT: usize = COLUMNS.len() + 1;
+
+#[cfg(test)]
+mod tests {
+    use super::{LayoutRect, calculate_header_chrome, calculate_menu_bottom_edge};
+
+    #[test]
+    fn header_chrome_owns_one_bottom_line_and_unique_internal_dividers() {
+        let chrome = calculate_header_chrome(
+            LayoutRect {
+                x: 0,
+                y: 0,
+                width: 500,
+                height: 28,
+            },
+            &[100, 250, 250, 400],
+        );
+        assert_eq!(
+            chrome.bottom_line,
+            LayoutRect {
+                x: 0,
+                y: 27,
+                width: 500,
+                height: 1,
+            }
+        );
+        assert_eq!(
+            chrome.gutter,
+            LayoutRect {
+                x: 400,
+                y: 0,
+                width: 100,
+                height: 27,
+            }
+        );
+        assert_eq!(
+            chrome.item_dividers,
+            vec![
+                LayoutRect {
+                    x: 99,
+                    y: 0,
+                    width: 1,
+                    height: 27,
+                },
+                LayoutRect {
+                    x: 249,
+                    y: 0,
+                    width: 1,
+                    height: 27,
+                },
+            ]
+        );
+
+        let clipped = calculate_header_chrome(
+            LayoutRect {
+                x: 0,
+                y: 0,
+                width: 300,
+                height: 28,
+            },
+            &[100, 250, 400],
+        );
+        assert_eq!(clipped.gutter.width, 0);
+        assert_eq!(
+            clipped
+                .item_dividers
+                .iter()
+                .map(|divider| divider.x)
+                .collect::<Vec<_>>(),
+            vec![99, 249]
+        );
+    }
+
+    #[test]
+    fn menu_bottom_edge_matches_observed_window_coordinates() {
+        let edge = calculate_menu_bottom_edge(
+            LayoutRect {
+                x: 300,
+                y: 200,
+                width: 1_158,
+                height: 1_088,
+            },
+            LayoutRect {
+                x: 313,
+                y: 250,
+                width: 1_132,
+                height: 46,
+            },
+        );
+
+        assert_eq!(
+            edge,
+            Some(LayoutRect {
+                x: 13,
+                y: 96,
+                width: 1_132,
+                height: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn menu_bottom_edge_clamps_horizontally_and_rejects_invalid_geometry() {
+        let window = LayoutRect {
+            x: 100,
+            y: 200,
+            width: 300,
+            height: 200,
+        };
+        assert_eq!(
+            calculate_menu_bottom_edge(
+                window,
+                LayoutRect {
+                    x: 50,
+                    y: 220,
+                    width: 400,
+                    height: 30,
+                },
+            ),
+            Some(LayoutRect {
+                x: 0,
+                y: 50,
+                width: 300,
+                height: 1,
+            })
+        );
+
+        for (invalid_window, invalid_menu) in [
+            (
+                LayoutRect { width: 0, ..window },
+                LayoutRect {
+                    x: 120,
+                    y: 220,
+                    width: 100,
+                    height: 30,
+                },
+            ),
+            (
+                window,
+                LayoutRect {
+                    x: 500,
+                    y: 220,
+                    width: 100,
+                    height: 30,
+                },
+            ),
+            (
+                window,
+                LayoutRect {
+                    x: 120,
+                    y: 170,
+                    width: 100,
+                    height: 30,
+                },
+            ),
+            (
+                window,
+                LayoutRect {
+                    x: 120,
+                    y: 390,
+                    width: 100,
+                    height: 10,
+                },
+            ),
+            (
+                LayoutRect {
+                    x: i32::MAX - 10,
+                    width: 20,
+                    ..window
+                },
+                LayoutRect {
+                    x: i32::MAX - 5,
+                    y: 220,
+                    width: 10,
+                    height: 30,
+                },
+            ),
+            (
+                window,
+                LayoutRect {
+                    x: 120,
+                    y: i32::MAX - 5,
+                    width: 100,
+                    height: 10,
+                },
+            ),
+        ] {
+            assert_eq!(
+                calculate_menu_bottom_edge(invalid_window, invalid_menu),
+                None
+            );
+        }
+    }
+}
