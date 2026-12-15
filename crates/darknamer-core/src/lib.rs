@@ -404,6 +404,15 @@ pub enum ProposalMutationError {
         /// Maximum accepted UTF-16 code-unit count.
         maximum_units: usize,
     },
+    /// One appended destination parent would exceed the model limit.
+    ParentBudgetExceeded {
+        /// Zero-based row whose result exceeded the limit.
+        row: usize,
+        /// Exact requested UTF-16 code-unit count.
+        requested_units: usize,
+        /// Maximum accepted UTF-16 code-unit count.
+        maximum_units: usize,
+    },
     /// All proposed names together would exceed the model budget.
     AggregateBudgetExceeded {
         /// Exact requested UTF-16 code-unit count at rejection.
@@ -435,6 +444,14 @@ impl fmt::Display for ProposalMutationError {
             } => write!(
                 formatter,
                 "proposal row {row} requires {requested_units} UTF-16 units; maximum is {maximum_units}"
+            ),
+            Self::ParentBudgetExceeded {
+                row,
+                requested_units,
+                maximum_units,
+            } => write!(
+                formatter,
+                "destination parent on row {row} requires {requested_units} UTF-16 units (maximum {maximum_units})"
             ),
             Self::AggregateBudgetExceeded {
                 requested_units,
@@ -906,9 +923,9 @@ impl LegacyList {
     ///
     /// # Errors
     ///
-    /// Returns [`ProposalMutationError`] if the appended proposal would exceed
-    /// a name budget, checked size arithmetic overflows, or staging allocation
-    /// fails. The list remains unchanged on error.
+    /// Returns [`ProposalMutationError`] under the same conditions as
+    /// [`LegacyList::append_batch_indexed`]. Skipped duplicates are not
+    /// revalidated. The list remains unchanged on error.
     pub fn append(&mut self, item: LegacyListItem) -> Result<bool, ProposalMutationError> {
         self.append_by(item, LegacyText::case_insensitive_cmp)
     }
@@ -936,9 +953,9 @@ impl LegacyList {
     ///
     /// # Errors
     ///
-    /// Returns [`ProposalMutationError`] if any appended proposal would exceed
-    /// a name budget, checked size arithmetic overflows, or staging allocation
-    /// fails. The list remains unchanged on error.
+    /// Returns [`ProposalMutationError`] under the same conditions as
+    /// [`LegacyList::append_batch_indexed`]. Skipped duplicates are not
+    /// revalidated. The list remains unchanged on error.
     pub fn append_batch(
         &mut self,
         items: impl IntoIterator<Item = LegacyListItem>,
@@ -954,9 +971,9 @@ impl LegacyList {
     ///
     /// # Errors
     ///
-    /// Returns [`ProposalMutationError`] if any appended proposal would exceed
-    /// a name budget, checked size arithmetic overflows, or staging allocation
-    /// fails. Duplicate-only batches succeed without revalidating skipped rows.
+    /// Returns [`ProposalMutationError`] under the same conditions as
+    /// [`LegacyList::append_batch_indexed`]. Duplicate-only batches succeed
+    /// without revalidating skipped rows.
     /// The list remains unchanged on error.
     pub fn append_batch_by<F>(
         &mut self,
@@ -995,6 +1012,10 @@ impl LegacyList {
     /// before this batch. Consequently, equal paths within the batch remain
     /// present and retain legacy reverse-equal order. All fallible staging is
     /// completed before either the list or index gains logical content.
+    /// Only accepted rows are validated, in their final append order. Each
+    /// proposed name must fit [`MAX_PROPOSED_NAME_UTF16_UNITS`] and each
+    /// destination parent must fit [`MAX_DESTINATION_PARENT_UTF16_UNITS`].
+    /// Aggregate name and planned-path budgets also apply.
     ///
     /// # Errors
     ///
@@ -1067,6 +1088,14 @@ impl LegacyList {
                 .checked_add(batch_row)
                 .ok_or(ProposalMutationError::ArithmeticOverflow)?;
             validate_proposal_units(row, item.proposed_name().len())?;
+            let parent_units = item.destination_parent().len();
+            validate_destination_parent_units(parent_units).map_err(|_| {
+                ProposalMutationError::ParentBudgetExceeded {
+                    row,
+                    requested_units: parent_units,
+                    maximum_units: MAX_DESTINATION_PARENT_UTF16_UNITS,
+                }
+            })?;
             requested_units = requested_units
                 .checked_add(item.proposed_name().len())
                 .ok_or(ProposalMutationError::ArithmeticOverflow)?;

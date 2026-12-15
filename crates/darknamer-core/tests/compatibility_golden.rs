@@ -1170,6 +1170,58 @@ fn duplicate_only_batch_succeeds_at_the_exact_planned_path_budget() {
 }
 
 #[test]
+fn append_enforces_the_destination_parent_limit_before_committing_the_batch() {
+    let parent = "z".repeat(MAX_DESTINATION_PARENT_UTF16_UNITS);
+    let mut list = LegacyList::new();
+    let mut index = LegacyAppendIndex::new(LegacyText::case_insensitive_cmp);
+    assert_eq!(
+        list.append_indexed(&mut index, item(&format!(r"{parent}\a"), false)),
+        Ok(true)
+    );
+    assert!(
+        list.reset_destination_parents()
+            .is_ok_and(|rows| rows.is_empty())
+    );
+
+    let before = list.clone();
+    let valid = item(r"C:\incoming\b", false);
+    let oversized = item(&format!(r"{parent}z\c"), false);
+    let result = list.append_batch_indexed(&mut index, [oversized, valid.clone()]);
+    assert_eq!(
+        result,
+        Err(ProposalMutationError::ParentBudgetExceeded {
+            row: 2,
+            requested_units: MAX_DESTINATION_PARENT_UTF16_UNITS + 1,
+            maximum_units: MAX_DESTINATION_PARENT_UTF16_UNITS,
+        })
+    );
+    assert_eq!(list, before);
+    assert_eq!(
+        list.proposed_name_utf16_units(),
+        before.proposed_name_utf16_units()
+    );
+    assert_eq!(
+        list.planned_path_utf16_units(),
+        before.planned_path_utf16_units()
+    );
+    assert_eq!(list.append_indexed(&mut index, valid), Ok(true));
+}
+
+#[test]
+fn append_skips_existing_duplicates_before_validating_the_parent() {
+    let mut list = list(&[(r"C:\existing\a", false)]);
+    let parent = "x".repeat(MAX_DESTINATION_PARENT_UTF16_UNITS + 1);
+    let duplicate = item(&format!(r"{parent}\a"), false);
+    assert_eq!(
+        list.append_batch_by([duplicate], |left, right| {
+            left.units().last().cmp(&right.units().last())
+        }),
+        Ok(0)
+    );
+    assert_eq!(list.items().len(), 1);
+}
+
+#[test]
 fn oversized_appended_name_is_rejected_atomically() {
     let mut list = list(&[(r"C:\existing\ok.txt", false)]);
     let before = list.clone();
