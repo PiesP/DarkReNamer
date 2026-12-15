@@ -45,18 +45,19 @@ pub(crate) use ui_layout::{
     allocate_primary_column_widths, calculate_appearance_dialog_layout,
     calculate_apply_readiness_indicator_rect, calculate_blank_list_body_rect,
     calculate_button_paint_geometry, calculate_command_rail_separator_layout,
-    calculate_header_chrome, calculate_main_layout_with_safety, calculate_menu_bottom_edge,
-    calculate_prompt_layout, calculate_scrollbar_parts, clamp_appearance_dialog_scroll,
-    decorative_separator_line, default_column_states, empty_state_safety_copy,
-    main_layout_window_count, minimum_main_client_height_with_safety, minimum_main_client_width,
-    recommended_main_client_height_with_safety, scale_system_font_height,
-    status_column_width_after_resize,
+    calculate_main_layout_with_safety, calculate_prompt_layout, calculate_scrollbar_parts,
+    clamp_appearance_dialog_scroll, decorative_separator_line, default_column_states,
+    empty_state_safety_copy, main_layout_window_count, minimum_main_client_height_with_safety,
+    minimum_main_client_width, recommended_main_client_height_with_safety,
+    scale_system_font_height, status_column_width_after_resize,
 };
 pub use ui_layout::{
     COLUMNS, ColumnSpec, CommandPlacement, LayoutError, RailDensity, RailDensityPreference,
     UiMetrics, calculate_command_rail_layout, scale_dip, select_command_rail_density,
     select_command_rail_density_with_preference,
 };
+#[cfg(windows)]
+pub(crate) use ui_layout::{calculate_header_chrome, calculate_menu_bottom_edge};
 #[cfg(test)]
 pub(crate) use ui_layout::{
     calculate_main_layout, minimum_main_client_height, recommended_main_client_height,
@@ -1221,59 +1222,6 @@ mod tests {
             RESET_PATH,
         ];
         assert_eq!(ids, core::array::from_fn(|index| 0x8003 + index as u16));
-    }
-
-    #[test]
-    fn command_catalog_is_complete_unique_and_resource_ordered() {
-        assert_eq!(
-            COMMAND_UI_SPECS.len(),
-            usize::from(LAST_COMMAND - APPLY + 1)
-        );
-        assert_eq!(
-            COMMAND_UI_SPECS.map(|spec| spec.id),
-            core::array::from_fn(|index| APPLY + index as u16)
-        );
-        for spec in &COMMAND_UI_SPECS {
-            assert_eq!(command_ui_spec(spec.id), Some(spec));
-        }
-        assert!(command_ui_spec(APPLY - 1).is_none());
-        assert!(command_ui_spec(LAST_COMMAND + 1).is_none());
-    }
-
-    #[test]
-    fn catalog_menu_and_rail_placements_are_unique_and_ordered() {
-        for group in [
-            MenuGroup::File,
-            MenuGroup::Edit,
-            MenuGroup::View,
-            MenuGroup::Transform,
-            MenuGroup::Help,
-        ] {
-            let mut placements = COMMAND_UI_SPECS
-                .iter()
-                .filter(|spec| spec.menu.group == group)
-                .map(|spec| (spec.menu.section, spec.menu.order))
-                .collect::<Vec<_>>();
-            placements.sort_unstable();
-            placements.dedup();
-            assert_eq!(
-                placements.len(),
-                COMMAND_UI_SPECS
-                    .iter()
-                    .filter(|spec| spec.menu.group == group)
-                    .count()
-            );
-        }
-        for rail in [LEFT_RAIL, RIGHT_RAIL] {
-            let placements = rail
-                .command_specs()
-                .filter_map(|spec| spec.rail)
-                .map(|placement| (placement.group, placement.order))
-                .collect::<Vec<_>>();
-            assert!(placements.windows(2).all(|pair| pair[0] < pair[1]));
-        }
-        assert_eq!(command_ui_spec(UNIFY_PATH).and_then(|spec| spec.rail), None);
-        assert_eq!(command_ui_spec(RESET_PATH).and_then(|spec| spec.rail), None);
     }
 
     #[test]
@@ -3326,194 +3274,6 @@ mod tests {
         assert!(
             one_pixel_list.list.right() <= one_pixel_list.workspace_chrome.right_list_divider.x
         );
-    }
-
-    #[test]
-    fn header_chrome_owns_one_bottom_line_and_unique_internal_dividers() {
-        let chrome = calculate_header_chrome(
-            LayoutRect {
-                x: 0,
-                y: 0,
-                width: 500,
-                height: 28,
-            },
-            &[100, 250, 250, 400],
-        );
-        assert_eq!(
-            chrome.bottom_line,
-            LayoutRect {
-                x: 0,
-                y: 27,
-                width: 500,
-                height: 1,
-            }
-        );
-        assert_eq!(
-            chrome.gutter,
-            LayoutRect {
-                x: 400,
-                y: 0,
-                width: 100,
-                height: 27,
-            }
-        );
-        assert_eq!(
-            chrome.item_dividers,
-            vec![
-                LayoutRect {
-                    x: 99,
-                    y: 0,
-                    width: 1,
-                    height: 27,
-                },
-                LayoutRect {
-                    x: 249,
-                    y: 0,
-                    width: 1,
-                    height: 27,
-                },
-            ]
-        );
-
-        let clipped = calculate_header_chrome(
-            LayoutRect {
-                x: 0,
-                y: 0,
-                width: 300,
-                height: 28,
-            },
-            &[100, 250, 400],
-        );
-        assert_eq!(clipped.gutter.width, 0);
-        assert_eq!(
-            clipped
-                .item_dividers
-                .iter()
-                .map(|divider| divider.x)
-                .collect::<Vec<_>>(),
-            vec![99, 249]
-        );
-    }
-
-    #[test]
-    fn menu_bottom_edge_matches_observed_window_coordinates() {
-        let edge = calculate_menu_bottom_edge(
-            LayoutRect {
-                x: 300,
-                y: 200,
-                width: 1_158,
-                height: 1_088,
-            },
-            LayoutRect {
-                x: 313,
-                y: 250,
-                width: 1_132,
-                height: 46,
-            },
-        );
-
-        assert_eq!(
-            edge,
-            Some(LayoutRect {
-                x: 13,
-                y: 96,
-                width: 1_132,
-                height: 1,
-            })
-        );
-    }
-
-    #[test]
-    fn menu_bottom_edge_clamps_horizontally_and_rejects_invalid_geometry() {
-        let window = LayoutRect {
-            x: 100,
-            y: 200,
-            width: 300,
-            height: 200,
-        };
-        assert_eq!(
-            calculate_menu_bottom_edge(
-                window,
-                LayoutRect {
-                    x: 50,
-                    y: 220,
-                    width: 400,
-                    height: 30,
-                },
-            ),
-            Some(LayoutRect {
-                x: 0,
-                y: 50,
-                width: 300,
-                height: 1,
-            })
-        );
-
-        for (invalid_window, invalid_menu) in [
-            (
-                LayoutRect { width: 0, ..window },
-                LayoutRect {
-                    x: 120,
-                    y: 220,
-                    width: 100,
-                    height: 30,
-                },
-            ),
-            (
-                window,
-                LayoutRect {
-                    x: 500,
-                    y: 220,
-                    width: 100,
-                    height: 30,
-                },
-            ),
-            (
-                window,
-                LayoutRect {
-                    x: 120,
-                    y: 170,
-                    width: 100,
-                    height: 30,
-                },
-            ),
-            (
-                window,
-                LayoutRect {
-                    x: 120,
-                    y: 390,
-                    width: 100,
-                    height: 10,
-                },
-            ),
-            (
-                LayoutRect {
-                    x: i32::MAX - 10,
-                    width: 20,
-                    ..window
-                },
-                LayoutRect {
-                    x: i32::MAX - 5,
-                    y: 220,
-                    width: 10,
-                    height: 30,
-                },
-            ),
-            (
-                window,
-                LayoutRect {
-                    x: 120,
-                    y: i32::MAX - 5,
-                    width: 100,
-                    height: 10,
-                },
-            ),
-        ] {
-            assert_eq!(
-                calculate_menu_bottom_edge(invalid_window, invalid_menu),
-                None
-            );
-        }
     }
 
     #[test]

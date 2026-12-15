@@ -921,3 +921,64 @@ pub fn command_enabled(id: CommandId, row_count: usize, selected_count: usize) -
         CommandEnableRule::Never => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        APPLY, COMMAND_UI_SPECS, LAST_COMMAND, LEFT_RAIL, MenuGroup, RESET_PATH, RIGHT_RAIL,
+        UNIFY_PATH, command_ui_spec,
+    };
+
+    #[test]
+    fn command_catalog_is_complete_unique_and_resource_ordered() {
+        assert_eq!(
+            COMMAND_UI_SPECS.len(),
+            usize::from(LAST_COMMAND - APPLY + 1)
+        );
+        assert_eq!(
+            COMMAND_UI_SPECS.map(|spec| spec.id),
+            core::array::from_fn(|index| APPLY + index as u16)
+        );
+        for spec in &COMMAND_UI_SPECS {
+            assert_eq!(command_ui_spec(spec.id), Some(spec));
+        }
+        assert!(command_ui_spec(APPLY - 1).is_none());
+        assert!(command_ui_spec(LAST_COMMAND + 1).is_none());
+    }
+
+    #[test]
+    fn catalog_menu_and_rail_placements_are_unique_and_ordered() {
+        for group in [
+            MenuGroup::File,
+            MenuGroup::Edit,
+            MenuGroup::View,
+            MenuGroup::Transform,
+            MenuGroup::Help,
+        ] {
+            let mut placements = COMMAND_UI_SPECS
+                .iter()
+                .filter(|spec| spec.menu.group == group)
+                .map(|spec| (spec.menu.section, spec.menu.order))
+                .collect::<Vec<_>>();
+            placements.sort_unstable();
+            placements.dedup();
+            assert_eq!(
+                placements.len(),
+                COMMAND_UI_SPECS
+                    .iter()
+                    .filter(|spec| spec.menu.group == group)
+                    .count()
+            );
+        }
+        for rail in [LEFT_RAIL, RIGHT_RAIL] {
+            let placements = rail
+                .command_specs()
+                .filter_map(|spec| spec.rail)
+                .map(|placement| (placement.group, placement.order))
+                .collect::<Vec<_>>();
+            assert!(placements.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+        assert_eq!(command_ui_spec(UNIFY_PATH).and_then(|spec| spec.rail), None);
+        assert_eq!(command_ui_spec(RESET_PATH).and_then(|spec| spec.rail), None);
+    }
+}

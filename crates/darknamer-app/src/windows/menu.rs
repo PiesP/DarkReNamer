@@ -2073,3 +2073,22 @@ fn append_catalog_items(menu: &mut MenuBuilder, group: MenuGroup) -> io::Result<
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{create_owner_draw_menu_for_test, handle_owner_menu_char};
+    use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::MNC_EXECUTE;
+
+    #[test]
+    fn owner_draw_menu_preserves_alt_mnemonics() -> Result<(), Box<dyn std::error::Error>> {
+        let menu = create_owner_draw_menu_for_test()?;
+
+        for (position, mnemonic) in ['f', 'e', 'v', 't', 'r', 'h'].into_iter().enumerate() {
+            let result = handle_owner_menu_char(mnemonic as WPARAM, menu.as_raw() as LPARAM);
+            assert_eq!(result & 0xFFFF, position as LRESULT);
+            assert_eq!((result >> 16) & 0xFFFF, MNC_EXECUTE as LRESULT);
+        }
+        Ok(())
+    }
+}

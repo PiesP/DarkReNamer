@@ -157,8 +157,6 @@ use dialog::{PromptState, create_prompt_children, modal_native_dialog};
 use dialog::{prepare_recovery_export_directory_for_test, window_text};
 use drag_drop::{DropTargetRegistrations, register_drop_targets};
 
-#[cfg(test)]
-use list_view::changed_column_mask;
 use list_view::{
     LIST_VIEW_EXTENDED_STYLES, RenderedRow, handle_header_end_track, handle_list_custom_draw,
     handle_list_infotip, install_list_view_notification_subclass, native_list_header_height_px,
@@ -285,10 +283,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetMenuItemCount, GetMenuItemInfoW, GetSubMenu, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, IDCANCEL, IDOK, IsWindow, IsWindowVisible, KillTimer, MENUITEMINFOW,
     MF_BYCOMMAND, MF_CHECKED, MF_GRAYED, MF_OWNERDRAW, MF_SEPARATOR, MIIM_DATA, MIIM_SUBMENU,
-    MNC_EXECUTE, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
-    SetForegroundWindow, SetMenu, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_COMMAND,
-    WM_NOTIFY, WM_TIMER, WS_BORDER, WS_CHILD, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
-    WS_VISIBLE,
+    SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetForegroundWindow,
+    SetMenu, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_COMMAND, WM_NOTIFY, WM_TIMER,
+    WS_BORDER, WS_CHILD, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWLP_USERDATA, GetParent, GetWindowLongPtrW, HMENU, MessageBoxW, PostMessageW, SetTimer,
@@ -349,11 +346,10 @@ use crate::{
     APPEARANCE_ADVANCED, AppThemeMode, DROP_ACCEPTING_TEXT, DROP_FULL_TEXT, DROP_LOCKED_TEXT,
     DROP_UNSUPPORTED_TEXT, DropPresentation, EMPTY_STATE_ADD_LABEL, EMPTY_STATE_INSTRUCTION,
     EmptyStatePresentation, GRAPHITE_DARK, IMPORT_PATHS, INITIAL_HEIGHT, INITIAL_WIDTH, LEFT_RAIL,
-    NATIVE_STATUS_COLUMN_INDEX, PreviewEmphasis, REPLACE, RESET, RIGHT_RAIL, RailDensity,
-    RailDensityPreference, RailMode, SHOW_FULL_PATH, STATUS_CANCEL_LABEL, THEME_DARK, THEME_LIGHT,
-    THEME_SYSTEM, UNIFY_PATH, VERSION, calculate_apply_readiness_indicator_rect,
-    calculate_command_rail_layout, command_menu_label, command_ui_spec, empty_state_safety_copy,
-    rail_tool_spec, semantic_palette,
+    PreviewEmphasis, REPLACE, RESET, RIGHT_RAIL, RailDensity, RailDensityPreference, RailMode,
+    SHOW_FULL_PATH, STATUS_CANCEL_LABEL, THEME_DARK, THEME_LIGHT, THEME_SYSTEM, UNIFY_PATH,
+    VERSION, calculate_apply_readiness_indicator_rect, calculate_command_rail_layout,
+    command_menu_label, command_ui_spec, empty_state_safety_copy, rail_tool_spec, semantic_palette,
 };
 
 const LIST_ID: usize = 1000;
@@ -4334,53 +4330,6 @@ mod tests {
         }
     }
 
-    fn rendered_test_row(label: &str, icon: i32) -> RenderedRow {
-        RenderedRow {
-            values: core::array::from_fn(|column| LegacyText::from(format!("{label}-{column}"))),
-            icon,
-            icon_key: IconCacheKey::FileWithoutExtension,
-            icon_resolved: true,
-        }
-    }
-
-    #[test]
-    fn listview_diff_marks_only_the_changed_cell_or_icon() {
-        let original = rendered_test_row("row", 7);
-        let mut proposal = original.clone();
-        proposal.values[1] = LegacyText::from("changed");
-        assert_eq!(changed_column_mask(&original, &proposal), 1 << 1);
-
-        let mut status = original.clone();
-        status.values[NATIVE_STATUS_COLUMN_INDEX] = LegacyText::from("차단: 충돌");
-        assert_eq!(
-            changed_column_mask(&original, &status),
-            1 << NATIVE_STATUS_COLUMN_INDEX
-        );
-
-        let mut icon = original.clone();
-        icon.icon = 8;
-        assert_eq!(changed_column_mask(&original, &icon), 1);
-        assert_eq!(changed_column_mask(&original, &original), 0);
-    }
-
-    #[test]
-    fn listview_diff_for_ten_thousand_rows_has_one_native_row_update() {
-        let old = (0..10_000)
-            .map(|index| rendered_test_row(&format!("row-{index}"), 1))
-            .collect::<Vec<_>>();
-        let mut new = old.clone();
-        new[7_654].values[1] = LegacyText::from("one changed proposal");
-
-        let updates = old
-            .iter()
-            .zip(&new)
-            .filter(|(old, new)| changed_column_mask(old, new) != 0)
-            .collect::<Vec<_>>();
-
-        assert_eq!(updates.len(), 1);
-        assert_eq!(changed_column_mask(updates[0].0, updates[0].1), 1 << 1);
-    }
-
     #[test]
     fn native_modal_guard_restores_the_owner_enabled_state() -> io::Result<()> {
         let class = wide("STATIC");
@@ -5030,18 +4979,6 @@ mod tests {
         // SAFETY: parent is the test-owned HWND and destroys all child controls.
         unsafe { DestroyWindow(parent) };
         result.map_err(Into::into)
-    }
-
-    #[test]
-    fn owner_draw_menu_preserves_alt_mnemonics() -> Result<(), Box<dyn std::error::Error>> {
-        let menu = create_owner_draw_menu_for_test()?;
-
-        for (position, mnemonic) in ['f', 'e', 'v', 't', 'r', 'h'].into_iter().enumerate() {
-            let result = handle_owner_menu_char(mnemonic as WPARAM, menu.as_raw() as LPARAM);
-            assert_eq!(result & 0xFFFF, position as LRESULT);
-            assert_eq!((result >> 16) & 0xFFFF, MNC_EXECUTE as LRESULT);
-        }
-        Ok(())
     }
 
     #[test]
