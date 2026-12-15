@@ -440,6 +440,7 @@ if ($LASTEXITCODE -ne 0) { throw 'The protected linter preparer is missing.' }
             "windows",
             "pr-gate/windows",
             &[
+                "Report the Windows JavaScript Action runtime",
                 "Test tooling",
                 "Install pinned Rust toolchain",
                 "Validate Windows tests and lints",
@@ -447,7 +448,7 @@ if ($LASTEXITCODE -ne 0) { throw 'The protected linter preparer is missing.' }
                 "Build the compatibility executable",
             ][..],
             "Windows verification not required for this change",
-            10,
+            11,
         ),
     ] {
         let job = workflow.jobs.get(job_name).ok_or("missing required gate")?;
@@ -458,7 +459,19 @@ if ($LASTEXITCODE -ne 0) { throw 'The protected linter preparer is missing.' }
                 && job.steps.len() == expected_count,
             format!("{PATH} {gate_name} must run after classification failure or success"),
         )?;
-        action_policy(PATH, job, &["actions/checkout", "actions/setup-python"])?;
+        if job_name == "windows" {
+            const REPORT: &str = "PiesP/browser-core/.github/actions/report-runner-node";
+            let actions = ["actions/checkout", REPORT, "actions/setup-python"];
+            let report = named_step(PATH, job, "Report the Windows JavaScript Action runtime")?;
+            require(
+                action_sequence(job) == actions
+                    && report.uses.as_deref().map(action_name) == Some(REPORT),
+                format!("{PATH} must report the Windows Action interpreter"),
+            )?;
+            action_policy(PATH, job, &actions)?;
+        } else {
+            action_policy(PATH, job, &["actions/checkout", "actions/setup-python"])?;
+        }
         checkout_is_read_only(PATH, job)?;
         let checkout = named_step(PATH, job, "Checkout source")?;
         require(
@@ -1055,7 +1068,6 @@ pub(super) fn validate_hosted_capability_gates() -> Result<(), String> {
                 .get("quality")
                 .ok_or_else(|| format!("{path} must retain its Ubuntu quality job"))?;
             validate_ci_docs_routing_source(source)?;
-            action_policy(path, quality, &["actions/checkout", "actions/setup-python"])?;
             require(
                 quality.runs_on.starts_with("ubuntu-"),
                 format!("{path} must retain its hosted Ubuntu tooling lane"),
@@ -1071,17 +1083,16 @@ pub(super) fn validate_hosted_capability_gates() -> Result<(), String> {
         )?;
         if path.ends_with("release.yaml") {
             steps_are_mandatory(path, job)?;
+            action_policy(
+                path,
+                job,
+                &[
+                    "actions/checkout",
+                    "actions/setup-python",
+                    "actions/upload-artifact",
+                ],
+            )?;
         }
-        let allowed_actions = if path.ends_with("release.yaml") {
-            &[
-                "actions/checkout",
-                "actions/setup-python",
-                "actions/upload-artifact",
-            ][..]
-        } else {
-            &["actions/checkout", "actions/setup-python"][..]
-        };
-        action_policy(path, job, allowed_actions)?;
     }
     Ok(())
 }

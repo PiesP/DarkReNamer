@@ -265,6 +265,10 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Report the Windows JavaScript Action runtime
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && (needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
+        uses: PiesP/browser-core/.github/actions/report-runner-node@db033defe669479f3bea67984add7c14377aa6a8
+
       - name: Select patched CPython
         id: python
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && (needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
