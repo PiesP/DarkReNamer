@@ -271,6 +271,14 @@ if [[ "$base" =~ ^[0-9a-f]{40}$ && "$head" == "$EVENT_SHA" ]] &&
   fi
 fi
 printf 'docs_only=%s\n' "$docs_only" >> "$GITHUB_OUTPUT""#;
+    const LINT_PREPARER: &str = r#"$helper = Join-Path $env:RUNNER_TEMP 'prepare-tooling-linter.py'
+$revision = '7055d3ed1fcac03d99982bc4d0f42378704a9620'
+Write-Host "Linter preparer revision: $revision"
+git fetch --no-tags --depth=1 origin $revision
+if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the protected linter source.' }
+git show "${revision}:scripts/prepare-tooling-linter.py" > $helper
+if ($LASTEXITCODE -ne 0) { throw 'The protected linter preparer is missing.' }
+"DARKRENAMER_LINT_PREPARER=$helper" >> $env:GITHUB_ENV"#;
     const TOOLING_SCOPE: &str =
         "${{ github.event_name == 'workflow_dispatch' && 'All' || 'Current' }}";
     const FULL: &str = "${{ !cancelled() && steps.checkout.outcome == 'success' && (needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}";
@@ -419,7 +427,7 @@ printf 'docs_only=%s\n' "$docs_only" >> "$GITHUB_OUTPUT""#;
                 "Check formatting and lints",
             ][..],
             "Rust and tooling verification not required for this change",
-            8,
+            9,
         ),
         (
             "unit",
@@ -439,7 +447,7 @@ printf 'docs_only=%s\n' "$docs_only" >> "$GITHUB_OUTPUT""#;
                 "Build the compatibility executable",
             ][..],
             "Windows verification not required for this change",
-            9,
+            10,
         ),
     ] {
         let job = workflow.jobs.get(job_name).ok_or("missing required gate")?;
@@ -501,6 +509,21 @@ printf 'docs_only=%s\n' "$docs_only" >> "$GITHUB_OUTPUT""#;
             "Windows",
         ),
     ] {
+        let preparer = named_step(PATH, job, "Read the reviewed linter preparer")?;
+        step_condition(
+            PATH,
+            preparer,
+            Some("${{ !cancelled() && steps.verify-python.outcome == 'success' }}"),
+        )?;
+        require(
+            preparer.shell.as_deref() == Some("pwsh")
+                && preparer.run.as_deref().map(str::trim) == Some(LINT_PREPARER)
+                && preparer.env.is_empty()
+                && job.steps.windows(2).any(|pair| {
+                    pair[0].name == preparer.name && pair[1].name.as_deref() == Some("Test tooling")
+                }),
+            format!("{PATH} must stage the reviewed linter preparer before {platform} tooling"),
+        )?;
         let tooling = named_step(PATH, job, "Test tooling")?;
         let command = format!(
             "./scripts/test-tooling.ps1 -Platform {platform} -Scope $env:TOOLING_TEST_SCOPE"
@@ -508,6 +531,7 @@ printf 'docs_only=%s\n' "$docs_only" >> "$GITHUB_OUTPUT""#;
         require(
             !job.env.contains_key("TOOLING_TEST_SCOPE")
                 && !tooling.env.contains_key("TOOLING_TEST_SCOPE")
+                && !tooling.env.contains_key("DARKRENAMER_LINT_PREPARER")
                 && tooling.shell.as_deref() == Some("pwsh")
                 && tooling.run.as_deref().map(str::trim) == Some(command.as_str()),
             format!("{PATH} must run {platform} tooling with the workflow-selected scope"),

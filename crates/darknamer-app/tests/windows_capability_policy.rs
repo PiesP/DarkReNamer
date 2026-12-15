@@ -180,6 +180,15 @@ fn ci_tooling_scope_requires_manual_all_and_ordinary_current_on_both_hosts() -> 
         original.replace(selector, "${{ github.event_name == 'workflow_dispatch' && 'Current' || 'Current' }}"),
         original.replace(selector, "${{ github.event_name == 'workflow_dispatch' && 'All' || 'All' }}"),
         original.replace(selector, "Current"),
+        original.replace("$revision = '7055d3ed1fcac03d99982bc4d0f42378704a9620'", "$revision = 'HEAD'"),
+        original.replace(
+            r#"git show "${revision}:scripts/prepare-tooling-linter.py" > $helper"#,
+            "Copy-Item scripts/prepare-tooling-linter.py $helper",
+        ),
+        original.replace(
+            "name: Read the reviewed linter preparer",
+            "name: Read the reviewed linter preparer\n        continue-on-error: true",
+        ),
         original.replace(
             "    name: pr-gate/quality\n    needs: [classify]",
             "    name: pr-gate/quality\n    env:\n      TOOLING_TEST_SCOPE: Current\n    needs: [classify]",
@@ -193,6 +202,10 @@ fn ci_tooling_scope_requires_manual_all_and_ordinary_current_on_both_hosts() -> 
             original.replace(&command, &format!("run: ./scripts/test-tooling.ps1 -Platform {platform}")),
             original.replace(&command, &format!("run: ./scripts/test-tooling.ps1 -Platform {platform} -Scope Current")),
             original.replace(&command, "run: Write-Host 'tooling suite omitted'"),
+            original.replace(
+                &format!("shell: pwsh\n        {command}"),
+                &format!("shell: pwsh\n        env:\n          DARKRENAMER_LINT_PREPARER: scripts/prepare-tooling-linter.py\n        {command}"),
+            ),
             original.replace(
                 &format!("shell: pwsh\n        {command}"),
                 &format!("shell: pwsh\n        env:\n          TOOLING_TEST_SCOPE: Current\n        {command}"),

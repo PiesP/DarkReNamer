@@ -11,6 +11,7 @@
   "tests": [
     { "id": "release-tool-integrity", "path": "scripts/tests/powershell/test-release-tool-integrity.ps1", "runner": "PowerShell", "platforms": ["Ubuntu", "Windows"], "scope": "current", "category": "release", "requiresVm": false, "timeout": 300 },
     { "id": "tooling-registry", "path": "scripts/tests/powershell/test-tooling-registry.ps1", "runner": "PowerShell", "platforms": ["Ubuntu", "Windows"], "scope": "current", "category": "registry", "requiresVm": false, "timeout": 120 },
+    { "id": "source-lint", "path": "scripts/tests/python/test-source-lint.py", "runner": "Python", "platforms": ["Ubuntu", "Windows"], "scope": "current", "category": "lint", "requiresVm": false, "timeout": 180 },
     { "id": "tooling-linter-preparation", "path": "scripts/tests/python/test-tooling-linter-preparation.py", "runner": "Python", "platforms": ["Ubuntu", "Windows"], "scope": "current", "category": "lint", "requiresVm": false, "timeout": 120 },
     { "id": "tooling-powershell-bootstrap", "path": "scripts/tests/powershell/test-tooling-powershell-bootstrap.ps1", "runner": "PowerShell", "platforms": ["Ubuntu", "Windows"], "scope": "current", "category": "vm-contract", "requiresVm": false, "timeout": 120 },
     { "id": "automation-invocation-lifecycle", "path": "scripts/tests/powershell/test-automation-invocation-lifecycle.ps1", "runner": "PowerShell", "platforms": ["Ubuntu", "Windows"], "scope": "current", "category": "vm-contract", "requiresVm": false, "timeout": 120 },
