@@ -79,6 +79,9 @@ fn proposal_mutation_error_message(error: ProposalMutationError) -> &'static str
             crate::i18n::common::Text::InvalidWidth.get()
         }
         ProposalMutationError::InvalidInput(_) => crate::i18n::common::Text::InvalidInput.get(),
+        ProposalMutationError::ParentBudgetExceeded { .. } => {
+            crate::i18n::common::Text::FolderLimit.get()
+        }
         ProposalMutationError::NameBudgetExceeded { .. }
         | ProposalMutationError::AggregateBudgetExceeded { .. }
         | ProposalMutationError::PlannedPathAggregateBudgetExceeded { .. }
@@ -2141,6 +2144,14 @@ mod tests {
                 maximum_units: 255,
             }),
             "변경 결과가 안전 한도를 초과했습니다. 목록은 변경되지 않았습니다. 입력 내용을 줄여 다시 시도하세요."
+        );
+        assert_eq!(
+            proposal_mutation_error_message(ProposalMutationError::ParentBudgetExceeded {
+                row: 7,
+                requested_units: 32_768,
+                maximum_units: 32_767,
+            }),
+            crate::i18n::common::Text::FolderLimit.get()
         );
         assert_eq!(
             proposal_mutation_error_message(ProposalMutationError::AllocationFailed),
