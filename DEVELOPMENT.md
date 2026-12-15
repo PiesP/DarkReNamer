@@ -669,6 +669,38 @@ The retired standalone acceptance tools and their schema are available only at
 the immutable revision linked in
 [Windows acceptance history](docs/history/WINDOWS-ACCEPTANCE.md).
 
+### Prepare a pinned tooling linter
+
+[`scripts/prepare-tooling-linter.py`](scripts/prepare-tooling-linter.py) owns the
+versioned release URLs, SHA-256 digests and sizes. It stages Ruff 0.17.7 on
+Ubuntu x64 and compatible glibc Linux hosts, or PSScriptAnalyzer 1.25.0 on
+Windows x64 for use with PowerShell 7.4.6 or newer. When updating a pin, review
+the upstream release and archive layout and update the asset URL, digest and
+size together.
+
+Run the helper by absolute path with Python 3.11 or newer and `-I`. For CI
+use, load the helper and its embedded pins from the trusted base revision into
+a private directory outside the candidate checkout. Supply a fresh destination
+under an existing private directory you control. On Windows the destination
+inherits the parent's ACL on Python versions that do not set it explicitly.
+
+```bash
+python3 -I /absolute/trusted/scripts/prepare-tooling-linter.py \
+  --tool ruff --destination /absolute/private/root/ruff
+```
+
+```powershell
+python -I C:/trusted/scripts/prepare-tooling-linter.py `
+    --tool psscriptanalyzer --destination C:/private/root/analyzer
+```
+
+Use `--archive` with a local copy to prepare offline. Both routes check the
+archive size and digest before extracting. Success prints one absolute path,
+either the staged `ruff` executable or the staged
+`PSScriptAnalyzer/PSScriptAnalyzer.psd1` manifest. Preparation only writes to
+the supplied destination. Run the offline fixture checks with
+`./scripts/test-tooling.ps1 -Id tooling-linter-preparation`.
+
 ## Tooling command ownership
 
 Python owns portable planning, parsing and verification; PowerShell owns host,
