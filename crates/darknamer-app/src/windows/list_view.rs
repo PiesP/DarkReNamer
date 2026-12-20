@@ -8034,7 +8034,6 @@ mod native_tests {
                     let update = update.unwrap_or_default();
                     let expected_affected = match operation {
                         "enter_collision" | "leave_collision" => 2,
-                        "large_group_leave" => group_size,
                         _ => 1,
                     };
                     let expected_blockers = match operation {
@@ -8044,7 +8043,6 @@ mod native_tests {
                     };
                     let expected_affected_rows = match operation {
                         "enter_collision" | "leave_collision" => vec![0, 1],
-                        "large_group_leave" => (0..group_size).collect(),
                         _ => vec![0],
                     };
                     assert_eq!(update.affected_rows.as_ref(), expected_affected_rows);

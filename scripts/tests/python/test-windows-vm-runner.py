@@ -2901,8 +2901,7 @@ class VmRunnerTests(unittest.TestCase):
                                         distribution=distribution, rows=rows, repetition=repetition,
                                         model_edit_ns=1000, preview_cache_ns=2000,
                                         affected_rows=(2 if distribution in ('enter_collision',
-                                                                              'leave_collision') else
-                                                       group if distribution == 'large_group_leave' else 1),
+                                                                              'leave_collision') else 1),
                                         changed_rows=(2 if distribution == 'leave_collision' else
                                                       group if distribution == 'large_group_leave' else 1),
                                         blocker_rows=(1 if distribution == 'enter_collision' else
@@ -2943,7 +2942,7 @@ class VmRunnerTests(unittest.TestCase):
             return '\n'.join(json.dumps(row, separators=(',', ':')) for row in records)
         self.assertEqual(len(vm.verify_runtime_model_records(output(samples))), 183)
         for mutation in ('missing', 'duplicate', 'extra', 'bool_time', 'negative_time',
-                         'wrong_scope', 'bad_nested', 'wrong_selection', 'failed_status'):
+                         'wrong_scope', 'bad_nested', 'wrong_selection', 'stale_group', 'missing_peer', 'failed_status'):
             changed = copy.deepcopy(samples)
             if mutation == 'missing': changed.pop()
             elif mutation == 'duplicate': changed[1] = copy.deepcopy(changed[0])
@@ -2952,6 +2951,10 @@ class VmRunnerTests(unittest.TestCase):
             elif mutation == 'negative_time': changed[0]['preview_cache_ns'] = -1
             elif mutation == 'wrong_scope': changed[0]['scope'] = 'production-gui'
             elif mutation == 'bad_nested': changed[8]['compare_nested_ns'] = 30000
+            elif mutation == 'stale_group':
+                next(row for row in changed if row['distribution'] == 'large_group_leave')['affected_rows'] = 10
+            elif mutation == 'missing_peer':
+                next(row for row in changed if row['distribution'] == 'leave_collision')['affected_rows'] = 1
             elif mutation == 'wrong_selection': changed[-1]['selected_rows'] = 0
             else: changed[-1]['status'] = 'fail'
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):

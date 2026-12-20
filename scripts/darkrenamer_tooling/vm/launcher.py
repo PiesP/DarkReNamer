@@ -2957,8 +2957,7 @@ def verify_runtime_model_records(output):
                      record['blocker_rows'] == expected_blockers and
                      record['functional_checks'] == rows)
         elif operation == 'preview_single_edit':
-            affected = (2 if distribution in ('enter_collision', 'leave_collision') else
-                        group if distribution == 'large_group_leave' else 1)
+            affected = 2 if distribution in ('enter_collision', 'leave_collision') else 1
             changed = (2 if distribution == 'leave_collision' else
                        group if distribution == 'large_group_leave' else 1)
             blockers = (1 if distribution == 'enter_collision' else
