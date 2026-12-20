@@ -34,10 +34,14 @@ use crate::admission::MAX_ADMITTED_SOURCES;
 use crate::admission::PathBudget;
 use crate::admission::PathBudgetReservation;
 use crate::admission::WindowsAdmissionAdapter;
+use crate::admission::{
+    AdmissionCancelled, MAX_ADMITTED_PATH_BYTES, apply_path_order, sort_path_indices,
+};
 use crate::apply_confirmation_detail;
 use crate::apply_confirmation_examples;
 use crate::apply_confirmation_primary;
 use crate::apply_confirmation_scope;
+use crate::apply_progress::ApplyProgress;
 use crate::cancel_control_state;
 use crate::destructive_prompt_choice;
 use crate::directory_prompt_choice;
@@ -106,9 +110,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::MF_DISABLED;
 use windows_sys::Win32::UI::WindowsAndMessaging::MF_GRAYED;
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetTimer;
-
-use crate::apply_progress::ApplyProgress;
-
 pub(super) struct ApplyWorker {
     cancellation: Arc<CancellationToken>,
     progress: Arc<WorkerProgress>,
@@ -1718,6 +1719,54 @@ pub(super) fn admit_paths(
     start_admission_worker(owner, state, paths, None, capacity)
 }
 
+// Root batches reach sorting before the admission byte check. Bound the
+// temporary UTF-16 keys independently and preserve ordering on overflow.
+fn windows_path_order(
+    paths: &[PathBuf],
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<usize>, AdmissionCancelled> {
+    let mut remaining = MAX_ADMITTED_PATH_BYTES / size_of::<u16>();
+    let mut keys = Vec::with_capacity(paths.len());
+    for path in paths {
+        if cancel() {
+            return Err(AdmissionCancelled);
+        }
+        let key = legacy_path(path);
+        if key.len() > remaining {
+            drop(key);
+            drop(keys);
+            return sort_path_indices(
+                paths.len(),
+                |i, j| compare_windows(&legacy_path(&paths[i]), &legacy_path(&paths[j])),
+                cancel,
+            );
+        }
+        remaining -= key.len();
+        keys.push(key);
+    }
+    sort_path_indices(
+        paths.len(),
+        |i, j| compare_windows(&keys[i], &keys[j]),
+        cancel,
+    )
+}
+
+fn sort_windows_paths(
+    paths: &mut Vec<PathBuf>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), AdmissionCancelled> {
+    if paths.len() < 2 {
+        return if cancel() {
+            Err(AdmissionCancelled)
+        } else {
+            Ok(())
+        };
+    }
+    let order = windows_path_order(paths, cancel)?;
+    apply_path_order(paths, order);
+    Ok(())
+}
+
 pub(super) fn start_admission_worker(
     window: HWND,
     state: &mut AppState,
@@ -1809,7 +1858,7 @@ pub(super) fn start_admission_worker(
                     mode,
                     capacity,
                     path_budget,
-                    |left, right| compare_windows(&legacy_path(left), &legacy_path(right)),
+                    sort_windows_paths,
                     (
                         || worker_cancellation.load(Ordering::Acquire),
                         |inspected| {
@@ -2228,4 +2277,63 @@ pub(super) fn handle_admission_completion(
     }
     update_controls(state);
     None
+}
+#[cfg(test)]
+mod windows_path_tests {
+    use super::{compare_windows, legacy_path, sort_windows_paths};
+    use std::cell::Cell;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
+
+    fn check(mut paths: Vec<PathBuf>) {
+        let mut expected = paths.clone();
+        expected.sort_by(|left, right| compare_windows(&legacy_path(left), &legacy_path(right)));
+        assert!(sort_windows_paths(&mut paths, &|| false).is_ok());
+        assert!(
+            paths
+                .iter()
+                .map(|item| item.as_os_str())
+                .eq(expected.iter().map(|item| item.as_os_str()))
+        );
+    }
+
+    #[test]
+    fn admission_sort_preserves_windows_order_and_exact_path_units() {
+        check(vec![
+            PathBuf::from(r"C:\한글\A"),
+            PathBuf::from(r"C:\한글\a"),
+            PathBuf::from(r"C:\😀"),
+            PathBuf::from(OsString::from_wide(&[0xd800, 97])),
+            PathBuf::from(OsString::from_wide(&[0xdc00, 98])),
+            PathBuf::from(r"C:/A"),
+            PathBuf::from(r"C:\A"),
+        ]);
+        // Oversize root batches must still be sorted before path admission.
+        let suffix = "x".repeat(32760);
+        check(
+            (0..66)
+                .rev()
+                .map(|i| PathBuf::from(format!("{i:02}{suffix}")))
+                .collect(),
+        );
+    }
+
+    #[test]
+    fn cancellation_while_preparing_or_comparing_keys_keeps_input_unchanged() {
+        let original = [PathBuf::from("c"), PathBuf::from("a"), PathBuf::from("b")];
+        for stop_at in [1, 3, 4, 6] {
+            let mut paths = original.to_vec();
+            let calls = Cell::new(0);
+            assert!(
+                sort_windows_paths(&mut paths, &|| {
+                    calls.set(calls.get() + 1);
+                    calls.get() == stop_at
+                })
+                .is_err()
+            );
+            assert_eq!(calls.get(), stop_at);
+            assert_eq!(paths, original);
+        }
+    }
 }
