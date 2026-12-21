@@ -1528,6 +1528,12 @@ all candidate lifetimes and their closed Jobs, complete owned-resource and
 required-environment observations, and successful settings restoration. Ambient
 process residency alone does not change the existing v2 contract.
 
+In the dark 144-DPI tooltip cell the restored multiline infotip may cover
+the title bar. After Cancel the observer moves below the live list and popup
+and verifies the pointer still belongs to the application after 600 ms.
+The same infotip must disappear without a click or forced dismissal.
+The overlay records the cursor hit and post-move window inventory.
+
 Omitting the selector retains historical v1 behavior and its original run IDs;
 explicit v1 remains available. Preserved v1 failures cannot be reclassified as
 v2 success. Fixed GUI diagnostics do not replace the complete source-bound

@@ -15,6 +15,19 @@ function Assert-Fails {
     throw "Expected failure: $Expected"
 }
 
+# The multiline 144-DPI infotip covers the former title-bar point (561, 10).
+$exitPoint = Get-ObserverInfotipExitPoint -MainBounds @{ Left = 114; Width = 894; Bottom = 696 } `
+    -GridBottom 648 -InfotipBottom 561
+Assert-Equal $exitPoint.x 561 'Center of the application'
+Assert-Equal $exitPoint.y 672 'Outside the list and the restored tooltip'
+$exitPoint = Get-ObserverInfotipExitPoint -MainBounds @{ Left = 0; Width = 801; Bottom = 600 } `
+    -GridBottom 540 -InfotipBottom 570
+Assert-Equal $exitPoint.y 585 'A tooltip extending below the list'
+Assert-Fails {
+    Get-ObserverInfotipExitPoint -MainBounds @{ Left = 0; Width = 800; Bottom = 600 } `
+        -GridBottom 550 -InfotipBottom 605
+} 'no neutral point'
+
 # All platform endpoints are inert. Production PowerShell functions execute
 # intact against these type-compatible UIA/native adapters in this subprocess.
 Add-Type @'
