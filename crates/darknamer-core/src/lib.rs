@@ -1450,13 +1450,12 @@ impl LegacyList {
 
     /// Clears stems and returns exactly which proposal rows changed.
     pub fn clear_name_changed(&mut self) -> Box<[usize]> {
-        changed_proposals(
+        shrink_proposals(
             &mut self.items,
             &mut self.proposed_name_utf16_units,
             &mut self.planned_path_utf16_units,
-            |item| {
-                let (_stem, extension) = stem_extension_units(item);
-                LegacyText::from_units(extension.to_vec())
+            |units, stem_len| {
+                units.drain(..stem_len);
             },
         )
     }
@@ -1481,23 +1480,19 @@ impl LegacyList {
         if end > 0 && start > end {
             return Err(LegacyInputError::ReversedPositionRange);
         }
-        Ok(changed_proposals(
+        Ok(shrink_proposals(
             &mut self.items,
             &mut self.proposed_name_utf16_units,
             &mut self.planned_path_utf16_units,
-            |item| {
-                let (stem_units, extension) = stem_extension_units(item);
-                let mut stem = LegacyText::from_units(stem_units.to_vec());
-                if start <= stem.len() {
-                    let last = if end > 0 && end < stem.len() {
-                        end
+            |units, stem_len| {
+                if start <= stem_len {
+                    let last = if end == 0 {
+                        stem_len
                     } else {
-                        stem.len()
+                        end.min(stem_len)
                     };
-                    stem.units.drain(start - 1..last);
+                    units.drain(start - 1..last);
                 }
-                stem.units.extend_from_slice(extension);
-                stem
             },
         ))
     }
@@ -1512,17 +1507,12 @@ impl LegacyList {
         if count == 0 {
             return Box::default();
         }
-        changed_proposals(
+        shrink_proposals(
             &mut self.items,
             &mut self.proposed_name_utf16_units,
             &mut self.planned_path_utf16_units,
-            |item| {
-                let (stem_units, extension) = stem_extension_units(item);
-                let mut stem = LegacyText::from_units(stem_units.to_vec());
-                let count = count.min(stem.len());
-                stem.units.truncate(stem.len() - count);
-                stem.units.extend_from_slice(extension);
-                stem
+            |units, stem_len| {
+                units.drain(stem_len.saturating_sub(count)..stem_len);
             },
         )
     }
@@ -1550,25 +1540,17 @@ impl LegacyList {
         let Some(end) = end.units().first().copied() else {
             return Err(LegacyInputError::EmptyDelimiter);
         };
-        Ok(changed_proposals(
+        Ok(shrink_proposals(
             &mut self.items,
             &mut self.proposed_name_utf16_units,
             &mut self.planned_path_utf16_units,
-            |item| {
-                let (stem_units, extension) = stem_extension_units(item);
-                let mut stem = LegacyText::from_units(stem_units.to_vec());
-                if let Some(start_index) = stem.units.iter().position(|unit| *unit == start) {
-                    let search_start = start_index + 1;
-                    if let Some(relative_end) = stem.units[search_start..]
-                        .iter()
-                        .position(|unit| *unit == end)
-                    {
-                        let end_index = search_start + relative_end;
-                        stem.units.drain(start_index..=end_index);
-                    }
+            |units, stem_len| {
+                let stem = &units[..stem_len];
+                if let Some(left) = stem.iter().position(|unit| *unit == start)
+                    && let Some(right) = stem[left + 1..].iter().position(|unit| *unit == end)
+                {
+                    units.drain(left..=left + 1 + right);
                 }
-                stem.units.extend_from_slice(extension);
-                stem
             },
         ))
     }
@@ -1580,17 +1562,16 @@ impl LegacyList {
 
     /// Keeps ASCII digits and returns exactly which proposal rows changed.
     pub fn keep_ascii_digits_changed(&mut self) -> Box<[usize]> {
-        changed_proposals(
+        shrink_proposals(
             &mut self.items,
             &mut self.proposed_name_utf16_units,
             &mut self.planned_path_utf16_units,
-            |item| {
-                let (stem_units, extension) = stem_extension_units(item);
-                let mut stem = LegacyText::from_units(stem_units.to_vec());
-                stem.units
-                    .retain(|unit| (b'0' as u16..=b'9' as u16).contains(unit));
-                stem.units.extend_from_slice(extension);
-                stem
+            |units, stem_len| {
+                let mut position = 0;
+                units.retain(|unit| {
+                    position += 1;
+                    position > stem_len || is_ascii_digit(*unit)
+                });
             },
         )
     }
@@ -1744,14 +1725,11 @@ impl LegacyList {
 
     /// Deletes extensions and returns exactly which proposal rows changed.
     pub fn delete_extension_changed(&mut self) -> Box<[usize]> {
-        changed_proposals(
+        shrink_proposals(
             &mut self.items,
             &mut self.proposed_name_utf16_units,
             &mut self.planned_path_utf16_units,
-            |item| {
-                let (stem, _extension) = stem_extension_units(item);
-                LegacyText::from_units(stem.to_vec())
-            },
+            |units, stem_len| units.truncate(stem_len),
         )
     }
 
@@ -2161,29 +2139,34 @@ impl LegacyList {
     }
 }
 
-fn changed_proposals(
+// These six edits only delete UTF-16 units. A shorter result is exactly
+// the change predicate, including a discarded path prefix from a manual edit.
+fn shrink_proposals(
     items: &mut [LegacyListItem],
     proposed_name_utf16_units: &mut usize,
     planned_path_utf16_units: &mut usize,
-    mut proposal: impl FnMut(&LegacyListItem) -> LegacyText,
+    mut shrink: impl FnMut(&mut Vec<u16>, usize),
 ) -> Box<[usize]> {
     let mut changed = Vec::with_capacity(items.len());
-    let mut total_units = 0_usize;
+    let mut removed = 0;
     for (index, item) in items.iter_mut().enumerate() {
-        let next = proposal(item);
-        total_units += next.len();
-        if item.proposed_name != next {
-            item.proposed_name = next;
+        let (stem, extension) = stem_extension_units(item);
+        let stem_len = stem.len();
+        let leaf_len = stem_len + extension.len();
+        let units = &mut item.proposed_name.units;
+        let before = units.len();
+        if leaf_len < before {
+            units.drain(..before - leaf_len);
+        }
+        shrink(units, stem_len);
+        if units.len() < before {
+            units.shrink_to_fit();
+            removed += before - units.len();
             changed.push(index);
         }
     }
-    debug_assert!(
-        total_units <= *proposed_name_utf16_units,
-        "infallible proposal transforms must not increase retained text"
-    );
-    let removed_units = proposed_name_utf16_units.saturating_sub(total_units);
-    *proposed_name_utf16_units = total_units;
-    *planned_path_utf16_units -= removed_units;
+    *proposed_name_utf16_units -= removed;
+    *planned_path_utf16_units -= removed;
     changed.into_boxed_slice()
 }
 

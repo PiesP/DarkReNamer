@@ -465,19 +465,11 @@ fn issue(
     }
 }
 
-fn sort_paths_cancellable(
-    paths: &mut Vec<PathBuf>,
-    compare_paths: impl Fn(&Path, &Path) -> Ordering + Copy,
+pub(crate) fn sort_path_indices(
+    len: usize,
+    compare: impl Fn(usize, usize) -> Ordering,
     cancellation_requested: &dyn Fn() -> bool,
-) -> Result<(), AdmissionCancelled> {
-    let len = paths.len();
-    if len < 2 {
-        return if cancellation_requested() {
-            Err(AdmissionCancelled)
-        } else {
-            Ok(())
-        };
-    }
+) -> Result<Vec<usize>, AdmissionCancelled> {
     let mut order = (0..len).collect::<Vec<_>>();
     let mut merged = vec![0_usize; len];
     let mut width = 1_usize;
@@ -491,8 +483,7 @@ fn sort_paths_cancellable(
                 if cancellation_requested() {
                     return Err(AdmissionCancelled);
                 }
-                let take_left =
-                    compare_paths(&paths[order[left]], &paths[order[right]]) != Ordering::Greater;
+                let take_left = compare(order[left], order[right]) != Ordering::Greater;
                 merged[output] = if take_left {
                     let index = order[left];
                     left += 1;
@@ -528,6 +519,11 @@ fn sort_paths_cancellable(
     if cancellation_requested() {
         return Err(AdmissionCancelled);
     }
+    Ok(order)
+}
+
+pub(crate) fn apply_path_order(paths: &mut Vec<PathBuf>, order: Vec<usize>) {
+    let len = paths.len();
     let mut slots = std::mem::take(paths)
         .into_iter()
         .map(Some)
@@ -538,6 +534,26 @@ fn sort_paths_cancellable(
             .filter_map(|index| slots.get_mut(index).and_then(Option::take)),
     );
     debug_assert_eq!(paths.len(), len);
+}
+
+fn sort_paths_cancellable(
+    paths: &mut Vec<PathBuf>,
+    compare_paths: impl Fn(&Path, &Path) -> Ordering,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), AdmissionCancelled> {
+    if paths.len() < 2 {
+        return if cancel() {
+            Err(AdmissionCancelled)
+        } else {
+            Ok(())
+        };
+    }
+    let order = sort_path_indices(
+        paths.len(),
+        |i, j| compare_paths(&paths[i], &paths[j]),
+        cancel,
+    )?;
+    apply_path_order(paths, order);
     Ok(())
 }
 
@@ -604,7 +620,7 @@ pub fn collect_admission_cancellable_with_budget(
         mode,
         capacity,
         path_budget,
-        compare_paths,
+        |paths, cancel| sort_paths_cancellable(paths, compare_paths, cancel),
         (cancellation_requested, |_| {}),
     )
 }
@@ -626,7 +642,7 @@ pub(crate) fn collect_admission_cancellable_with_budget_and_progress<C, P>(
     mode: AdmissionMode,
     capacity: usize,
     mut path_budget: PathBudget,
-    compare_paths: impl Fn(&Path, &Path) -> Ordering + Copy,
+    sort_paths: impl Fn(&mut Vec<PathBuf>, &dyn Fn() -> bool) -> Result<(), AdmissionCancelled>,
     callbacks: (C, P),
 ) -> Result<AdmissionReport, AdmissionCancelled>
 where
@@ -647,7 +663,7 @@ where
         ));
         roots.truncate(capacity);
     }
-    sort_paths_cancellable(&mut roots, compare_paths, &cancellation_requested)?;
+    sort_paths(&mut roots, &cancellation_requested)?;
     let mut stack = VecDeque::new();
     let mut stack_path_bytes = 0_usize;
     for root in roots.into_iter().rev() {
@@ -770,11 +786,7 @@ where
                             verified_len += 1;
                         }
                         children.paths.truncate(verified_len);
-                        sort_paths_cancellable(
-                            &mut children.paths,
-                            compare_paths,
-                            &cancellation_requested,
-                        )?;
+                        sort_paths(&mut children.paths, &cancellation_requested)?;
                         for child in children.paths.into_iter().rev() {
                             if cancellation_requested() {
                                 return Err(AdmissionCancelled);
@@ -914,7 +926,7 @@ mod progress_tests {
             AdmissionMode::Direct,
             MAX_ADMITTED_SOURCES,
             PathBudget::new(),
-            compare,
+            |paths, cancel| sort_paths_cancellable(paths, compare, cancel),
             (|| false, |inspected| observed.borrow_mut().push(inspected)),
         )
         .unwrap_or_default();
@@ -935,7 +947,7 @@ mod progress_tests {
             AdmissionMode::Recurse,
             MAX_ADMITTED_SOURCES,
             PathBudget::new(),
-            compare,
+            |paths, cancel| sort_paths_cancellable(paths, compare, cancel),
             (|| false, |inspected| observed.borrow_mut().push(inspected)),
         )
         .unwrap_or_default();
@@ -959,7 +971,7 @@ mod progress_tests {
             AdmissionMode::Direct,
             MAX_ADMITTED_SOURCES,
             PathBudget::new(),
-            compare,
+            |paths, cancel| sort_paths_cancellable(paths, compare, cancel),
             (
                 || cancel.get(),
                 |inspected| {

@@ -364,11 +364,12 @@ impl PreviewIssueCache {
             change: current_change,
         } = values;
         let old_key = Rc::clone(&self.rows[row].destination_key);
-        let old_group = self
-            .destination_rows
+        self.destination_rows
             .get(&old_key)
             .filter(|group| group.contains(&row))?;
-        let mut affected_rows = old_group.clone();
+        // A peer's collision flag changes only at the singleton boundary.
+        // A single edit can cross it once in each group.
+        let mut affected_rows = vec![row];
         let previous_changed = self.rows[row].change.is_changed();
         let current_changed = current_change.is_changed();
         let base_issue = preview_base_issue(current, proposed, is_directory, current_change);
@@ -380,6 +381,9 @@ impl PreviewIssueCache {
             match self.destination_rows.entry(Rc::clone(&old_key)) {
                 Entry::Occupied(mut entry) => {
                     entry.get_mut().remove(&row);
+                    if entry.get().len() == 1 {
+                        affected_rows.extend(entry.get());
+                    }
                     if entry.get().is_empty() {
                         entry.remove();
                     }
@@ -390,6 +394,9 @@ impl PreviewIssueCache {
             match self.destination_rows.entry(computed_key) {
                 Entry::Occupied(mut entry) => {
                     let key = Rc::clone(entry.key());
+                    if entry.get().len() == 1 {
+                        affected_rows.extend(entry.get());
+                    }
                     entry.get_mut().insert(row);
                     key
                 }
@@ -400,15 +407,7 @@ impl PreviewIssueCache {
                 }
             }
         };
-        if old_key.as_ref() == canonical_key.as_ref() {
-            debug_assert!(
-                self.destination_rows
-                    .get(&canonical_key)
-                    .is_some_and(|group| group.contains(&row))
-            );
-        } else if let Some(new_group) = self.destination_rows.get(&canonical_key) {
-            affected_rows.extend(new_group.iter().copied());
-        }
+        affected_rows.sort_unstable();
 
         self.rows[row].destination_key = canonical_key;
         self.rows[row].base_issue = base_issue;
@@ -427,10 +426,7 @@ impl PreviewIssueCache {
             .saturating_add(self.duplicate_destination_rows);
 
         Some(PreviewIssueUpdate {
-            affected_rows: affected_rows
-                .into_iter()
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
+            affected_rows: affected_rows.into_boxed_slice(),
             previous_changed,
             current_changed,
         })
@@ -925,6 +921,42 @@ mod tests {
                 preview_status_label(cache.issue(row), change)
             })
             .collect()
+    }
+
+    #[test]
+    fn single_edit_refreshes_only_peers_crossing_the_collision_boundary() {
+        let mut rows = ["a", "b", "a", "c", "c", "c", "c"].map(|name| PreviewTestRow {
+            parent: LegacyText::from(r"C:\work"),
+            current: LegacyText::from("original"),
+            proposed: LegacyText::from(name),
+            is_directory: false,
+        });
+        let mut cache = PreviewIssueCache::default();
+        refresh_test_rows(&mut cache, &rows);
+        for (row, next, affected) in [
+            (2, "b", &[0, 1, 2][..]),
+            (2, "c", &[1, 2]),
+            (2, "C", &[2]),
+            (2, "d", &[2]),
+            (5, "b", &[1, 5]),
+            (3, "b", &[3]),
+            (6, "b", &[4, 6]),
+        ] {
+            rows[row].proposed = LegacyText::from(next);
+            let update = cache.refresh_one_by(
+                rows.len(),
+                row,
+                rows[row].input(),
+                preview_test_destination_key,
+            );
+            assert_eq!(
+                update.as_ref().map(|change| change.affected_rows.as_ref()),
+                Some(affected)
+            );
+            let mut rebuilt = PreviewIssueCache::default();
+            refresh_test_rows(&mut rebuilt, &rows);
+            assert_eq!(cache, rebuilt);
+        }
     }
 
     #[test]
