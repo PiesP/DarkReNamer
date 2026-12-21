@@ -39,6 +39,23 @@ function Get-ObserverContextConfirmationReachability {
     [ordered]@{ cancel = $cancel; confirm = $confirm; details_button = $detailsButton; expanders = $expanders; reachability = $reachability; button_condition = $buttonCondition }
 }
 
+function Get-ObserverInfotipExitPoint {
+    param(
+        [Parameter(Mandatory)][object] $MainBounds,
+        [Parameter(Mandatory)][double] $GridBottom,
+        [Parameter(Mandatory)][double] $InfotipBottom
+    )
+
+    # At high DPI the multiline infotip can cover the title bar. Stay inside
+    # the application, below both the ListView and the visible popup.
+    $top = [Math]::Max($GridBottom, $InfotipBottom)
+    $y = [int][Math]::Floor(($top + $MainBounds.Bottom) / 2.0)
+    if ($y -le $top -or $y -ge $MainBounds.Bottom) {
+        throw 'The restored ListView infotip leaves no neutral point below the list.'
+    }
+    [ordered]@{ x = [int][Math]::Floor($MainBounds.Left + $MainBounds.Width / 2.0); y = $y }
+}
+
 function Invoke-ObserverContextConfirmation {
     param(
         [Parameter(Mandatory)][object] $Application,
@@ -333,8 +350,12 @@ function Invoke-ObserverContextConfirmation {
             throw 'Ordinary current-name hover did not restore the bound multiline ListView infotip after Cancel.'
         }
         [void]$Captures.Add((Save-WindowScreenshot -ForegroundObservations $script:acceptanceForegroundObservations -Window $Application.main -Process $Application.process -ExpectedSession $SessionId -Root $OutputRoot -Leaf ($Prefix + '-after-cancel-infotip.png') -Label 'context ListView infotip restored after Cancel'))
-        [DarkReNamerVmAcceptanceNative]::MoveCursor($neutralPoint.X, $neutralPoint.Y)
+        $gridBottom = $gridAfterCancel.element.Current.BoundingRectangle.Bottom
+        $exitPoint = Get-ObserverInfotipExitPoint -MainBounds $Application.main.Current.BoundingRectangle `
+            -GridBottom $gridBottom -InfotipBottom $postVisibleTooltip[0].rect.bottom
+        [DarkReNamerVmAcceptanceNative]::MoveCursor($exitPoint.x, $exitPoint.y)
         Start-Sleep -Milliseconds 600
+        $cursor = [DarkReNamerVmAcceptanceNative]::ReadBoundCursor($mainRoot, [uint32]$Application.process.Id)
         $postNeutralWindows = Get-ObserverProcessWindows -Process $Application.process
         $postNeutralTooltip = @($postNeutralWindows | Where-Object { $_.hwnd -eq $tooltipHandle -and $_.visible })
         $modalOverlay['after_cancel'] = [ordered]@{
@@ -344,14 +365,20 @@ function Invoke-ObserverContextConfirmation {
             bound_tooltip_reexposed = $true
             window = $postVisibleTooltip[0]
             capture = $Prefix + '-after-cancel-infotip.png'
-            neutral_point = [ordered]@{ x = $neutralPoint.X; y = $neutralPoint.Y }
+            neutral_point = [ordered]@{
+                x = $cursor[0]; y = $cursor[1]; hit_window = $cursor[2]; root_window = $cursor[3]
+                grid_bottom = $gridBottom
+            }
             neutral_hidden = $postNeutralTooltip.Count -eq 0
             after_neutral = $postNeutralWindows
+        }
+        Write-JsonUtf8Bom -Path (Join-Path $OutputRoot ($Prefix + '-modal-overlay.json')) -Value $modalOverlay
+        if ($cursor[0] -ne $exitPoint.x -or $cursor[1] -ne $exitPoint.y -or $cursor[2] -eq $listViewHandle.ToInt64()) {
+            throw 'The cursor did not remain at the bound neutral point after Cancel.'
         }
         if (-not $modalOverlay.after_cancel.neutral_hidden) {
             throw 'Restored ListView infotip did not hide at the neutral point after Cancel.'
         }
-        Write-JsonUtf8Bom -Path (Join-Path $OutputRoot ($Prefix + '-modal-overlay.json')) -Value $modalOverlay
     }
     $result = [ordered]@{
         apply_entry = [ordered]@{ input = $applyTrigger.input; menu_entry = $applyTrigger.menu_entry }
