@@ -1063,6 +1063,37 @@ pub(crate) fn command_effect_fits_policy(command: CommandId, outcome: &CommandOu
     }
 }
 
+/// Follow the same adjacent swaps as the model, including rows displaced
+/// by a whole selected block. Both lists are in ascending row order.
+#[cfg(any(windows, test))]
+pub(crate) fn focus_after_move(focused: usize, before: &[usize], after: &[usize]) -> usize {
+    let swaps = before.iter().zip(after);
+    let follow = |row, (&from, &to)| {
+        if row == from {
+            to
+        } else if row == to {
+            from
+        } else {
+            row
+        }
+    };
+    // Moving down swaps from the bottom up; moving up starts at the top.
+    if before.first() < after.first() {
+        swaps.rev().fold(focused, follow)
+    } else {
+        swaps.fold(focused, follow)
+    }
+}
+
+/// For a surviving row, the insertion point counts the deletions above it.
+#[cfg(any(windows, test))]
+pub(crate) fn focus_after_delete(focused: usize, removed: &[usize]) -> Option<usize> {
+    removed
+        .binary_search(&focused)
+        .err()
+        .map(|count| focused - count)
+}
+
 #[cfg(any(windows, test))]
 pub(crate) fn changed_move_rows(before: &[usize], after: &[usize]) -> Box<[usize]> {
     let mut changed = before.iter().chain(after).copied().collect::<Vec<_>>();
@@ -1404,6 +1435,78 @@ mod tests {
             COPY_NAMES,
             &CommandOutcome::ui(UiEffect::AllRowsChanged)
         ));
+    }
+
+    fn duplicate_rows(count: usize) -> darknamer_core::LegacyList {
+        use darknamer_core::{LegacyList, LegacyListItem};
+
+        let mut list = LegacyList::new();
+        let items = (0..count).rev().map(|id| {
+            LegacyListItem::new_with_actual_size(
+                r"C:\same.txt",
+                false,
+                1,
+                (id as u64) << 32 | 1,
+                0,
+                0,
+            )
+        });
+        assert_eq!(list.append_batch(items), Ok(count));
+        list
+    }
+
+    #[test]
+    fn focus_after_move_follows_every_duplicate_row() {
+        for count in 1..=6 {
+            let original = duplicate_rows(count);
+            for mask in 0..(1 << count) {
+                let selected = (0..count)
+                    .filter(|i| mask & (1 << i) != 0)
+                    .collect::<Vec<_>>();
+                for up in [true, false] {
+                    let mut list = original.clone();
+                    let moved = if up {
+                        list.move_rows_earlier(&selected)
+                    } else {
+                        list.move_rows_later(&selected)
+                    };
+                    for focused in 0..count {
+                        let expected = list.items().iter().position(|item| {
+                            item.actual_size() == original.items()[focused].actual_size()
+                        });
+                        assert_eq!(
+                            Some(focus_after_move(focused, &selected, &moved)),
+                            expected,
+                            "up={up}, selected={selected:?}, focus={focused}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn focus_after_delete_tracks_only_surviving_duplicates() {
+        for count in 1..=6 {
+            let original = duplicate_rows(count);
+            for mask in 0..(1 << count) {
+                let removed = (0..count)
+                    .filter(|i| mask & (1 << i) != 0)
+                    .collect::<Vec<_>>();
+                let mut list = original.clone();
+                assert_eq!(list.remove_rows(&removed), removed.len());
+                for focused in 0..count {
+                    let expected = list.items().iter().position(|item| {
+                        item.actual_size() == original.items()[focused].actual_size()
+                    });
+                    assert_eq!(
+                        focus_after_delete(focused, &removed),
+                        expected,
+                        "removed={removed:?}, focus={focused}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
