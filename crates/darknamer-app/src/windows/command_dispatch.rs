@@ -53,6 +53,8 @@ use crate::appearance_command_allowed;
 use crate::changed_move_rows;
 use crate::command_effect_fits_policy;
 use crate::command_ui_spec;
+use crate::focus_after_delete;
+use crate::focus_after_move;
 use crate::i18n::LanguagePreference;
 use crate::i18n::native_ui;
 use crate::i18n::native_ui::Text;
@@ -796,48 +798,31 @@ pub(super) fn dispatch_command(
             model_outcome(state, changed, UiEffect::AllRowsChanged)
         }
         DELETE_SELECTED_COMMAND => {
-            let selected = selected_indices(state.list_window);
-            selection_restore = Some(SelectionRestore::default());
-            let changed = state.model.remove_rows(&selected) != 0;
+            let mut selection = SelectionRestore::capture(state);
+            let changed = state.model.remove_rows(&selection.rows) != 0;
+            selection.focused = selection
+                .focused
+                .and_then(|row| focus_after_delete(row, &selection.rows));
+            selection.rows = Box::default();
+            selection_restore = Some(selection);
             model_outcome(state, changed, UiEffect::AllRowsChanged)
         }
-        MOVE_UP => {
-            let selected = selected_indices(state.list_window);
-            let focused_position = focused_index(state.list_window)
-                .and_then(|focused| selected.iter().position(|index| *index == focused));
-            let movement = state.model.move_rows_earlier_changed(&selected);
+        MOVE_UP | MOVE_DOWN => {
+            let mut selection = SelectionRestore::capture(state);
+            let movement = if command == MOVE_UP {
+                state.model.move_rows_earlier_changed(&selection.rows)
+            } else {
+                state.model.move_rows_later_changed(&selection.rows)
+            };
             let changed = movement.changed();
             let moved = movement.into_rows();
-            let outcome = model_outcome(
-                state,
-                changed,
-                UiEffect::RowsChanged(changed_move_rows(&selected, &moved)),
-            );
-            let focused = focused_position.and_then(|position| moved.get(position).copied());
-            selection_restore = Some(SelectionRestore {
-                rows: moved,
-                focused,
-            });
-            outcome
-        }
-        MOVE_DOWN => {
-            let selected = selected_indices(state.list_window);
-            let focused_position = focused_index(state.list_window)
-                .and_then(|focused| selected.iter().position(|index| *index == focused));
-            let movement = state.model.move_rows_later_changed(&selected);
-            let changed = movement.changed();
-            let moved = movement.into_rows();
-            let outcome = model_outcome(
-                state,
-                changed,
-                UiEffect::RowsChanged(changed_move_rows(&selected, &moved)),
-            );
-            let focused = focused_position.and_then(|position| moved.get(position).copied());
-            selection_restore = Some(SelectionRestore {
-                rows: moved,
-                focused,
-            });
-            outcome
+            let effect = UiEffect::RowsChanged(changed_move_rows(&selection.rows, &moved));
+            selection.focused = selection
+                .focused
+                .map(|row| focus_after_move(row, &selection.rows, &moved));
+            selection.rows = moved;
+            selection_restore = Some(selection);
+            model_outcome(state, changed, effect)
         }
         CLEAR_NAME => proposal_mutation(state, |model| Ok(model.clear_name_changed())),
         KEEP_DIGITS => proposal_mutation(state, |model| Ok(model.keep_ascii_digits_changed())),
@@ -890,13 +875,21 @@ pub(super) fn dispatch_command(
     None
 }
 
-#[derive(Default)]
 struct SelectionRestore {
     rows: Box<[usize]>,
     focused: Option<usize>,
 }
 
 impl SelectionRestore {
+    fn capture(state: &AppState) -> Self {
+        let mut selected = selected_indices(state.list_window);
+        selected.retain(|&row| row < state.model.len());
+        Self {
+            rows: selected.into_boxed_slice(),
+            focused: focused_index(state.list_window).filter(|&row| row < state.model.len()),
+        }
+    }
+
     fn remap_sort(&mut self, order: &[usize]) {
         if self.rows.is_empty() && self.focused.is_none() {
             return;
@@ -1979,12 +1972,7 @@ fn finish_sort_command(
     if let Some(mode) = modes.get(choice) {
         #[cfg(test)]
         let started = std::time::Instant::now();
-        let mut selected = selected_indices(state.list_window);
-        selected.retain(|&row| row < state.model.len());
-        let mut selection = SelectionRestore {
-            rows: selected.into_boxed_slice(),
-            focused: focused_index(state.list_window).filter(|&row| row < state.model.len()),
-        };
+        let mut selection = SelectionRestore::capture(state);
         #[cfg(test)]
         runtime_sort_profile::record(|counters| {
             counters.snapshot_ns = started.elapsed().as_nanos()

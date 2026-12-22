@@ -5847,6 +5847,7 @@ mod native_tests {
         })??;
         app.close()?;
         run_native_duplicate_sort_regression()?;
+        run_native_move_delete_regression()?;
         run_native_text150_ellipsis_regression()?;
         run_native_inactive_selection_contrast_regression()?;
         Ok(())
@@ -5904,6 +5905,68 @@ mod native_tests {
             assert!(selected_indices(list).is_empty());
             assert_eq!(focused_index(list), Some(2));
             assert_native_refresh_values(state);
+        })?;
+        app.close()?;
+        Ok(())
+    }
+
+    fn run_native_move_delete_regression() -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::command_dispatch::dispatch_command;
+        use crate::{DELETE_SELECTED_COMMAND, MOVE_DOWN, MOVE_UP};
+
+        let mut app = RefreshTestApp::new()?;
+        app.with_state(|state| {
+            let list = state.list_window;
+            let rows = (1..=6).rev().map(|size| {
+                LegacyListItem::new_with_actual_size(r"C:\same.txt", false, 1, size, 0, 0)
+            });
+            assert_eq!(state.model.append_batch(rows), Ok(6));
+            refresh_all_rows(state);
+            let check = |state: &AppState, sizes: &[u64], selected: &[usize], focus| {
+                assert_eq!(
+                    state
+                        .model
+                        .items()
+                        .iter()
+                        .map(LegacyListItem::actual_size)
+                        .collect::<Vec<_>>(),
+                    sizes
+                );
+                assert_eq!(selected_indices(list), selected);
+                assert_eq!(focused_index(list), focus);
+                assert_native_refresh_values(state);
+            };
+            let original = [1, 2, 3, 4, 5, 6];
+            restore_refresh_selection(list, &[1, 2, 4], Some(0), 6);
+            check(state, &original, &[1, 2, 4], Some(0));
+            assert!(dispatch_command(app.owner, state, MOVE_UP).is_none());
+            check(state, &[2, 3, 1, 5, 4, 6], &[0, 1, 3], Some(2));
+
+            let revision = state.revision();
+            assert!(dispatch_command(app.owner, state, MOVE_UP).is_none());
+            assert_eq!(state.revision(), revision);
+            check(state, &[2, 3, 1, 5, 4, 6], &[0, 1, 3], Some(2));
+            assert!(dispatch_command(app.owner, state, MOVE_DOWN).is_none());
+            check(state, &original, &[1, 2, 4], Some(0));
+
+            restore_refresh_selection(list, &[1, 2, 4], Some(2), 6);
+            assert!(dispatch_command(app.owner, state, MOVE_DOWN).is_none());
+            check(state, &[1, 4, 2, 3, 6, 5], &[2, 3, 5], Some(3));
+            assert!(dispatch_command(app.owner, state, MOVE_DOWN).is_none());
+            check(state, &[1, 4, 2, 3, 6, 5], &[2, 3, 5], Some(3));
+
+            restore_refresh_selection(list, &[0, 2], Some(3), 6);
+            assert!(dispatch_command(app.owner, state, DELETE_SELECTED_COMMAND).is_none());
+            check(state, &[4, 3, 6, 5], &[], Some(1));
+            restore_refresh_selection(list, &[1], Some(1), 4);
+            assert!(dispatch_command(app.owner, state, DELETE_SELECTED_COMMAND).is_none());
+            check(state, &[4, 6, 5], &[], None);
+            restore_refresh_selection(list, &[1], None, 3);
+            assert!(dispatch_command(app.owner, state, MOVE_UP).is_none());
+            check(state, &[6, 4, 5], &[0], None);
+            restore_refresh_selection(list, &[0, 1, 2], Some(0), 3);
+            assert!(dispatch_command(app.owner, state, DELETE_SELECTED_COMMAND).is_none());
+            check(state, &[], &[], None);
         })?;
         app.close()?;
         Ok(())
