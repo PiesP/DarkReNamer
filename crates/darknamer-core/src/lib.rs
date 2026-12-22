@@ -2034,6 +2034,21 @@ impl LegacyList {
     where
         F: Fn(&LegacyText, &LegacyText) -> Ordering + Copy,
     {
+        self.sort_by_with_permutation(mode, semantics, compare_text, |_| {})
+    }
+
+    /// Sorts complete rows and reports whether their order changed.
+    ///
+    /// On change, calls `before_reorder` once before moving any rows.
+    /// Each entry maps a destination row to its original index, including
+    /// when multiple rows have identical paths or compare equal.
+    pub fn sort_by_with_permutation(
+        &mut self,
+        mode: LegacySortMode,
+        semantics: SortSemantics,
+        compare_text: impl Fn(&LegacyText, &LegacyText) -> Ordering,
+        before_reorder: impl FnOnce(&[usize]),
+    ) -> bool {
         let compare_items = |left: &LegacyListItem, right: &LegacyListItem| match mode {
             LegacySortMode::NameAscending => {
                 compare_text(left.current_name(), right.current_name())
@@ -2071,6 +2086,8 @@ impl LegacyList {
         {
             return false;
         }
+
+        before_reorder(&order);
 
         // order[destination] is the original position. Follow each cycle,
         // placing its next source at the current destination. The final
@@ -2655,6 +2672,41 @@ mod tests {
 
     fn item(path: String) -> LegacyListItem {
         LegacyListItem::new(path, false, 0, 0, 0)
+    }
+
+    #[test]
+    fn sort_permutation_identifies_equal_paths_and_preserves_ties() {
+        let mut list = LegacyList::new();
+        let item = |size, created| {
+            LegacyListItem::new_with_actual_size(r"C:\same", false, 1, size, created, 0)
+        };
+        // The batch reverses equal paths. The two small rows must stay stable.
+        assert_eq!(
+            list.append_batch([item(1, 3), item(1, 2), item(1 + (1 << 32), 1)]),
+            Ok(3)
+        );
+        let before = list.items().to_vec();
+        let mut permutation = None;
+        assert!(list.sort_by_with_permutation(
+            LegacySortMode::SizeAscending,
+            SortSemantics::SafeActualSize,
+            LegacyText::case_insensitive_cmp,
+            |order| permutation = Some(order.to_vec()),
+        ));
+        assert_eq!(permutation.as_deref(), Some([1, 2, 0].as_slice()));
+        assert_eq!(
+            list.items(),
+            &[before[1].clone(), before[2].clone(), before[0].clone()]
+        );
+
+        let mut notified = false;
+        assert!(!list.sort_by_with_permutation(
+            LegacySortMode::SizeAscending,
+            SortSemantics::SafeActualSize,
+            LegacyText::case_insensitive_cmp,
+            |_| notified = true,
+        ));
+        assert!(!notified);
     }
 
     #[test]

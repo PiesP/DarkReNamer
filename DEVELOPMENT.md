@@ -246,7 +246,10 @@ The default still ignores the separate 64-bit actual-size metadata. The shipping
 Windows caller explicitly selects `SafeActualSize`, which continues to compare
 the complete observed 64-bit size. Text comparator callers must also provide a
 total order. Sort permutations move complete rows and preserve the existing
-no-change, revision, budget and selection-identity behavior.
+no-change, revision and budget behavior. The Windows sort command tracks
+selection and focus independently by original row index through the sort
+permutation. Equal source paths in the same batch may carry different metadata
+and exchange positions, so path occurrence alone cannot identify a row.
 
 [#277](https://github.com/PiesP/DarkReNamer/issues/277) records the legacy
 compatibility question. The portable core implements the unsigned order from
@@ -1241,8 +1244,9 @@ model sort distributions, and native command sorting with none/sparse selection;
 missing, duplicated, reordered, malformed, or out-of-range records. Setup and
 functional assertions are outside the clocks. `compare_nested_ns` is included
 in `sort_inclusive_ns`; do not sum those values. The sort-command record reports
-separate selection snapshot, sort, token remap, native refresh, selection
-restore, and post-control times. This is an instrumented Windows libtest/model
+separate selection snapshot, sort, row remap (the existing `token_remap_ns`
+field), native refresh, selection restore, and post-control times. This is an
+instrumented Windows libtest/model
 baseline, not production GUI Apply latency, process allocation count, heap peak,
 or a user-visible responsiveness result. Keep actual product EXE and heap traces
 as separate, source-bound evidence.
@@ -1365,7 +1369,9 @@ managed RDP desktop, and the v2 owned-resource cleanup profile. It builds one
 app-library test binary for the selected profile and one production executable,
 then runs `native_rows_and_proposals`, `native_fallback_and_apply_lock`,
 `native_dates_follow_locale_and_timezone`, and `native_viewport_focus_and_close`
-as exact, non-ignored tests in separate owned processes and Jobs. The frozen
+as exact, non-ignored tests in separate owned processes and Jobs. The viewport
+case also checks duplicate-path sorting against native selection and focus,
+including an unselected focused row and a focus-only list. The frozen
 binary is reused across all four cases. Each case must report its exact name
 and one executed test. The shared suite deadline is 600 seconds, with a 32 MiB
 aggregate output bound; execution stops on the first failed case and retains
