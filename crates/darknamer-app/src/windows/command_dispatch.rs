@@ -69,7 +69,6 @@ use darknamer_core::LegacyText;
 use darknamer_core::ProposalMutationError;
 use darknamer_core::SortSemantics;
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -517,13 +516,8 @@ pub(super) fn select_rows_with_focus(list: HWND, rows: &[usize], focused: Option
     let _selection_guard = ProgrammaticListUpdateGuard::begin();
     for row in rows {
         let mut item = LVITEMW {
-            stateMask: LVIS_SELECTED | LVIS_FOCUSED,
-            state: LVIS_SELECTED
-                | if Some(*row) == focused {
-                    LVIS_FOCUSED
-                } else {
-                    0
-                },
+            stateMask: LVIS_SELECTED,
+            state: LVIS_SELECTED,
             ..LVITEMW::default()
         };
         // SAFETY: list is live and item is writable LVITEMW storage retained until
@@ -537,83 +531,11 @@ pub(super) fn select_rows_with_focus(list: HWND, rows: &[usize], focused: Option
             );
         }
     }
+    super::list_view::restore_item_focus(list, focused);
     if let Some(row) = rows.first() {
         // SAFETY: list is live and LVM_ENSUREVISIBLE carries only the validated
         // row index, with no pointer payload.
         unsafe { SendMessageW(list, LVM_ENSUREVISIBLE, *row, 0) };
-    }
-}
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(super) struct SelectionToken {
-    path: LegacyText,
-    occurrence: usize,
-}
-
-struct SelectionSnapshot {
-    by_row: Vec<SelectionToken>,
-    #[cfg(test)]
-    rows_scanned: usize,
-}
-
-impl SelectionSnapshot {
-    fn capture(model: &LegacyList) -> Self {
-        let mut occurrences = HashMap::<&LegacyText, usize>::new();
-        let mut by_row = Vec::with_capacity(model.len());
-        for item in model.items() {
-            let occurrence = occurrences.entry(item.source_path()).or_default();
-            by_row.push(SelectionToken {
-                path: item.source_path().clone(),
-                occurrence: *occurrence,
-            });
-            *occurrence += 1;
-        }
-        Self {
-            by_row,
-            #[cfg(test)]
-            rows_scanned: model.len(),
-        }
-    }
-
-    fn token(&self, row: usize) -> Option<&SelectionToken> {
-        self.by_row.get(row)
-    }
-
-    fn tokens(&self, rows: &[usize]) -> Vec<SelectionToken> {
-        rows.iter()
-            .filter_map(|row| self.token(*row).cloned())
-            .collect()
-    }
-}
-
-struct SelectionRowIndex {
-    by_token: HashMap<SelectionToken, usize>,
-    #[cfg(test)]
-    rows_scanned: usize,
-}
-
-impl SelectionRowIndex {
-    fn build(model: &LegacyList) -> Self {
-        let snapshot = SelectionSnapshot::capture(model);
-        let by_token = snapshot
-            .by_row
-            .into_iter()
-            .enumerate()
-            .map(|(row, token)| (token, row))
-            .collect();
-        Self {
-            by_token,
-            #[cfg(test)]
-            rows_scanned: snapshot.rows_scanned,
-        }
-    }
-
-    fn row(&self, token: &SelectionToken) -> Option<usize> {
-        self.by_token.get(token).copied()
-    }
-
-    fn rows(&self, tokens: &[SelectionToken]) -> Vec<usize> {
-        tokens.iter().filter_map(|token| self.row(token)).collect()
     }
 }
 
@@ -972,6 +894,23 @@ pub(super) fn dispatch_command(
 struct SelectionRestore {
     rows: Box<[usize]>,
     focused: Option<usize>,
+}
+
+impl SelectionRestore {
+    fn remap_sort(&mut self, order: &[usize]) {
+        if self.rows.is_empty() && self.focused.is_none() {
+            return;
+        }
+        // Keep selection order: the first selected item is scrolled into view.
+        let mut destinations = vec![0; order.len()];
+        for (destination, &original) in order.iter().enumerate() {
+            destinations[original] = destination;
+        }
+        for row in &mut self.rows {
+            *row = destinations[*row];
+        }
+        self.focused = self.focused.map(|row| destinations[row]);
+    }
 }
 
 fn model_outcome(state: &mut AppState, changed: bool, effect: UiEffect) -> CommandOutcome {
@@ -2040,11 +1979,12 @@ fn finish_sort_command(
     if let Some(mode) = modes.get(choice) {
         #[cfg(test)]
         let started = std::time::Instant::now();
-        let selected = selected_indices(state.list_window);
-        let selection_snapshot = SelectionSnapshot::capture(&state.model);
-        let tokens = selection_snapshot.tokens(&selected);
-        let focused = focused_index(state.list_window)
-            .and_then(|index| selection_snapshot.token(index).cloned());
+        let mut selected = selected_indices(state.list_window);
+        selected.retain(|&row| row < state.model.len());
+        let mut selection = SelectionRestore {
+            rows: selected.into_boxed_slice(),
+            focused: focused_index(state.list_window).filter(|&row| row < state.model.len()),
+        };
         #[cfg(test)]
         runtime_sort_profile::record(|counters| {
             counters.snapshot_ns = started.elapsed().as_nanos()
@@ -2052,46 +1992,40 @@ fn finish_sort_command(
         #[cfg(test)]
         let started = std::time::Instant::now();
         #[cfg(test)]
-        let changed = state.model.sort_by_with_semantics_changed(
+        let compare = |left: &LegacyText, right: &LegacyText| {
+            let compare_started = std::time::Instant::now();
+            let order = compare_windows(left, right);
+            let elapsed_ns = compare_started.elapsed().as_nanos();
+            runtime_sort_profile::record(|counters| {
+                counters.compare_nested_ns += elapsed_ns;
+                counters.comparisons += 1;
+            });
+            order
+        };
+        #[cfg(not(test))]
+        let compare = compare_windows;
+        let changed = state.model.sort_by_with_permutation(
             *mode,
             SortSemantics::SafeActualSize,
-            |left, right| {
-                let compare_started = std::time::Instant::now();
-                let order = compare_windows(left, right);
-                let elapsed_ns = compare_started.elapsed().as_nanos();
+            compare,
+            |order| {
+                #[cfg(test)]
+                let remap_started = std::time::Instant::now();
+                selection.remap_sort(order);
+                #[cfg(test)]
                 runtime_sort_profile::record(|counters| {
-                    counters.compare_nested_ns += elapsed_ns;
-                    counters.comparisons += 1;
+                    counters.token_remap_ns = remap_started.elapsed().as_nanos()
                 });
-                order
             },
         );
-        #[cfg(not(test))]
-        let changed = state.model.sort_by_with_semantics_changed(
-            *mode,
-            SortSemantics::SafeActualSize,
-            compare_windows,
-        );
         #[cfg(test)]
         runtime_sort_profile::record(|counters| {
-            counters.sort_inclusive_ns = started.elapsed().as_nanos()
-        });
-        let outcome = model_outcome(state, changed, UiEffect::AllRowsChanged);
-        #[cfg(test)]
-        let started = std::time::Instant::now();
-        let row_index = SelectionRowIndex::build(&state.model);
-        let moved = row_index.rows(&tokens);
-        let focused = focused.as_ref().and_then(|token| row_index.row(token));
-        #[cfg(test)]
-        runtime_sort_profile::record(|counters| {
-            counters.token_remap_ns = started.elapsed().as_nanos()
+            // Remapping now runs inside the sort. Keep the two measured phases disjoint.
+            counters.sort_inclusive_ns = started.elapsed().as_nanos() - counters.token_remap_ns;
         });
         return (
-            outcome,
-            Some(SelectionRestore {
-                rows: moved.into_boxed_slice(),
-                focused,
-            }),
+            model_outcome(state, changed, UiEffect::AllRowsChanged),
+            Some(selection),
         );
     }
     (CommandOutcome::ui(UiEffect::None), None)
@@ -2101,9 +2035,10 @@ fn finish_sort_command(
 pub(super) fn profile_runtime_sort_command(
     window: HWND,
     state: &mut AppState,
+    choice: usize,
 ) -> runtime_sort_profile::Counters {
     runtime_sort_profile::begin();
-    let (outcome, selection) = finish_sort_command(state, 0);
+    let (outcome, selection) = finish_sort_command(state, choice);
     apply_command_outcome(window, state, outcome, selection);
     runtime_sort_profile::finish()
 }
@@ -2129,8 +2064,6 @@ pub(super) fn clear_selection(list: HWND) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::*;
 
     #[test]
@@ -2144,7 +2077,7 @@ mod tests {
     }
 
     #[test]
-    fn ten_thousand_selected_rows_restore_with_two_linear_index_scans() {
+    fn ten_thousand_selected_rows_follow_the_sort_permutation() {
         let mut model = LegacyList::new();
         let rows = (0..10_000)
             .map(|row| {
@@ -2159,31 +2092,36 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(model.append_batch(rows), Ok(10_000));
-        let selected = (0..10_000).collect::<Vec<_>>();
-
-        let snapshot = SelectionSnapshot::capture(&model);
-        let tokens = snapshot.tokens(&selected);
-        let focused = snapshot.token(4_321).cloned();
-        let focused_actual_size = model.items()[4_321].actual_size();
-        assert_eq!(snapshot.rows_scanned, 10_000);
-        assert_eq!(tokens.len(), 10_000);
-
-        assert!(model.sort_by_with_semantics_changed(
+        let mut selection = SelectionRestore {
+            rows: (0..10_000).collect(),
+            focused: Some(4_321),
+        };
+        let expected = model
+            .items()
+            .iter()
+            .map(|item| item.actual_size() as usize)
+            .collect::<Vec<_>>();
+        assert!(model.sort_by_with_permutation(
+            LegacySortMode::SizeAscending,
+            SortSemantics::SafeActualSize,
+            |left, right| left.units().cmp(right.units()),
+            |order| selection.remap_sort(order),
+        ));
+        assert_eq!(&*selection.rows, expected.as_slice());
+        assert_eq!(selection.focused, Some(expected[4_321]));
+        assert!(model.sort_by_with_permutation(
             LegacySortMode::SizeDescending,
             SortSemantics::SafeActualSize,
             |left, right| left.units().cmp(right.units()),
+            |order| selection.remap_sort(order),
         ));
-        let row_index = SelectionRowIndex::build(&model);
-        let restored = row_index.rows(&tokens);
-        assert_eq!(row_index.rows_scanned, 10_000);
-        assert_eq!(restored.len(), 10_000);
-        assert_eq!(
-            restored.iter().copied().collect::<BTreeSet<_>>().len(),
-            10_000
+        assert!(
+            selection
+                .rows
+                .iter()
+                .zip(&expected)
+                .all(|(&row, &size)| row == 9_999 - size)
         );
-        assert_eq!(
-            focused.as_ref().and_then(|token| row_index.row(token)),
-            usize::try_from(9_999 - focused_actual_size).ok()
-        );
+        assert_eq!(selection.focused, Some(9_999 - expected[4_321]));
     }
 }

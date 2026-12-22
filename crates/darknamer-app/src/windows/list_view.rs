@@ -1460,7 +1460,11 @@ fn restore_refresh_selection(
             };
         }
     }
-    let target = focused.filter(|row| *row < rows);
+    restore_item_focus(window, focused.filter(|row| *row < rows));
+}
+
+// A focused ListView row need not be selected.
+pub(super) fn restore_item_focus(window: HWND, target: Option<usize>) {
     if let Some(current) = focused_index(window)
         && Some(current) != target
     {
@@ -5842,8 +5846,66 @@ mod native_tests {
             Ok(())
         })??;
         app.close()?;
+        run_native_duplicate_sort_regression()?;
         run_native_text150_ellipsis_regression()?;
         run_native_inactive_selection_contrast_regression()?;
+        Ok(())
+    }
+
+    fn run_native_duplicate_sort_regression() -> Result<(), Box<dyn std::error::Error>> {
+        const LARGE: u64 = (1 << 32) + 1;
+        let mut app = RefreshTestApp::new()?;
+        app.with_state(|state| {
+            // Equal paths in one batch arrive in reverse input order. Even the
+            // stored 32-bit sizes coincide, so the full sizes identify the rows.
+            let item = |path: &str, size: u64| {
+                LegacyListItem::new_with_actual_size(path, false, size as u32, size, 0, 0)
+            };
+            assert_eq!(
+                state.model.append_batch_by(
+                    [
+                        item(r"C:\sort\a", 1),
+                        item(r"C:\sort\a", LARGE),
+                        item(r"C:\sort\b", 2),
+                    ],
+                    compare_windows,
+                ),
+                Ok(3)
+            );
+            refresh_all_rows(state);
+            let sizes = |state: &AppState| {
+                state
+                    .model
+                    .items()
+                    .iter()
+                    .map(LegacyListItem::actual_size)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(sizes(state), [LARGE, 1, 2]);
+            let list = state.list_window;
+            restore_refresh_selection(list, &[0, 2], Some(1), 3);
+            assert_eq!(selected_indices(list), [0, 2]);
+            assert_eq!(focused_index(list), Some(1));
+
+            for (choice, order, selected, focus) in [
+                (4, [1, 2, LARGE], [1, 2], 0),
+                (4, [1, 2, LARGE], [1, 2], 0),
+                (5, [LARGE, 2, 1], [0, 1], 2),
+            ] {
+                profile_runtime_sort_command(app.owner, state, choice);
+                assert_eq!(sizes(state), order);
+                assert_eq!(selected_indices(list), selected);
+                assert_eq!(focused_index(list), Some(focus));
+                assert_native_refresh_values(state);
+            }
+
+            restore_refresh_selection(list, &[], Some(0), 3);
+            profile_runtime_sort_command(app.owner, state, 4);
+            assert!(selected_indices(list).is_empty());
+            assert_eq!(focused_index(list), Some(2));
+            assert_native_refresh_values(state);
+        })?;
+        app.close()?;
         Ok(())
     }
 
@@ -8209,7 +8271,7 @@ mod native_tests {
                             let focused_path = focused_index(state.list_window)
                                 .map(|row| state.model.items()[row].source_path().clone());
                             let before = state.model.items().iter().map(|item| item.source_path().clone()).collect::<Vec<_>>();
-                            let counters = profile_runtime_sort_command(app.owner, state);
+                            let counters = profile_runtime_sort_command(app.owner, state, 0);
                             let after = state.model.items().iter().map(|item| item.source_path().clone()).collect::<Vec<_>>();
                             let changed = before != after;
                             assert_eq!(
