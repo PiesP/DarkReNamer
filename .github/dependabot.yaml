@@ -1,14 +1,13 @@
 version: 2
 updates:
-  # Review routine versions weekly; handle relevant advisories and confirmed
+  # Check versions every day; handle relevant advisories and confirmed
   # compiler/dependency blockers promptly through normal review and validation,
   # retaining the existing policy for approved dependency-age exceptions.
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "09:00"
+      interval: "cron"
+      cronjob: "0 9 * * *"
       timezone: "Asia/Tokyo"
     cooldown:
       default-days: 1
@@ -26,9 +25,8 @@ updates:
   - package-ecosystem: "rust-toolchain"
     directory: "/"
     schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "09:00"
+      interval: "cron"
+      cronjob: "0 9 * * *"
       timezone: "Asia/Tokyo"
     cooldown:
       default-days: 1
@@ -41,9 +39,8 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "09:00"
+      interval: "cron"
+      cronjob: "0 9 * * *"
       timezone: "Asia/Tokyo"
     cooldown:
       default-days: 1
