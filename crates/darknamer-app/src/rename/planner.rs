@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use darknamer_core::validate_windows_leaf_name;
@@ -118,11 +118,21 @@ impl<'a> RenamePlanner<'a> {
         if !issues.is_empty() {
             return Err(PlanError::new(issues).into());
         }
+        let mut validated_parents: HashMap<&[u16], Result<(), super::BackendError>> =
+            HashMap::new();
         for intent in &changed {
             check_cancelled(&cancellation_requested)?;
             for path in [&intent.source, &intent.destination] {
                 check_cancelled(&cancellation_requested)?;
-                if let Err(error) = self.backend.validate_path_environment(path) {
+                let parent = path_parent_slice(path.units());
+                let result = if let Some(&cached) = validated_parents.get(parent) {
+                    cached
+                } else {
+                    let result = self.backend.validate_path_environment(path);
+                    validated_parents.insert(parent, result);
+                    result
+                };
+                if let Err(error) = result {
                     issues.push(PlanIssue {
                         entry: intent.id,
                         kind: path_environment_issue(error),
@@ -169,15 +179,26 @@ impl<'a> RenamePlanner<'a> {
             }
         }
         let mut overlap_entries = BTreeSet::new();
+        let mut parent_overlaps: HashMap<&[u16], Vec<EntryId>> = HashMap::new();
         for intent in &changed {
             check_cancelled(&cancellation_requested)?;
-            visit_direct_ancestors(&intent.source, &cancellation_requested, |ancestor| {
-                if let Some(owners) = source_owners.get(&self.backend.path_key(ancestor)) {
-                    overlap_entries.insert(intent.id);
-                    overlap_entries.extend(owners.iter().copied());
-                }
-                Ok(false)
-            })?;
+            let parent = path_parent_slice(intent.source.units());
+            let matched = if let Some(cached) = parent_overlaps.get(parent) {
+                cached
+            } else {
+                let mut owners_found = Vec::new();
+                visit_direct_ancestors(&intent.source, &cancellation_requested, |ancestor| {
+                    if let Some(owners) = source_owners.get(&self.backend.path_key(ancestor)) {
+                        owners_found.extend(owners.iter().copied());
+                    }
+                    Ok(false)
+                })?;
+                parent_overlaps.entry(parent).or_insert(owners_found)
+            };
+            if !matched.is_empty() {
+                overlap_entries.insert(intent.id);
+                overlap_entries.extend(matched.iter().copied());
+            }
         }
         for entry in overlap_entries {
             check_cancelled(&cancellation_requested)?;
@@ -704,6 +725,23 @@ fn path_environment_issue(error: super::BackendError) -> PlanIssueKind {
         53 => PlanIssueKind::UnsupportedWindowsPath,
         1005 => PlanIssueKind::UnsupportedFilesystem,
         _ => PlanIssueKind::BackendFailure(error),
+    }
+}
+
+fn path_parent_slice(units: &[u16]) -> &[u16] {
+    let verbatim_root = verbatim_drive_root_separator(units);
+    let verbatim = verbatim_root.is_some();
+    let Some(separator) = units
+        .iter()
+        .rposition(|unit| is_ancestor_separator(*unit, verbatim))
+    else {
+        return units;
+    };
+    let root_separator = verbatim_root.unwrap_or(2);
+    if separator <= root_separator {
+        &units[..separator + 1]
+    } else {
+        &units[..separator]
     }
 }
 

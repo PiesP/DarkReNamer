@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use darknamer_core::LegacyText;
@@ -243,8 +242,8 @@ pub fn replay_journal(records: &[JournalRecord]) -> RecoveryState {
     let mut forward_prepared = None;
     let mut rollback_prepared = None;
     let mut next_forward = 0_usize;
-    let mut completed_forward = BTreeSet::new();
-    let mut completed_rollback = BTreeSet::new();
+    let mut completed_forward = 0_usize;
+    let mut completed_rollback = 0_usize;
     let mut rollback_started = false;
     let mut terminal = None;
 
@@ -252,8 +251,8 @@ pub fn replay_journal(records: &[JournalRecord]) -> RecoveryState {
         if terminal.is_some() {
             return corrupt(
                 plan,
-                &completed_forward,
-                &completed_rollback,
+                completed_forward,
+                completed_rollback,
                 JournalCorruption::RecordsAfterTerminal,
             );
         }
@@ -274,10 +273,9 @@ pub fn replay_journal(records: &[JournalRecord]) -> RecoveryState {
                     {
                         rollback_started = true;
                         let expected = completed_forward
-                            .iter()
-                            .rev()
-                            .find(|candidate| !completed_rollback.contains(candidate));
-                        if expected == Some(step) {
+                            .checked_sub(completed_rollback)
+                            .and_then(|remaining| remaining.checked_sub(1));
+                        if expected == Some(*step) {
                             rollback_prepared = Some(*step);
                             Ok(())
                         } else {
@@ -290,13 +288,13 @@ pub fn replay_journal(records: &[JournalRecord]) -> RecoveryState {
                 .and_then(|()| match direction {
                     JournalDirection::Forward if forward_prepared == Some(*step) => {
                         forward_prepared = None;
-                        completed_forward.insert(*step);
+                        completed_forward += 1;
                         next_forward += 1;
                         Ok(())
                     }
                     JournalDirection::Rollback if rollback_prepared == Some(*step) => {
                         rollback_prepared = None;
-                        completed_rollback.insert(*step);
+                        completed_rollback += 1;
                         Ok(())
                     }
                     _ => Err(JournalCorruption::InvalidOrder),
@@ -321,15 +319,15 @@ pub fn replay_journal(records: &[JournalRecord]) -> RecoveryState {
             }
         };
         if let Err(error) = transition {
-            return corrupt(plan, &completed_forward, &completed_rollback, error);
+            return corrupt(plan, completed_forward, completed_rollback, error);
         }
     }
 
     if let Some(terminal) = terminal {
         let valid = match terminal {
             JournalTerminal::Committed => {
-                completed_forward.len() == step_count
-                    && completed_rollback.is_empty()
+                completed_forward == step_count
+                    && completed_rollback == 0
                     && forward_prepared.is_none()
                     && rollback_prepared.is_none()
             }
@@ -344,8 +342,8 @@ pub fn replay_journal(records: &[JournalRecord]) -> RecoveryState {
         } else {
             corrupt(
                 plan,
-                &completed_forward,
-                &completed_rollback,
+                completed_forward,
+                completed_rollback,
                 JournalCorruption::InvalidTerminal,
             )
         };
@@ -353,8 +351,8 @@ pub fn replay_journal(records: &[JournalRecord]) -> RecoveryState {
     if let Some(step) = forward_prepared {
         return recovery(
             Some(plan),
-            completed_forward.len(),
-            completed_rollback.len(),
+            completed_forward,
+            completed_rollback,
             RecoveryReason::PreparedOnly {
                 step,
                 direction: JournalDirection::Forward,
@@ -364,8 +362,8 @@ pub fn replay_journal(records: &[JournalRecord]) -> RecoveryState {
     if let Some(step) = rollback_prepared {
         return recovery(
             Some(plan),
-            completed_forward.len(),
-            completed_rollback.len(),
+            completed_forward,
+            completed_rollback,
             RecoveryReason::PreparedOnly {
                 step,
                 direction: JournalDirection::Rollback,
@@ -374,8 +372,8 @@ pub fn replay_journal(records: &[JournalRecord]) -> RecoveryState {
     }
     recovery(
         Some(plan),
-        completed_forward.len(),
-        completed_rollback.len(),
+        completed_forward,
+        completed_rollback,
         RecoveryReason::Incomplete,
     )
 }
@@ -388,16 +386,16 @@ fn validate_step(step: usize, step_count: usize) -> Result<(), JournalCorruption
     }
 }
 
-fn corrupt(
+const fn corrupt(
     plan: PlanId,
-    forward: &BTreeSet<usize>,
-    rollback: &BTreeSet<usize>,
+    completed_forward: usize,
+    completed_rollback: usize,
     corruption: JournalCorruption,
 ) -> RecoveryState {
     recovery(
         Some(plan),
-        forward.len(),
-        rollback.len(),
+        completed_forward,
+        completed_rollback,
         RecoveryReason::Corrupt(corruption),
     )
 }
@@ -581,4 +579,140 @@ impl AuthorizedJournal for MemoryJournal {
 fn next_journal_identity() -> u64 {
     static NEXT_IDENTITY: AtomicU64 = AtomicU64::new(1);
     NEXT_IDENTITY.fetch_add(1, Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn intent(step_count: usize) -> JournalRecord {
+        let steps = (0..step_count)
+            .map(|index| {
+                JournalStep::new(
+                    EntryId::new(index as u32),
+                    LegacyText::from(format!(r"C:\work\a-{index}.txt")),
+                    LegacyText::from(format!(r"C:\work\b-{index}.txt")),
+                    EntryIdentity::new(1, index as u128 + 1),
+                    EntryIdentity::new(1, 100),
+                    EntryIdentity::new(1, 100),
+                    TemporaryPhase::None,
+                )
+            })
+            .collect();
+        JournalRecord::Intent {
+            plan: PlanId::from_fingerprint(42),
+            steps,
+        }
+    }
+
+    #[test]
+    fn replay_journal_handles_large_rollback_and_corruption_states() {
+        const STEPS: usize = 512;
+        let mut records = Vec::with_capacity(1 + STEPS * 4 + 1);
+        records.push(intent(STEPS));
+        for step in 0..STEPS {
+            records.push(JournalRecord::Prepared {
+                step,
+                direction: JournalDirection::Forward,
+            });
+            records.push(JournalRecord::Completed {
+                step,
+                direction: JournalDirection::Forward,
+            });
+        }
+        assert_eq!(
+            replay_journal(&records),
+            RecoveryState::RecoveryRequired {
+                plan: Some(PlanId::from_fingerprint(42)),
+                completed_forward: STEPS,
+                completed_rollback: 0,
+                reason: RecoveryReason::Incomplete,
+            }
+        );
+
+        let mut wrong_rollback = records.clone();
+        wrong_rollback.push(JournalRecord::Prepared {
+            step: STEPS - 2,
+            direction: JournalDirection::Rollback,
+        });
+        assert_eq!(
+            replay_journal(&wrong_rollback),
+            RecoveryState::RecoveryRequired {
+                plan: Some(PlanId::from_fingerprint(42)),
+                completed_forward: STEPS,
+                completed_rollback: 0,
+                reason: RecoveryReason::Corrupt(JournalCorruption::InvalidOrder),
+            }
+        );
+
+        for step in (0..STEPS).rev() {
+            records.push(JournalRecord::Prepared {
+                step,
+                direction: JournalDirection::Rollback,
+            });
+            if step == 3 {
+                records.push(JournalRecord::NotApplied {
+                    step,
+                    direction: JournalDirection::Rollback,
+                });
+                records.push(JournalRecord::Prepared {
+                    step,
+                    direction: JournalDirection::Rollback,
+                });
+            }
+            records.push(JournalRecord::Completed {
+                step,
+                direction: JournalDirection::Rollback,
+            });
+        }
+        let mut extra_rollback = records.clone();
+        extra_rollback.push(JournalRecord::Prepared {
+            step: 0,
+            direction: JournalDirection::Rollback,
+        });
+        assert_eq!(
+            replay_journal(&extra_rollback),
+            RecoveryState::RecoveryRequired {
+                plan: Some(PlanId::from_fingerprint(42)),
+                completed_forward: STEPS,
+                completed_rollback: STEPS,
+                reason: RecoveryReason::Corrupt(JournalCorruption::InvalidOrder),
+            }
+        );
+
+        records.push(JournalRecord::Terminal(JournalTerminal::RolledBack));
+        assert_eq!(replay_journal(&records), RecoveryState::Clean);
+
+        let mut after_terminal = records.clone();
+        after_terminal.push(JournalRecord::Terminal(JournalTerminal::Committed));
+        assert_eq!(
+            replay_journal(&after_terminal),
+            RecoveryState::RecoveryRequired {
+                plan: Some(PlanId::from_fingerprint(42)),
+                completed_forward: STEPS,
+                completed_rollback: STEPS,
+                reason: RecoveryReason::Corrupt(JournalCorruption::RecordsAfterTerminal),
+            }
+        );
+
+        let mut bad_committed = vec![intent(2)];
+        bad_committed.push(JournalRecord::Prepared {
+            step: 0,
+            direction: JournalDirection::Forward,
+        });
+        bad_committed.push(JournalRecord::Completed {
+            step: 0,
+            direction: JournalDirection::Forward,
+        });
+        bad_committed.push(JournalRecord::Terminal(JournalTerminal::Committed));
+        assert_eq!(
+            replay_journal(&bad_committed),
+            RecoveryState::RecoveryRequired {
+                plan: Some(PlanId::from_fingerprint(42)),
+                completed_forward: 1,
+                completed_rollback: 0,
+                reason: RecoveryReason::Corrupt(JournalCorruption::InvalidTerminal),
+            }
+        );
+    }
 }

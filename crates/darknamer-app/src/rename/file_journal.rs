@@ -725,30 +725,48 @@ fn finish_inspection(
     })
 }
 
+fn estimated_payload_bytes(record: &JournalRecord) -> usize {
+    match record {
+        JournalRecord::Intent { steps, .. } => {
+            steps.iter().fold(INTENT_FIXED_BYTES, |acc, step| {
+                acc.saturating_add(INTENT_STEP_FIXED_BYTES)
+                    .saturating_add(step.source().len().saturating_mul(2))
+                    .saturating_add(step.destination().len().saturating_mul(2))
+            })
+        }
+        JournalRecord::Prepared { .. }
+        | JournalRecord::Completed { .. }
+        | JournalRecord::NotApplied { .. } => 5,
+        JournalRecord::Terminal(_) => 1,
+    }
+}
+
 fn encode_frame(
     sequence: u64,
     record: &JournalRecord,
     frame: usize,
 ) -> Result<Vec<u8>, JournalCodecError> {
-    let mut payload = Vec::new();
-    let kind = encode_record(record, &mut payload, frame)?;
-    if payload.len() > MAX_JOURNAL_FRAME_BYTES {
+    let estimate = estimated_payload_bytes(record).min(MAX_JOURNAL_FRAME_BYTES);
+    let mut encoded = Vec::with_capacity(HEADER_BYTES.saturating_add(estimate));
+    encoded.extend_from_slice(&MAGIC);
+    encoded.extend_from_slice(&VERSION.to_le_bytes());
+    encoded.push(0);
+    encoded.push(FLAGS_NONE);
+    encoded.extend_from_slice(&sequence.to_le_bytes());
+    encoded.extend_from_slice(&0_u32.to_le_bytes());
+    encoded.extend_from_slice(&0_u32.to_le_bytes());
+    let kind = encode_record(record, &mut encoded, frame)?;
+    let payload_len = encoded.len().saturating_sub(HEADER_BYTES);
+    if payload_len > MAX_JOURNAL_FRAME_BYTES {
         return Err(JournalCodecError::new(
             frame,
             JournalCodecErrorKind::FrameTooLarge,
         ));
     }
-    let payload_len = u32::try_from(payload.len())
+    let payload_len = u32::try_from(payload_len)
         .map_err(|_| JournalCodecError::new(frame, JournalCodecErrorKind::IntegerOutOfRange))?;
-    let mut encoded = Vec::with_capacity(HEADER_BYTES + payload.len());
-    encoded.extend_from_slice(&MAGIC);
-    encoded.extend_from_slice(&VERSION.to_le_bytes());
-    encoded.push(kind);
-    encoded.push(FLAGS_NONE);
-    encoded.extend_from_slice(&sequence.to_le_bytes());
-    encoded.extend_from_slice(&payload_len.to_le_bytes());
-    encoded.extend_from_slice(&0_u32.to_le_bytes());
-    encoded.extend_from_slice(&payload);
+    encoded[6] = kind;
+    encoded[16..20].copy_from_slice(&payload_len.to_le_bytes());
     let checksum = crc32_parts(&[&encoded[4..20], &encoded[HEADER_BYTES..]]);
     encoded[20..24].copy_from_slice(&checksum.to_le_bytes());
     Ok(encoded)
@@ -787,7 +805,7 @@ fn encode_record(
                 payload.push(encode_kind(kind));
                 payload.push(encode_scope(step.scope()));
                 payload.push(encode_phase(step.temporary_phase()));
-                if payload.len() > MAX_JOURNAL_FRAME_BYTES {
+                if payload.len().saturating_sub(HEADER_BYTES) > MAX_JOURNAL_FRAME_BYTES {
                     return Err(JournalCodecError::new(
                         frame,
                         JournalCodecErrorKind::FrameTooLarge,
@@ -1174,15 +1192,31 @@ fn read_fixed_u64(bytes: &[u8], frame: usize) -> Result<u64, JournalCodecError> 
     Ok(u64::from_le_bytes(bytes))
 }
 
+const fn make_crc32_table() -> [u32; 256] {
+    let mut table = [0_u32; 256];
+    let mut index = 0;
+    while index < 256 {
+        let mut crc = index as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            let mask = 0_u32.wrapping_sub(crc & 1);
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            bit += 1;
+        }
+        table[index] = crc;
+        index += 1;
+    }
+    table
+}
+
+const CRC32_TABLE: [u32; 256] = make_crc32_table();
+
 fn crc32_parts(parts: &[&[u8]]) -> u32 {
     let mut crc = u32::MAX;
     for part in parts {
-        for byte in *part {
-            crc ^= u32::from(*byte);
-            for _ in 0..8 {
-                let mask = 0_u32.wrapping_sub(crc & 1);
-                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
-            }
+        for &byte in *part {
+            let index = ((crc ^ u32::from(byte)) & 0xff) as usize;
+            crc = (crc >> 8) ^ CRC32_TABLE[index];
         }
     }
     !crc
@@ -2462,5 +2496,31 @@ mod tests {
         );
         assert_eq!(second.records().len(), 1);
         Ok(())
+    }
+
+    #[test]
+    fn crc32_table_matches_bitwise_reference_and_standard_vector() {
+        fn crc32_bitwise(parts: &[&[u8]]) -> u32 {
+            let mut crc = u32::MAX;
+            for part in parts {
+                for &byte in *part {
+                    crc ^= u32::from(byte);
+                    for _ in 0..8 {
+                        let mask = 0_u32.wrapping_sub(crc & 1);
+                        crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+                    }
+                }
+            }
+            !crc
+        }
+
+        assert_eq!(crc32_parts(&[b"123456789"]), 0xcbf4_3926);
+        assert_eq!(crc32_parts(&[b"1234", b"56789"]), 0xcbf4_3926);
+        let all_bytes: Vec<u8> = (0_u8..=255).collect();
+        for split in [0_usize, 1, 17, 128, 255, 256] {
+            let parts = [&all_bytes[..split], &all_bytes[split..]];
+            assert_eq!(crc32_parts(&parts), crc32_bitwise(&parts));
+        }
+        assert_eq!(crc32_parts(&[]), crc32_bitwise(&[]));
     }
 }

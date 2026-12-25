@@ -49,6 +49,84 @@ impl WindowsRenameBackend {
             .map(|parent| model_identity(parent.identity))
             .map_err(|error| observe_error(error, BackendOperation::Observe))
     }
+
+    pub(crate) fn folded_parent_prefix(parent: &LegacyText) -> Option<Box<[u16]>> {
+        let units = parent.units();
+        let needs_separator = !units
+            .last()
+            .is_some_and(|unit| *unit == b'\\' as u16 || *unit == b'/' as u16);
+        let total_len = units.len().checked_add(usize::from(needs_separator))?;
+        let has_slash = units.contains(&(b'/' as u16));
+        if !has_slash && !needs_separator {
+            return invariant_uppercase(units).map(Vec::into_boxed_slice);
+        }
+        if total_len <= STACK_PATH_UNITS {
+            let mut buffer = [0_u16; STACK_PATH_UNITS];
+            for (dst, &unit) in buffer.iter_mut().zip(units) {
+                *dst = if unit == b'/' as u16 {
+                    b'\\' as u16
+                } else {
+                    unit
+                };
+            }
+            if needs_separator {
+                buffer[units.len()] = b'\\' as u16;
+            }
+            return invariant_uppercase(&buffer[..total_len]).map(Vec::into_boxed_slice);
+        }
+        let mut normalized = Vec::with_capacity(total_len);
+        normalized.extend_from_slice(units);
+        if has_slash {
+            for unit in &mut normalized {
+                if *unit == b'/' as u16 {
+                    *unit = b'\\' as u16;
+                }
+            }
+        }
+        if needs_separator {
+            normalized.push(b'\\' as u16);
+        }
+        invariant_uppercase(&normalized).map(Vec::into_boxed_slice)
+    }
+
+    pub(crate) fn path_key_with_folded_prefix(prefix: &[u16], leaf: &LegacyText) -> PathKey {
+        let leaf_units = leaf.units();
+        if leaf_units.is_empty() {
+            return PathKey(prefix.into());
+        }
+        let first_slash = leaf_units.iter().position(|&unit| unit == b'/' as u16);
+        let mapped = match first_slash {
+            None => invariant_uppercase_with_prefix(prefix, leaf_units),
+            Some(slash) if leaf_units.len() <= STACK_PATH_UNITS => {
+                let mut buffer = [0_u16; STACK_PATH_UNITS];
+                buffer[..slash].copy_from_slice(&leaf_units[..slash]);
+                for (dst, &unit) in buffer[slash..leaf_units.len()]
+                    .iter_mut()
+                    .zip(&leaf_units[slash..])
+                {
+                    *dst = if unit == b'/' as u16 {
+                        b'\\' as u16
+                    } else {
+                        unit
+                    };
+                }
+                invariant_uppercase_with_prefix(prefix, &buffer[..leaf_units.len()])
+            }
+            Some(slash) => {
+                let mut normalized = leaf_units.to_vec();
+                for unit in &mut normalized[slash..] {
+                    if *unit == b'/' as u16 {
+                        *unit = b'\\' as u16;
+                    }
+                }
+                invariant_uppercase_with_prefix(prefix, &normalized)
+            }
+        };
+        let Some(key) = mapped else {
+            return PathKey(vec![u16::MAX].into_boxed_slice());
+        };
+        PathKey(key)
+    }
 }
 
 impl RenameBackend for WindowsRenameBackend {
@@ -62,13 +140,35 @@ impl RenameBackend for WindowsRenameBackend {
     fn path_key(&self, path: &LegacyText) -> PathKey {
         // Planner/executor callers must first validate the path environment;
         // safe v1 never folds a case-sensitive parent silently.
-        let mut normalized = path.units().to_vec();
-        for unit in &mut normalized {
-            if *unit == b'/' as u16 {
-                *unit = b'\\' as u16;
+        let units = path.units();
+        let mapped = if let Some(first_slash) = units.iter().position(|&unit| unit == b'/' as u16) {
+            if units.len() <= STACK_PATH_UNITS {
+                let mut normalized = [0_u16; STACK_PATH_UNITS];
+                normalized[..first_slash].copy_from_slice(&units[..first_slash]);
+                for (dst, &unit) in normalized[first_slash..units.len()]
+                    .iter_mut()
+                    .zip(&units[first_slash..])
+                {
+                    *dst = if unit == b'/' as u16 {
+                        b'\\' as u16
+                    } else {
+                        unit
+                    };
+                }
+                invariant_uppercase(&normalized[..units.len()])
+            } else {
+                let mut normalized = units.to_vec();
+                for unit in &mut normalized[first_slash..] {
+                    if *unit == b'/' as u16 {
+                        *unit = b'\\' as u16;
+                    }
+                }
+                invariant_uppercase(&normalized)
             }
-        }
-        let Some(mapped) = invariant_uppercase(&normalized) else {
+        } else {
+            invariant_uppercase(units)
+        };
+        let Some(mapped) = mapped else {
             return PathKey(vec![u16::MAX].into_boxed_slice());
         };
         PathKey(mapped.into_boxed_slice())
@@ -417,8 +517,39 @@ fn ordinal_equal(left: &[u16], right: &[u16]) -> Result<bool, BackendError> {
     }
 }
 
+const STACK_PATH_UNITS: usize = 320;
+
 fn invariant_uppercase(units: &[u16]) -> Option<Vec<u16>> {
+    invariant_uppercase_with_prefix(&[], units).map(Vec::from)
+}
+
+fn invariant_uppercase_with_prefix(prefix: &[u16], units: &[u16]) -> Option<Box<[u16]>> {
     let length = i32::try_from(units.len()).ok()?;
+    if units.len() <= STACK_PATH_UNITS {
+        let mut stack = [0_u16; STACK_PATH_UNITS];
+        // SAFETY: source is a live UTF-16 slice with checked length, stack is
+        // writable with STACK_PATH_UNITS capacity, and no pointer is retained.
+        let written = unsafe {
+            LCMapStringEx(
+                LOCALE_NAME_INVARIANT,
+                LCMAP_UPPERCASE,
+                units.as_ptr(),
+                length,
+                stack.as_mut_ptr(),
+                STACK_PATH_UNITS as i32,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            )
+        };
+        if written > 0 {
+            let written = written as usize;
+            let mut combined = Vec::with_capacity(prefix.len() + written);
+            combined.extend_from_slice(prefix);
+            combined.extend_from_slice(&stack[..written]);
+            return Some(combined.into_boxed_slice());
+        }
+    }
     // SAFETY: source is a live UTF-16 slice with checked length; null output is
     // the documented sizing query and no pointer is retained.
     let needed = unsafe {
@@ -437,16 +568,18 @@ fn invariant_uppercase(units: &[u16]) -> Option<Vec<u16>> {
     if needed <= 0 {
         return None;
     }
-    let mut mapped = vec![0_u16; needed as usize];
-    // SAFETY: mapped has the exact capacity returned by the sizing query;
-    // source and destination remain live and are not retained.
+    let needed_len = needed as usize;
+    let mut combined = vec![0_u16; prefix.len() + needed_len];
+    combined[..prefix.len()].copy_from_slice(prefix);
+    // SAFETY: combined has prefix.len() + needed_len initialized units; the
+    // destination slice starts at prefix.len() with exact capacity `needed`.
     let written = unsafe {
         LCMapStringEx(
             LOCALE_NAME_INVARIANT,
             LCMAP_UPPERCASE,
             units.as_ptr(),
             length,
-            mapped.as_mut_ptr(),
+            combined.as_mut_ptr().add(prefix.len()),
             needed,
             std::ptr::null(),
             std::ptr::null(),
@@ -456,7 +589,7 @@ fn invariant_uppercase(units: &[u16]) -> Option<Vec<u16>> {
     if written != needed {
         None
     } else {
-        Some(mapped)
+        Some(combined.into_boxed_slice())
     }
 }
 

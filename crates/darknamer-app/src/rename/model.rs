@@ -117,7 +117,7 @@ impl EntryIdentity {
 }
 
 /// Backend-specific comparison key for a complete path.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct PathKey(pub(super) Box<[u16]>);
 
 impl PathKey {

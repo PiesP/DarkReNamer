@@ -1,6 +1,6 @@
 //! Pure preview counts and diagnostics for the native workbench.
 
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::collections::{BTreeSet, HashMap, hash_map::Entry};
 use std::rc::Rc;
 
 use darknamer_core::{LegacyText, PlannedChangeKind, WindowsLeafNameError};
@@ -262,12 +262,103 @@ pub(crate) struct PreviewIssueUpdate {
     pub(crate) current_changed: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum RowGroup {
+    Single(usize),
+    Many(BTreeSet<usize>),
+}
+
+impl RowGroup {
+    fn len(&self) -> usize {
+        match self {
+            Self::Single(_) => 1,
+            Self::Many(rows) => rows.len(),
+        }
+    }
+
+    fn contains(&self, row: usize) -> bool {
+        match self {
+            Self::Single(only) => *only == row,
+            Self::Many(rows) => rows.contains(&row),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Single(_) => false,
+            Self::Many(rows) => rows.is_empty(),
+        }
+    }
+
+    fn insert(&mut self, row: usize) {
+        match self {
+            Self::Single(first) if *first != row => {
+                *self = Self::Many(BTreeSet::from([*first, row]));
+            }
+            Self::Single(_) => {}
+            Self::Many(rows) => {
+                rows.insert(row);
+            }
+        }
+    }
+
+    fn remove(&mut self, row: usize) -> bool {
+        match self {
+            Self::Single(only) if *only == row => true,
+            Self::Single(_) => false,
+            Self::Many(rows) => {
+                rows.remove(&row);
+                if rows.len() == 1
+                    && let Some(&only) = rows.first()
+                {
+                    *self = Self::Single(only);
+                }
+                false
+            }
+        }
+    }
+
+    fn sole_row(&self) -> Option<usize> {
+        match self {
+            Self::Single(only) => Some(*only),
+            Self::Many(rows) if rows.len() == 1 => rows.first().copied(),
+            Self::Many(_) => None,
+        }
+    }
+
+    fn for_each(&self, mut visit: impl FnMut(usize)) {
+        match self {
+            Self::Single(only) => visit(*only),
+            Self::Many(rows) => {
+                for &row in rows {
+                    visit(row);
+                }
+            }
+        }
+    }
+
+    fn remap(&mut self, destinations: &[usize]) {
+        match self {
+            Self::Single(only) => {
+                *only = destinations[*only];
+            }
+            Self::Many(rows) => {
+                let mut next = BTreeSet::new();
+                for &row in rows.iter() {
+                    next.insert(destinations[row]);
+                }
+                *rows = next;
+            }
+        }
+    }
+}
+
 /// Cached preview-only diagnostics. These never authorize filesystem work.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct PreviewIssueCache {
     initialized: bool,
     rows: Vec<CachedPreviewRow>,
-    destination_rows: BTreeMap<Rc<PathKey>, BTreeSet<usize>>,
+    destination_rows: HashMap<Rc<PathKey>, RowGroup>,
     warning_rows: usize,
     invalid_name_rows: usize,
     duplicate_destination_rows: usize,
@@ -282,8 +373,12 @@ impl PreviewIssueCache {
     ) where
         F: FnMut(&LegacyText, &LegacyText) -> PathKey,
     {
+        let rows = rows.into_iter();
+        let (lower, _) = rows.size_hint();
         let mut next = Self {
             initialized: true,
+            rows: Vec::with_capacity(lower),
+            destination_rows: HashMap::with_capacity(lower),
             ..Self::default()
         };
         for PreviewRowInput {
@@ -305,7 +400,7 @@ impl PreviewIssueCache {
                 }
                 Entry::Vacant(entry) => {
                     let key = Rc::clone(entry.key());
-                    entry.insert(BTreeSet::from([row]));
+                    entry.insert(RowGroup::Single(row));
                     key
                 }
             };
@@ -319,7 +414,7 @@ impl PreviewIssueCache {
 
         for group in next.destination_rows.values() {
             let colliding = group.len() > 1;
-            for &row in group {
+            group.for_each(|row| {
                 let cached = &mut next.rows[row];
                 cached.issue = resolved_preview_issue(cached.base_issue, cached.change, colliding);
                 match cached.issue {
@@ -330,12 +425,51 @@ impl PreviewIssueCache {
                         next.duplicate_destination_rows += 1;
                     }
                 }
-            }
+            });
         }
         next.blocker_rows = next
             .invalid_name_rows
             .saturating_add(next.duplicate_destination_rows);
         *self = next;
+    }
+
+    /// Remaps cached row indices after a model sort permutation without
+    /// recomputing destination keys or issue classifications.
+    ///
+    /// Returns `false` without mutation if the cache is uninitialized or
+    /// `order` is not a valid permutation of the cached rows.
+    pub(crate) fn remap_sort(&mut self, order: &[usize]) -> bool {
+        if !self.initialized || self.rows.len() != order.len() {
+            return false;
+        }
+        let len = order.len();
+        let mut destinations = vec![usize::MAX; len];
+        for (destination, &original) in order.iter().enumerate() {
+            if original >= len || destinations[original] != usize::MAX {
+                return false;
+            }
+            destinations[original] = destination;
+        }
+        let mut visited = vec![false; len];
+        for start in 0..len {
+            if visited[start] {
+                continue;
+            }
+            let mut current = start;
+            loop {
+                visited[current] = true;
+                let next = order[current];
+                if next == start {
+                    break;
+                }
+                self.rows.swap(current, next);
+                current = next;
+            }
+        }
+        for group in self.destination_rows.values_mut() {
+            group.remap(&destinations);
+        }
+        true
     }
 
     /// Incrementally refreshes one row after a proposed-name edit.
@@ -366,7 +500,7 @@ impl PreviewIssueCache {
         let old_key = Rc::clone(&self.rows[row].destination_key);
         self.destination_rows
             .get(&old_key)
-            .filter(|group| group.contains(&row))?;
+            .filter(|group| group.contains(row))?;
         // A peer's collision flag changes only at the singleton boundary.
         // A single edit can cross it once in each group.
         let mut affected_rows = vec![row];
@@ -380,11 +514,11 @@ impl PreviewIssueCache {
         } else {
             match self.destination_rows.entry(Rc::clone(&old_key)) {
                 Entry::Occupied(mut entry) => {
-                    entry.get_mut().remove(&row);
-                    if entry.get().len() == 1 {
-                        affected_rows.extend(entry.get());
+                    let became_empty = entry.get_mut().remove(row);
+                    if !became_empty && let Some(peer) = entry.get().sole_row() {
+                        affected_rows.push(peer);
                     }
-                    if entry.get().is_empty() {
+                    if became_empty || entry.get().is_empty() {
                         entry.remove();
                     }
                 }
@@ -394,15 +528,15 @@ impl PreviewIssueCache {
             match self.destination_rows.entry(computed_key) {
                 Entry::Occupied(mut entry) => {
                     let key = Rc::clone(entry.key());
-                    if entry.get().len() == 1 {
-                        affected_rows.extend(entry.get());
+                    if let Some(peer) = entry.get().sole_row() {
+                        affected_rows.push(peer);
                     }
                     entry.get_mut().insert(row);
                     key
                 }
                 Entry::Vacant(entry) => {
                     let key = Rc::clone(entry.key());
-                    entry.insert(BTreeSet::from([row]));
+                    entry.insert(RowGroup::Single(row));
                     key
                 }
             }
@@ -1552,5 +1686,47 @@ mod tests {
                 "Windows에서 사용할 수 없는 대상 이름과 대상 경로 충돌이 있습니다. 표시된 행의 이름이나 대상 위치를 수정해 주세요."
             )
         );
+    }
+
+    #[test]
+    fn remap_sort_matches_full_refresh_and_rejects_invalid_permutations() {
+        let parent = LegacyText::from(r"C:\work");
+        let a = LegacyText::from("a.txt");
+        let b = LegacyText::from("b.txt");
+        let c = LegacyText::from("c.txt");
+        let d = LegacyText::from("d.txt");
+        let empty = LegacyText::from("");
+        let dup = LegacyText::from("same.txt");
+        let rows = [
+            test_row_input(&parent, &a, &empty, false),
+            test_row_input(&parent, &b, &dup, false),
+            test_row_input(&parent, &c, &dup, false),
+            test_row_input(&parent, &d, &d, false),
+        ];
+
+        let mut remapped = PreviewIssueCache::default();
+        remapped.refresh_by(rows, preview_test_destination_key);
+        assert!(!remapped.remap_sort(&[0, 0, 1, 2]));
+        assert!(!remapped.remap_sort(&[0, 1, 2]));
+
+        let order = [3, 1, 0, 2];
+        assert!(remapped.remap_sort(&order));
+        let reordered = order.map(|index| rows[index]);
+        let mut rebuilt = PreviewIssueCache::default();
+        rebuilt.refresh_by(reordered, preview_test_destination_key);
+        assert_eq!(remapped, rebuilt);
+
+        let update = remapped.refresh_one_by(
+            4,
+            1,
+            test_row_input(&parent, &b, &b, false),
+            preview_test_destination_key,
+        );
+        assert!(update.is_some());
+        let mut updated_rows = reordered;
+        updated_rows[1] = test_row_input(&parent, &b, &b, false);
+        let mut full = PreviewIssueCache::default();
+        full.refresh_by(updated_rows, preview_test_destination_key);
+        assert_eq!(remapped, full);
     }
 }

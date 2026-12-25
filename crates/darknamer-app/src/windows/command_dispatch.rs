@@ -878,6 +878,7 @@ pub(super) fn dispatch_command(
 struct SelectionRestore {
     rows: Box<[usize]>,
     focused: Option<usize>,
+    preview_remapped: bool,
 }
 
 impl SelectionRestore {
@@ -887,6 +888,7 @@ impl SelectionRestore {
         Self {
             rows: selected.into_boxed_slice(),
             focused: focused_index(state.list_window).filter(|&row| row < state.model.len()),
+            preview_remapped: false,
         }
     }
 
@@ -955,7 +957,11 @@ fn apply_command_outcome(
             if selection.is_some() {
                 clear_selection(state.list_window);
             }
-            refresh_all_rows(state);
+            if selection.as_ref().is_some_and(|s| s.preview_remapped) {
+                super::list_view::refresh_all_rows_after_sort(state);
+            } else {
+                refresh_all_rows(state);
+            }
             #[cfg(test)]
             runtime_sort_profile::record(|counters| {
                 counters.native_refresh_ns = started.elapsed().as_nanos()
@@ -2000,6 +2006,7 @@ fn finish_sort_command(
                 #[cfg(test)]
                 let remap_started = std::time::Instant::now();
                 selection.remap_sort(order);
+                selection.preview_remapped = state.preview_issue_cache.remap_sort(order);
                 #[cfg(test)]
                 runtime_sort_profile::record(|counters| {
                     counters.token_remap_ns = remap_started.elapsed().as_nanos()
@@ -2083,6 +2090,7 @@ mod tests {
         let mut selection = SelectionRestore {
             rows: (0..10_000).collect(),
             focused: Some(4_321),
+            preview_remapped: false,
         };
         let expected = model
             .items()
