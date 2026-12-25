@@ -2,41 +2,41 @@
   "schemaVersion": 1,
   "platform": "x86_64-pc-windows-msvc",
   "rust": {
-    "version": "1.100.1",
+    "version": "1.101.0",
     "manifest": {
-      "url": "https://static.rust-lang.org/dist/channel-rust-1.100.1.toml",
-      "sha256": "5b7037aed7436905b9c8ebc5af92554df9e045408a294a8f08f216ff7687d273"
+      "url": "https://static.rust-lang.org/dist/channel-rust-1.101.0.toml",
+      "sha256": "b750ac42a1da37e4f7cb272b27926dccfd7832a5c502ec5706a4bb9c6e1f441f"
     },
     "components": [
       {
         "id": "rustc",
         "directory": "rustc",
-        "url": "https://static.rust-lang.org/dist/2026-11-27/rustc-1.100.1-x86_64-pc-windows-msvc.tar.gz",
-        "sha256": "a7b9a26622f73a766420dfda1537b9db46e8bb824f61cad5723e2084353bfc20"
+        "url": "https://static.rust-lang.org/dist/2026-12-24/rustc-1.101.0-x86_64-pc-windows-msvc.tar.gz",
+        "sha256": "9531527060ef4ac0af7a7e72555f82b697be75ccb0930876adf3bdbfcd5745aa"
       },
       {
         "id": "cargo",
         "directory": "cargo",
-        "url": "https://static.rust-lang.org/dist/2026-11-27/cargo-1.100.1-x86_64-pc-windows-msvc.tar.gz",
-        "sha256": "3c798b63cca76130374776b2d766aa54a12ce76f869b426e0e8eea333babf07c"
+        "url": "https://static.rust-lang.org/dist/2026-12-24/cargo-1.101.0-x86_64-pc-windows-msvc.tar.gz",
+        "sha256": "9d88f2520fb65d927d376d5511dade17e24135eabc4aa2beab2b663c7c33288e"
       },
       {
         "id": "rust-std",
         "directory": "rust-std-x86_64-pc-windows-msvc",
-        "url": "https://static.rust-lang.org/dist/2026-11-27/rust-std-1.100.1-x86_64-pc-windows-msvc.tar.gz",
-        "sha256": "9c84d2c6d08edc061bb86653995dc371d15a2a698b6f7c2b2f05f8e4bc591dbb"
+        "url": "https://static.rust-lang.org/dist/2026-12-24/rust-std-1.101.0-x86_64-pc-windows-msvc.tar.gz",
+        "sha256": "97234df794d95805810132e678eedc5e4f27648ba0730f27a5da8c301171f2f0"
       },
       {
         "id": "rustfmt-preview",
         "directory": "rustfmt-preview",
-        "url": "https://static.rust-lang.org/dist/2026-11-27/rustfmt-1.100.1-x86_64-pc-windows-msvc.tar.gz",
-        "sha256": "289b04844a70ca878ba4a9708ca0dc3f0f6b1d77b9093c0ecdfbe14f5443a3b1"
+        "url": "https://static.rust-lang.org/dist/2026-12-24/rustfmt-1.101.0-x86_64-pc-windows-msvc.tar.gz",
+        "sha256": "5fdc6f91fa5b5a113bc846bb42ee8be958dcfcc57bf14f8615560ba1c046e0d9"
       },
       {
         "id": "clippy-preview",
         "directory": "clippy-preview",
-        "url": "https://static.rust-lang.org/dist/2026-11-27/clippy-1.100.1-x86_64-pc-windows-msvc.tar.gz",
-        "sha256": "38e228a5f77319680d394be0be1178a0d7e29b816f911697096405975ac5d711"
+        "url": "https://static.rust-lang.org/dist/2026-12-24/clippy-1.101.0-x86_64-pc-windows-msvc.tar.gz",
+        "sha256": "a3be198becf0bd9823eaac61629ef57d257d8a809f47c31ab6b9f8e50418da39"
       }
     ]
   },
