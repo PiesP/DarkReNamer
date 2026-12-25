@@ -555,7 +555,7 @@ public static class DarkReNamerIconStatusObserver {
         if ($VirtualKey -ne 0x1B) { throw 'Unexpected diagnostic close input.' }
         $probe.inputs.Add('escape')
     }
-    function Wait-WindowClosed { param($Handle, $TimeoutSeconds, $Label) $probe.inputs.Add('closed') }
+    function Wait-WindowClosed { param($Handle, $TimeoutSeconds, $Label, $PollMilliseconds = 100) $probe.inputs.Add('closed') }
     function Wait-AcceptanceMainWindowForeground { param($Application, $WaitSeconds, $Label) $probe.inputs.Add('main-foreground') }
     $captures = [Collections.Generic.List[object]]::new()
     $arguments = @{ Window = $window; Application = @{ process = $null }; SessionId = 1; WaitSeconds = 1;

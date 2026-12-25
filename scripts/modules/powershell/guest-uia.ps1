@@ -635,12 +635,13 @@ function Wait-WindowClosed {
     param(
         [Parameter(Mandatory)][IntPtr] $Handle,
         [Parameter(Mandatory)][int] $TimeoutSeconds,
-        [Parameter(Mandatory)][string] $Label
+        [Parameter(Mandatory)][string] $Label,
+        [ValidateRange(1, 1000)][int] $PollMilliseconds = 100
     )
 
     $deadline = (Get-Date).AddSeconds([Math]::Min(30, $TimeoutSeconds))
     while ([DarkReNamerVmNative]::IsWindow($Handle) -and (Get-Date) -lt $deadline) {
-        Start-Sleep -Milliseconds 100
+        Start-Sleep -Milliseconds $PollMilliseconds
     }
     if ([DarkReNamerVmNative]::IsWindow($Handle)) {
         throw "$Label did not close before the bounded deadline."
