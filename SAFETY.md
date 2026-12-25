@@ -412,11 +412,24 @@ Successful descriptor, DACL and ACE outputs are explicitly checked for null;
 ACL/ACE dereferences use checked `NonNull` values while the descriptor remains owned.
 
 Admission retains `SynchronousDirectory`, constructed only by opening a directory
-with `SYNCHRONIZE`, `FILE_DIRECTORY_FILE` and `FILE_SYNCHRONOUS_IO_NONALERT`.
-Both directory-query APIs require a borrow of that owner; no safe conversion
-from an arbitrary `File` exists. The [synchronous create option](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-zwcreatefile)
-ensures each query finishes using its local result and status buffers before
-returning. Cancellation and single-entry, bounded UTF-16 enumeration are unchanged.
+with `SYNCHRONIZE`, `FILE_DIRECTORY_FILE`, `FILE_OPEN_REPARSE_POINT` and
+`FILE_SYNCHRONOUS_IO_NONALERT` and validating that the opened handle is a
+non-reparse directory. Both directory-query APIs require a borrow of that
+owner; no safe conversion from an arbitrary `File` exists. The
+[synchronous create option](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-zwcreatefile)
+ensures each query finishes using its 64 KiB, 8-byte-aligned batch buffer and
+status block before returning. Each batch buffer is zeroed before every syscall
+and parsed in safe Rust (`parse_dir_info_batch`), which checks
+`info_len <= buffer.len()`, 8-byte entry alignment, header fit, even bounded
+`FileNameLength` within the current entry, strictly advancing non-overlapping
+`NextEntryOffset` values, and skips `.` and `..` only after validation.
+Non-directory, non-reparse file metadata is cached from the batch results;
+directories are opened lazily only when recursive enumeration requires them and
+retain handle identity verification against the observed metadata. Consequently,
+`AdmissionMode::Direct` no longer requires `FILE_READ_DATA` on directory rows;
+denials surface later as `AdmissionIssueKind::ReadDirectory` only during
+recursive enumeration. Directory-query cancellation and bounded UTF-16
+enumeration are unchanged.
 `SecurityDescriptor` is constructed only by successful descriptor operations;
 its borrow outlives `NtCreateFile`. General `LocalFree` storage for a SID string
 is a separate `LocalAllocation`, so allocation lifetime alone cannot stand in
