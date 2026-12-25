@@ -3982,6 +3982,76 @@ def validate_performance_metrics(scenario: dict, *,
             int_equals(scenario.get("journal_residue_count"), 0) and
             int_equals(scenario.get("normal_exit_code"), 0),
             "Performance fixture, journal, or normal exit proof is missing.")
+    product_trace_metrics = None
+    if "product_traces" in scenario:
+        expected_stages = (
+            ("ordinary-100", 100),
+            ("ordinary-1000", 1000),
+            ("ordinary-10000-1", 3250),
+            ("ordinary-10000-2", 5500),
+            ("ordinary-10000-3", 7750),
+            ("ordinary-10000-4", 10000),
+        )
+        raw_traces = scenario.get("product_traces")
+        require(isinstance(raw_traces, list) and len(raw_traces) == len(expected_stages),
+                "Performance product_traces must contain all six ordinary import stages.")
+        require(timeline_enabled, "Performance product_traces require response_timeline QPC frequency.")
+        frequency = scenario["response_timeline"]["qpc_frequency"]
+        pid = scenario["process_id"]
+        start = scenario["process_start_utc_ticks"]
+        hwnd = scenario["environment"]["main_window"]["hwnd"]
+        product_trace_metrics = []
+        product_revision = 0
+        previous_command = 0
+        owner_thread = None
+        timeline_by_op: dict[str, dict[str, int]] = {}
+        for event in scenario["response_timeline"]["events"]:
+            timeline_by_op.setdefault(event["operation"], {})[event["step"]] = event["ticks"]
+        for index, (item, (stage_id, expected_rows)) in enumerate(
+                zip(raw_traces, expected_stages, strict=True)):
+            item = exact_keys(item, {
+                "id", "expected_rows", "picker_request_ticks", "open_ticks",
+                "dialog_closed_ticks", "rows_observed_ticks", "command_ready_ticks",
+                "product_trace",
+            }, f"performance product_trace {index}")
+            require(item["id"] == stage_id and int_equals(item["expected_rows"], expected_rows),
+                    "Performance product_trace stage identity or expected row count differs.")
+            picker_requested = checked_int(item["picker_request_ticks"], 1, 2**63 - 1,
+                                           "performance picker request")
+            opened = checked_int(item["open_ticks"], 1, 2**63 - 1, "performance open")
+            dialog_closed = checked_int(item["dialog_closed_ticks"], 1, 2**63 - 1,
+                                        "performance dialog closure")
+            observed = checked_int(item["rows_observed_ticks"], 1, 2**63 - 1,
+                                   "performance rows observed")
+            command = checked_int(item["command_ready_ticks"], 1, 2**63 - 1,
+                                  "performance command ready")
+            require(previous_command < picker_requested < opened < dialog_closed <= observed <= command,
+                    "Performance product_trace observer timestamps are out of order.")
+            stage_timeline = timeline_by_op.get(stage_id, {})
+            require(stage_timeline.get("picker_request") == picker_requested and
+                    stage_timeline.get("open_invoke") == opened and
+                    stage_timeline.get("dialog_closed") == dialog_closed and
+                    stage_timeline.get("rows_observed") == observed and
+                    stage_timeline.get("command_ready") == command,
+                    "Performance product_trace timestamps differ from response_timeline.")
+            before_frame = item["product_trace"].get("before") if isinstance(item["product_trace"], dict) else None
+            require(isinstance(before_frame, dict) and
+                    type(before_frame.get("query_end_ticks")) is int and
+                    before_frame["query_end_ticks"] < picker_requested,
+                    "Performance product_trace pre-query overlaps picker request.")
+            validated = validate_import_trace(
+                item["product_trace"], opened=opened, observed=observed, command=command,
+                frequency=frequency, pid=pid, start=start, hwnd=hwnd,
+                expected_generation=index + 1, expected_initial_revision=product_revision)
+            after_frame = item["product_trace"]["after"]
+            if owner_thread is None:
+                owner_thread = after_frame["owner_thread_id"]
+            else:
+                require(after_frame["owner_thread_id"] == owner_thread,
+                        "Performance product_trace owner thread changed across stages.")
+            product_revision = after_frame["final_model_revision"]
+            previous_command = command
+            product_trace_metrics.append({"id": stage_id, **validated})
     return {"sample_count": len(samples), "timings_ms": timings,
             "startup": startup, "phase_summary": phase_summary,
             "cpu_delta_ms": samples[-1]["cpu_ms"] - samples[0]["cpu_ms"],
@@ -3997,7 +4067,8 @@ def validate_performance_metrics(scenario: dict, *,
             "probe_failure_unknown_count": sum(row["probe_status"] == "failure_unknown" for row in samples),
             "wakeups": "not_run",
             **({"response_timeline": timeline_metrics} if timeline_metrics is not None else {}),
-            **({"readiness_brackets": readiness_metrics} if readiness_metrics is not None else {})}
+            **({"readiness_brackets": readiness_metrics} if readiness_metrics is not None else {}),
+            **({"product_traces": product_trace_metrics} if product_trace_metrics is not None else {})}
 
 
 def validate_performance_lifecycle(lifecycles: object, scenario: dict, application_sha256: str) -> None:
