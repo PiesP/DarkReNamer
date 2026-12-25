@@ -677,7 +677,7 @@ the immutable revision linked in
 ### Prepare a pinned tooling linter
 
 [`scripts/prepare-tooling-linter.py`](scripts/prepare-tooling-linter.py) owns the
-versioned release URLs, SHA-256 digests and sizes. It stages Ruff 0.17.7 on
+versioned release URLs, SHA-256 digests and sizes. It stages Ruff 0.17.8 on
 Ubuntu x64 and compatible glibc Linux hosts, or PSScriptAnalyzer 1.25.0 on
 Windows x64 for use with PowerShell 7.4.6 or newer. When updating a pin, review
 the upstream release and archive layout and update the asset URL, digest and
