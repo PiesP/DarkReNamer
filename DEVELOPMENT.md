@@ -358,8 +358,8 @@ harness, build and toolchain inputs, and proof runner changes.
 
 The repository supports ordinary CPython 3.11 or newer for local tooling.
 Hosted Ubuntu and Windows Python jobs use `actions/setup-python` to select
-[CPython 3.14.11](https://www.python.org/downloads/release/python-31411/).
-The [Actions runtime release](https://github.com/actions/python-versions/releases/tag/3.14.11-48195171397)
+[CPython 3.15.3](https://www.python.org/downloads/release/python-3153/).
+The [Actions runtime release](https://github.com/actions/python-versions/releases/tag/3.15.3-48195386273)
 has ordinary GIL-enabled Ubuntu 24.04 x64 and Windows x64 artifacts. The pin
 applies to hosted jobs. Independently prepared VMs and hosts require their own
 interpreter readback.
