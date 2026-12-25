@@ -329,12 +329,12 @@ the normal portable executor and recovery entry points. The regular Linux and
 Windows CI test gates include the replay. The journal model workflow runs the
 TLC command when its model inputs or runner change.
 
-The decoder proof runs on x86-64 Linux with Kani 0.68.0 and its bundled CBMC
+The decoder proof runs on x86-64 Linux with Kani 0.69.0 and its bundled CBMC
 6.11.0. Use the repository Rust toolchain to install the verifier and let Kani
-install its pinned compiler, `nightly-2026-08-21` (rustc `8925ea358`).
+install its pinned compiler, `beta-2026-12-22` (rustc `0330530c0`).
 
 ```bash
-cargo install --locked --version '=0.68.0' kani-verifier
+cargo install --locked --version '=0.69.0' kani-verifier
 cargo kani setup
 bash scripts/check-decoder-kani.sh
 ```
