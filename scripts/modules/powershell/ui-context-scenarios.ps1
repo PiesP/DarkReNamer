@@ -1958,6 +1958,8 @@ function Invoke-ObserverPerformanceSampleScenario {
                 -Window $application.main -Process $application.process -ExpectedSession $SessionId `
                 -Root $EvidenceRoot -Leaf 'performance-empty.png' -Label 'performance empty idle'))
         }
+        $measureProductTrace = -not ($ObserveFirstClear -or $ObservePicker -or $ObserveCustomInput)
+        $productTraces = [Collections.Generic.List[object]]::new()
         foreach ($stage in $(if ($focusedPopup) {
                 @([ordered]@{ id='ordinary-100'; file=$paths100; rows=100 })
             } else { @(
@@ -1967,11 +1969,27 @@ function Invoke-ObserverPerformanceSampleScenario {
             $timing = Import-GuiRegressionPathList -Application $application -PathsFile $stage.file `
                 -ExpectedRows $stage.rows -SessionId $SessionId -WaitSeconds $WaitSeconds -Grid $grid -MeasureCommandReadiness `
                 -RecordReadinessBrackets:$measureReadinessBrackets `
+                -MeasureProductTrace:$measureProductTrace `
+                -ExpectedStartUtcTicks $(if ($measureProductTrace) { [long]$ObservationSink.process_start_utc_ticks } else { 0 }) `
                 -PickerSettleMilliseconds $(if ($focusedPopup) { 350 } else { 0 }) `
                 -TimelineEvents $activeTimelineEvents -TimelineOperation $stage.id
             $timings.Add([ordered]@{ id=$stage.id; elapsed_ms=$timing.elapsed_ms;
                 command_ready_after_rows_ms=$timing.command_ready_after_rows_ms;
                 rows=$stage.rows; observed_rows=[int]$grid.pattern.Current.RowCount })
+            if ($measureProductTrace) {
+                if ($null -eq $timing.product_trace) {
+                    throw "Missing product trace for performance import stage $($stage.id)."
+                }
+                $productTraces.Add([ordered]@{
+                    id=$stage.id; expected_rows=$stage.rows;
+                    picker_request_ticks=[long]$timing.picker_request_ticks;
+                    open_ticks=[long]$timing.open_ticks;
+                    dialog_closed_ticks=[long]$timing.dialog_closed_ticks;
+                    rows_observed_ticks=[long]$timing.row_observed_ticks;
+                    command_ready_ticks=[long]$timing.command_ready_ticks;
+                    product_trace=$timing.product_trace
+                })
+            }
             if ($ObserveCustomInput) {
                 $prefixControl = Find-UniqueAutomationElement -Root $application.main -Process $application.process `
                     -ExpectedSession $SessionId -AutomationId '32773' -ControlType ([Windows.Automation.ControlType]::Button) `
@@ -2150,13 +2168,37 @@ function Invoke-ObserverPerformanceSampleScenario {
         $largeElapsed = [double]0
         $largeReadiness = [Collections.Generic.List[double]]::new()
         for ($chunk = 0; $chunk -lt 4; $chunk++) {
+            $chunkId = 'ordinary-10000-{0}' -f ($chunk + 1)
+            $chunkExpectedRows = 1000 + 2250 * ($chunk + 1)
             $timing = Import-GuiRegressionPathList -Application $application -PathsFile $paths2250[$chunk] `
-                -ExpectedRows (1000 + 2250 * ($chunk + 1)) -SessionId $SessionId -WaitSeconds $WaitSeconds -Grid $grid -MeasureCommandReadiness `
+                -ExpectedRows $chunkExpectedRows -SessionId $SessionId -WaitSeconds $WaitSeconds -Grid $grid -MeasureCommandReadiness `
                 -RecordReadinessBrackets:$measureReadinessBrackets `
+                -MeasureProductTrace:$measureProductTrace `
+                -ExpectedStartUtcTicks $(if ($measureProductTrace) { [long]$ObservationSink.process_start_utc_ticks } else { 0 }) `
                 -TimelineEvents $activeTimelineEvents `
-                -TimelineOperation ('ordinary-10000-{0}' -f ($chunk + 1))
+                -TimelineOperation $chunkId
             $largeElapsed += [double]$timing.elapsed_ms
             $largeReadiness.Add([double]$timing.command_ready_after_rows_ms)
+            if ($measureProductTrace) {
+                if ($null -eq $timing.product_trace) {
+                    throw "Missing product trace for performance import stage $chunkId."
+                }
+                $productTraces.Add([ordered]@{
+                    id=$chunkId; expected_rows=$chunkExpectedRows;
+                    picker_request_ticks=[long]$timing.picker_request_ticks;
+                    open_ticks=[long]$timing.open_ticks;
+                    dialog_closed_ticks=[long]$timing.dialog_closed_ticks;
+                    rows_observed_ticks=[long]$timing.row_observed_ticks;
+                    command_ready_ticks=[long]$timing.command_ready_ticks;
+                    product_trace=$timing.product_trace
+                })
+            }
+        }
+        if ($measureProductTrace) {
+            if ($productTraces.Count -ne 6) {
+                throw "Expected 6 performance product traces, observed $($productTraces.Count)."
+            }
+            $ObservationSink['product_traces'] = @($productTraces.ToArray())
         }
         $timings.Add([ordered]@{ id='ordinary-10000'; elapsed_ms=[Math]::Round($largeElapsed, 3);
             rows=10000; observed_rows=[int]$grid.pattern.Current.RowCount;
