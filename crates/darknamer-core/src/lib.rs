@@ -257,6 +257,12 @@ impl LegacyListItem {
         self.destination_parent.as_ref()
     }
 
+    /// Returns a cloned handle to the interned proposed destination parent.
+    #[must_use]
+    pub fn shared_destination_parent(&self) -> Arc<LegacyText> {
+        Arc::clone(&self.destination_parent)
+    }
+
     /// Returns whether the row represents a directory.
     #[must_use]
     pub const fn is_directory(&self) -> bool {
