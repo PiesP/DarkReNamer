@@ -1013,9 +1013,16 @@ fn normalized_leaf_from_final_path(path: &[u16]) -> io::Result<Vec<u16>> {
 }
 
 /// Owns a directory opened for synchronous, non-alertable I/O. The private
-/// constructor keeps stack-backed NtQueryDirectoryFile outputs live until return.
+/// constructor keeps stack- or heap-backed NtQueryDirectoryFile outputs live
+/// until return and rejects reparse points.
 #[derive(Debug)]
 pub(crate) struct SynchronousDirectory(File);
+
+impl SynchronousDirectory {
+    pub(crate) fn identity(&self) -> io::Result<NativeIdentity> {
+        file_identity(&self.0)
+    }
+}
 
 pub(crate) fn open_directory_entry(
     parent: &NativeParent,
@@ -1029,16 +1036,30 @@ pub(crate) fn open_directory_entry(
         FILE_OPEN,
         FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
     )?;
+    validate_directory_handle(&file)?;
     Ok(SynchronousDirectory(file))
 }
 
-pub(crate) fn query_directory_names(
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct DirectoryEntry {
+    pub(crate) name: Vec<u16>,
+    pub(crate) creation_time: i64,
+    pub(crate) last_write_time: i64,
+    pub(crate) end_of_file: i64,
+    pub(crate) file_attributes: u32,
+    pub(crate) file_id: i64,
+}
+
+const DIRECTORY_QUERY_BATCH_BYTES: usize = 64 * 1024;
+const DIRECTORY_QUERY_BATCH_WORDS: usize = DIRECTORY_QUERY_BATCH_BYTES / size_of::<u64>();
+
+pub(crate) fn query_directory_entries(
     directory: &SynchronousDirectory,
     limit: usize,
     path_prefix_units: usize,
     remaining_path_bytes: usize,
-) -> io::Result<(Vec<Vec<u16>>, bool, bool)> {
-    match query_directory_names_cancellable(
+) -> io::Result<(Vec<DirectoryEntry>, bool, bool)> {
+    match query_directory_entries_cancellable(
         directory,
         limit,
         path_prefix_units,
@@ -1058,30 +1079,144 @@ pub(crate) enum DirectoryQueryError {
     Io(io::Error),
 }
 
-fn validated_directory_name_units(
-    bytes_written: usize,
-    buffer_bytes: usize,
-    file_name_bytes: u32,
-    name_capacity: usize,
-) -> io::Result<usize> {
-    let fixed_bytes = offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName);
-    let file_name_bytes = usize::try_from(file_name_bytes)
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-    let returned_name_bytes = bytes_written
-        .checked_sub(fixed_bytes)
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
-    let maximum_name_bytes = name_capacity
-        .checked_mul(size_of::<u16>())
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
-    if bytes_written > buffer_bytes
-        || file_name_bytes == 0
-        || file_name_bytes % size_of::<u16>() != 0
-        || file_name_bytes > returned_name_bytes
-        || file_name_bytes > maximum_name_bytes
-    {
-        return Err(io::Error::from(io::ErrorKind::InvalidData));
+fn invalid_dir_data() -> io::Error {
+    io::Error::from(io::ErrorKind::InvalidData)
+}
+
+fn read_u32_le(buffer: &[u8], offset: usize) -> io::Result<u32> {
+    let end = offset
+        .checked_add(size_of::<u32>())
+        .ok_or_else(invalid_dir_data)?;
+    let bytes = buffer.get(offset..end).ok_or_else(invalid_dir_data)?;
+    let array: [u8; size_of::<u32>()] = bytes.try_into().map_err(|_| invalid_dir_data())?;
+    Ok(u32::from_le_bytes(array))
+}
+
+fn read_i64_le(buffer: &[u8], offset: usize) -> io::Result<i64> {
+    let end = offset
+        .checked_add(size_of::<i64>())
+        .ok_or_else(invalid_dir_data)?;
+    let bytes = buffer.get(offset..end).ok_or_else(invalid_dir_data)?;
+    let array: [u8; size_of::<i64>()] = bytes.try_into().map_err(|_| invalid_dir_data())?;
+    Ok(i64::from_le_bytes(array))
+}
+
+fn is_dot_entry_le(name_bytes: &[u8]) -> bool {
+    name_bytes == [b'.', 0] || name_bytes == [b'.', 0, b'.', 0]
+}
+
+fn parse_dir_info_batch(buffer: &[u8], info_len: usize) -> io::Result<Vec<DirectoryEntry>> {
+    if info_len == 0 || info_len > buffer.len() {
+        return Err(invalid_dir_data());
     }
-    Ok(file_name_bytes / size_of::<u16>())
+    let data = buffer.get(..info_len).ok_or_else(invalid_dir_data)?;
+    let entry_align = align_of::<FILE_ID_BOTH_DIR_INFORMATION>();
+    let file_name_offset = offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName);
+    let max_leaf_bytes = MAX_WINDOWS_LEAF_NAME_UTF16_UNITS
+        .checked_mul(size_of::<u16>())
+        .ok_or_else(invalid_dir_data)?;
+
+    let mut entries = Vec::new();
+    let mut offset = 0_usize;
+    loop {
+        if offset >= info_len || !offset.is_multiple_of(entry_align) {
+            return Err(invalid_dir_data());
+        }
+        let remaining = info_len.checked_sub(offset).ok_or_else(invalid_dir_data)?;
+        if remaining < file_name_offset {
+            return Err(invalid_dir_data());
+        }
+        let header = data
+            .get(offset..offset + file_name_offset)
+            .ok_or_else(invalid_dir_data)?;
+        let next_entry_offset = read_u32_le(
+            header,
+            offset_of!(FILE_ID_BOTH_DIR_INFORMATION, NextEntryOffset),
+        )?;
+        let entry_limit = if next_entry_offset == 0 {
+            info_len
+        } else {
+            let next = usize::try_from(next_entry_offset).map_err(|_| invalid_dir_data())?;
+            if next < file_name_offset {
+                return Err(invalid_dir_data());
+            }
+            let next_offset = offset.checked_add(next).ok_or_else(invalid_dir_data)?;
+            if next_offset <= offset
+                || next_offset >= info_len
+                || !next_offset.is_multiple_of(entry_align)
+            {
+                return Err(invalid_dir_data());
+            }
+            next_offset
+        };
+
+        let file_name_length = read_u32_le(
+            header,
+            offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileNameLength),
+        )?;
+        let file_name_bytes = usize::try_from(file_name_length).map_err(|_| invalid_dir_data())?;
+        let name_start = offset
+            .checked_add(file_name_offset)
+            .ok_or_else(invalid_dir_data)?;
+        let max_name_bytes = entry_limit
+            .checked_sub(name_start)
+            .ok_or_else(invalid_dir_data)?;
+        if file_name_bytes == 0
+            || !file_name_bytes.is_multiple_of(size_of::<u16>())
+            || file_name_bytes > max_name_bytes
+            || file_name_bytes > max_leaf_bytes
+        {
+            return Err(invalid_dir_data());
+        }
+        let name_end = name_start
+            .checked_add(file_name_bytes)
+            .ok_or_else(invalid_dir_data)?;
+        let name_bytes = data
+            .get(name_start..name_end)
+            .ok_or_else(invalid_dir_data)?;
+
+        if !is_dot_entry_le(name_bytes) {
+            let units = file_name_bytes / size_of::<u16>();
+            let mut name = Vec::new();
+            name.try_reserve_exact(units)
+                .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+            for &pair in name_bytes.as_chunks::<{ size_of::<u16>() }>().0 {
+                name.push(u16::from_le_bytes(pair));
+            }
+            let creation_time = read_i64_le(
+                header,
+                offset_of!(FILE_ID_BOTH_DIR_INFORMATION, CreationTime),
+            )?;
+            let last_write_time = read_i64_le(
+                header,
+                offset_of!(FILE_ID_BOTH_DIR_INFORMATION, LastWriteTime),
+            )?;
+            let end_of_file =
+                read_i64_le(header, offset_of!(FILE_ID_BOTH_DIR_INFORMATION, EndOfFile))?;
+            let file_attributes = read_u32_le(
+                header,
+                offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileAttributes),
+            )?;
+            let file_id = read_i64_le(header, offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileId))?;
+            entries
+                .try_reserve(1)
+                .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+            entries.push(DirectoryEntry {
+                name,
+                creation_time,
+                last_write_time,
+                end_of_file,
+                file_attributes,
+                file_id,
+            });
+        }
+
+        if next_entry_offset == 0 {
+            break;
+        }
+        offset = entry_limit;
+    }
+    Ok(entries)
 }
 
 fn reserve_complete_child_path_bytes(
@@ -1108,163 +1243,76 @@ impl From<io::Error> for DirectoryQueryError {
     }
 }
 
-// Own the complete flexible-array storage as a Rust field. The SDK record's
-// one-element FileName cannot be used to form a longer Rust slice.
-#[repr(C)]
-struct DirectoryNameBuffer {
-    next_entry_offset: u32,
-    file_index: u32,
-    creation_time: i64,
-    last_access_time: i64,
-    last_write_time: i64,
-    change_time: i64,
-    end_of_file: i64,
-    allocation_size: i64,
-    file_attributes: u32,
-    file_name_length: u32,
-    ea_size: u32,
-    short_name_length: i8,
-    short_name: [u16; 12],
-    file_id: i64,
-    file_name: [u16; MAX_WINDOWS_LEAF_NAME_UTF16_UNITS],
-}
-
-impl DirectoryNameBuffer {
-    fn empty() -> Self {
-        Self {
-            next_entry_offset: 0,
-            file_index: 0,
-            creation_time: 0,
-            last_access_time: 0,
-            last_write_time: 0,
-            change_time: 0,
-            end_of_file: 0,
-            allocation_size: 0,
-            file_attributes: 0,
-            file_name_length: 0,
-            ea_size: 0,
-            short_name_length: 0,
-            short_name: [0; 12],
-            file_id: 0,
-            file_name: [0; MAX_WINDOWS_LEAF_NAME_UTF16_UNITS],
-        }
-    }
-
-    fn name(&self, bytes_written: usize) -> io::Result<&[u16]> {
-        if self.next_entry_offset != 0 {
-            return Err(io::Error::from(io::ErrorKind::InvalidData));
-        }
-        let units = validated_directory_name_units(
-            bytes_written,
-            Self::os_bytes(),
-            self.file_name_length,
-            self.file_name.len(),
-        )?;
-        Ok(&self.file_name[..units])
-    }
-
-    const fn os_bytes() -> usize {
-        offset_of!(Self, file_name) + MAX_WINDOWS_LEAF_NAME_UTF16_UNITS * size_of::<u16>()
-    }
-}
-
 const _: () = {
-    assert!(align_of::<DirectoryNameBuffer>() == align_of::<FILE_ID_BOTH_DIR_INFORMATION>());
+    assert!(align_of::<u64>() >= align_of::<FILE_ID_BOTH_DIR_INFORMATION>());
+    assert!(DIRECTORY_QUERY_BATCH_WORDS * size_of::<u64>() == DIRECTORY_QUERY_BATCH_BYTES);
     assert!(
-        offset_of!(DirectoryNameBuffer, next_entry_offset)
-            == offset_of!(FILE_ID_BOTH_DIR_INFORMATION, NextEntryOffset)
+        offset_of!(FILE_ID_BOTH_DIR_INFORMATION, NextEntryOffset) + size_of::<u32>()
+            <= offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName)
     );
     assert!(
-        offset_of!(DirectoryNameBuffer, file_index)
-            == offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileIndex)
+        offset_of!(FILE_ID_BOTH_DIR_INFORMATION, CreationTime) + size_of::<i64>()
+            <= offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName)
     );
     assert!(
-        offset_of!(DirectoryNameBuffer, creation_time)
-            == offset_of!(FILE_ID_BOTH_DIR_INFORMATION, CreationTime)
+        offset_of!(FILE_ID_BOTH_DIR_INFORMATION, LastWriteTime) + size_of::<i64>()
+            <= offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName)
     );
     assert!(
-        offset_of!(DirectoryNameBuffer, last_access_time)
-            == offset_of!(FILE_ID_BOTH_DIR_INFORMATION, LastAccessTime)
+        offset_of!(FILE_ID_BOTH_DIR_INFORMATION, EndOfFile) + size_of::<i64>()
+            <= offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName)
     );
     assert!(
-        offset_of!(DirectoryNameBuffer, last_write_time)
-            == offset_of!(FILE_ID_BOTH_DIR_INFORMATION, LastWriteTime)
+        offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileAttributes) + size_of::<u32>()
+            <= offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName)
     );
     assert!(
-        offset_of!(DirectoryNameBuffer, change_time)
-            == offset_of!(FILE_ID_BOTH_DIR_INFORMATION, ChangeTime)
+        offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileNameLength) + size_of::<u32>()
+            <= offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName)
     );
     assert!(
-        offset_of!(DirectoryNameBuffer, end_of_file)
-            == offset_of!(FILE_ID_BOTH_DIR_INFORMATION, EndOfFile)
+        offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileId) + size_of::<i64>()
+            <= offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName)
     );
-    assert!(
-        offset_of!(DirectoryNameBuffer, allocation_size)
-            == offset_of!(FILE_ID_BOTH_DIR_INFORMATION, AllocationSize)
-    );
-    assert!(
-        offset_of!(DirectoryNameBuffer, file_attributes)
-            == offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileAttributes)
-    );
-    assert!(
-        offset_of!(DirectoryNameBuffer, file_name_length)
-            == offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileNameLength)
-    );
-    assert!(
-        offset_of!(DirectoryNameBuffer, ea_size)
-            == offset_of!(FILE_ID_BOTH_DIR_INFORMATION, EaSize)
-    );
-    assert!(
-        offset_of!(DirectoryNameBuffer, short_name_length)
-            == offset_of!(FILE_ID_BOTH_DIR_INFORMATION, ShortNameLength)
-    );
-    assert!(
-        offset_of!(DirectoryNameBuffer, short_name)
-            == offset_of!(FILE_ID_BOTH_DIR_INFORMATION, ShortName)
-    );
-    assert!(
-        offset_of!(DirectoryNameBuffer, file_id)
-            == offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileId)
-    );
-    assert!(
-        offset_of!(DirectoryNameBuffer, file_name)
-            == offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName)
-    );
-    assert!(DirectoryNameBuffer::os_bytes() <= size_of::<DirectoryNameBuffer>());
 };
 
-pub(crate) fn query_directory_names_cancellable(
+pub(crate) fn query_directory_entries_cancellable(
     directory: &SynchronousDirectory,
     limit: usize,
     path_prefix_units: usize,
     mut remaining_path_bytes: usize,
     cancellation_requested: &dyn Fn() -> bool,
-) -> Result<(Vec<Vec<u16>>, bool, bool), DirectoryQueryError> {
-    let bytes = DirectoryNameBuffer::os_bytes();
-    let buffer_size =
-        u32::try_from(bytes).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let mut names = Vec::new();
-    let maximum_budgeted_names = path_prefix_units
+) -> Result<(Vec<DirectoryEntry>, bool, bool), DirectoryQueryError> {
+    let buffer_size = u32::try_from(DIRECTORY_QUERY_BATCH_BYTES)
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let mut batch_storage = Vec::<u64>::new();
+    batch_storage
+        .try_reserve_exact(DIRECTORY_QUERY_BATCH_WORDS)
+        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+    batch_storage.resize(DIRECTORY_QUERY_BATCH_WORDS, 0);
+
+    let mut entries = Vec::new();
+    let maximum_budgeted_entries = path_prefix_units
         .checked_add(1)
         .and_then(|units| units.checked_mul(size_of::<u16>()))
         .map_or(0, |minimum_path_bytes| {
             remaining_path_bytes / minimum_path_bytes
         });
-    names
-        .try_reserve(limit.min(maximum_budgeted_names))
+    entries
+        .try_reserve(limit.min(maximum_budgeted_entries))
         .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
     let mut restart = true;
     loop {
-        // Clear each result so short or inconsistent output cannot reuse stale data.
-        let mut buffer = DirectoryNameBuffer::empty();
         if cancellation_requested() {
             return Err(DirectoryQueryError::Cancelled);
         }
+        // Clear the entire batch buffer so short or inconsistent output cannot leak stale bytes.
+        batch_storage.fill(0);
         let mut status_block = IO_STATUS_BLOCK::default();
         // SAFETY: SynchronousDirectory owns a FILE_DIRECTORY_FILE handle opened
-        // with SYNCHRONIZE and FILE_SYNCHRONOUS_IO_NONALERT. The I/O manager
-        // completes each request before return, so the writable stack outputs
-        // remain live through completion. Single-entry mode bounds each result.
+        // with SYNCHRONIZE and FILE_SYNCHRONOUS_IO_NONALERT. batch_storage is
+        // an 8-byte-aligned, initialized buffer of DIRECTORY_QUERY_BATCH_BYTES
+        // bytes that remains live through synchronous completion.
         let status = unsafe {
             NtQueryDirectoryFile(
                 directory.0.as_raw_handle(),
@@ -1272,10 +1320,10 @@ pub(crate) fn query_directory_names_cancellable(
                 None,
                 ptr::null(),
                 ptr::from_mut(&mut status_block),
-                ptr::from_mut(&mut buffer).cast(),
+                batch_storage.as_mut_ptr().cast(),
                 buffer_size,
                 FileIdBothDirectoryInformation,
-                true,
+                false,
                 ptr::null(),
                 restart,
             )
@@ -1285,7 +1333,7 @@ pub(crate) fn query_directory_names_cancellable(
         }
         restart = false;
         if status == STATUS_NO_MORE_FILES {
-            return Ok((names, false, false));
+            return Ok((entries, false, false));
         }
         if status < 0 {
             // SAFETY: status came directly from NtQueryDirectoryFile.
@@ -1294,27 +1342,36 @@ pub(crate) fn query_directory_names_cancellable(
                 i32::try_from(code).unwrap_or(i32::MAX),
             )));
         }
-        let name = buffer.name(status_block.Information)?;
-        let name_units = name.len();
-        if name == [b'.' as u16] || name == [b'.' as u16, b'.' as u16] {
-            continue;
+        // SAFETY: batch_storage is fully initialized (zeroed before the call)
+        // and the synchronous NtQueryDirectoryFile call has completed. The byte
+        // slice is consumed and dropped before the next loop iteration mutates
+        // batch_storage.
+        let batch_bytes = unsafe {
+            std::slice::from_raw_parts(
+                batch_storage.as_ptr().cast::<u8>(),
+                DIRECTORY_QUERY_BATCH_BYTES,
+            )
+        };
+        let batch = parse_dir_info_batch(batch_bytes, status_block.Information)?;
+        for entry in batch {
+            if cancellation_requested() {
+                return Err(DirectoryQueryError::Cancelled);
+            }
+            if entries.len() >= limit {
+                return Ok((entries, true, false));
+            }
+            if !reserve_complete_child_path_bytes(
+                path_prefix_units,
+                entry.name.len(),
+                &mut remaining_path_bytes,
+            ) {
+                return Ok((entries, false, true));
+            }
+            entries
+                .try_reserve(1)
+                .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+            entries.push(entry);
         }
-        if names.len() >= limit {
-            return Ok((names, true, false));
-        }
-        if !reserve_complete_child_path_bytes(
-            path_prefix_units,
-            name_units,
-            &mut remaining_path_bytes,
-        ) {
-            return Ok((names, false, true));
-        }
-        let mut retained_name = Vec::new();
-        retained_name
-            .try_reserve_exact(name_units)
-            .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
-        retained_name.extend_from_slice(name);
-        names.push(retained_name);
     }
 }
 
@@ -1587,36 +1644,219 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn directory_buffer_rejects_inconsistent_results_and_preserves_surrogates() -> io::Result<()> {
-        let fixed_bytes = offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName);
-        let mut buffer = DirectoryNameBuffer::empty();
-        assert!(buffer.name(0).is_err());
-        for units in [1, MAX_WINDOWS_LEAF_NAME_UTF16_UNITS] {
-            buffer.file_name.fill(0xd800);
-            buffer.file_name_length = (units * size_of::<u16>()) as u32;
-            assert_eq!(
-                buffer.name(fixed_bytes + units * size_of::<u16>())?,
-                vec![0xd800; units]
-            );
-            assert!(
-                buffer
-                    .name(fixed_bytes + units * size_of::<u16>() - 1)
-                    .is_err()
-            );
+    fn encode_dir_entry(
+        buffer: &mut [u8],
+        offset: usize,
+        next_entry_offset: u32,
+        entry: &DirectoryEntry,
+    ) -> usize {
+        let header_len = offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName);
+        let name_bytes = std::mem::size_of_val(entry.name.as_slice());
+        let next_pos = offset + offset_of!(FILE_ID_BOTH_DIR_INFORMATION, NextEntryOffset);
+        let create_pos = offset + offset_of!(FILE_ID_BOTH_DIR_INFORMATION, CreationTime);
+        let write_pos = offset + offset_of!(FILE_ID_BOTH_DIR_INFORMATION, LastWriteTime);
+        let size_pos = offset + offset_of!(FILE_ID_BOTH_DIR_INFORMATION, EndOfFile);
+        let attr_pos = offset + offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileAttributes);
+        let name_len_pos = offset + offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileNameLength);
+        let id_pos = offset + offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileId);
+        buffer[next_pos..next_pos + size_of::<u32>()]
+            .copy_from_slice(&next_entry_offset.to_le_bytes());
+        buffer[create_pos..create_pos + size_of::<i64>()]
+            .copy_from_slice(&entry.creation_time.to_le_bytes());
+        buffer[write_pos..write_pos + size_of::<i64>()]
+            .copy_from_slice(&entry.last_write_time.to_le_bytes());
+        buffer[size_pos..size_pos + size_of::<i64>()]
+            .copy_from_slice(&entry.end_of_file.to_le_bytes());
+        buffer[attr_pos..attr_pos + size_of::<u32>()]
+            .copy_from_slice(&entry.file_attributes.to_le_bytes());
+        buffer[name_len_pos..name_len_pos + size_of::<u32>()]
+            .copy_from_slice(&(name_bytes as u32).to_le_bytes());
+        buffer[id_pos..id_pos + size_of::<i64>()].copy_from_slice(&entry.file_id.to_le_bytes());
+        let name_start = offset + header_len;
+        for (index, unit) in entry.name.iter().enumerate() {
+            let pos = name_start + index * size_of::<u16>();
+            buffer[pos..pos + size_of::<u16>()].copy_from_slice(&unit.to_le_bytes());
         }
-        buffer.file_name_length = 2;
-        buffer.next_entry_offset = 8;
-        assert!(buffer.name(fixed_bytes + 2).is_err());
-        buffer.next_entry_offset = 0;
-        buffer.file_name_length = 3;
-        assert!(buffer.name(fixed_bytes + 3).is_err());
-        buffer.file_name_length =
-            ((MAX_WINDOWS_LEAF_NAME_UTF16_UNITS + 1) * size_of::<u16>()) as u32;
-        assert!(buffer.name(DirectoryNameBuffer::os_bytes()).is_err());
-        buffer.file_name_length = 2;
-        assert!(buffer.name(DirectoryNameBuffer::os_bytes() + 1).is_err());
+        header_len + name_bytes
+    }
+
+    fn aligned_entry_span(raw_len: usize) -> usize {
+        let align = align_of::<FILE_ID_BOTH_DIR_INFORMATION>();
+        raw_len.div_ceil(align) * align
+    }
+
+    #[test]
+    fn dir_info_batch_parses_multi_entry_skips_dots_and_preserves_metadata() -> io::Result<()> {
+        let mut buffer = vec![0_u8; 4096];
+        let mut offset = 0_usize;
+
+        let dot = DirectoryEntry {
+            name: vec![b'.' as u16],
+            creation_time: 1,
+            last_write_time: 2,
+            end_of_file: 0,
+            file_attributes: 0x10,
+            file_id: 10,
+        };
+        let dot_len = encode_dir_entry(&mut buffer, offset, 0, &dot);
+        let dot_next = aligned_entry_span(dot_len);
+        buffer[offset..offset + 4].copy_from_slice(&(dot_next as u32).to_le_bytes());
+        offset += dot_next;
+
+        let dotdot = DirectoryEntry {
+            name: vec![b'.' as u16, b'.' as u16],
+            creation_time: 3,
+            last_write_time: 4,
+            end_of_file: 0,
+            file_attributes: 0x10,
+            file_id: 11,
+        };
+        let dotdot_len = encode_dir_entry(&mut buffer, offset, 0, &dotdot);
+        let dotdot_next = aligned_entry_span(dotdot_len);
+        buffer[offset..offset + 4].copy_from_slice(&(dotdot_next as u32).to_le_bytes());
+        offset += dotdot_next;
+
+        let file = DirectoryEntry {
+            name: "file-\u{d55c}.txt".encode_utf16().collect(),
+            creation_time: 133_000_000_000_000_001,
+            last_write_time: 133_000_000_000_000_002,
+            end_of_file: 0x1_0000_0005,
+            file_attributes: 0x20,
+            file_id: 0x0123_4567_89ab_cdef,
+        };
+        let file_len = encode_dir_entry(&mut buffer, offset, 0, &file);
+        let file_next = aligned_entry_span(file_len);
+        buffer[offset..offset + 4].copy_from_slice(&(file_next as u32).to_le_bytes());
+        offset += file_next;
+
+        let dir = DirectoryEntry {
+            name: vec![0xd800; MAX_WINDOWS_LEAF_NAME_UTF16_UNITS],
+            creation_time: 100,
+            last_write_time: 200,
+            end_of_file: 0,
+            file_attributes: 0x10,
+            file_id: -42,
+        };
+        let dir_len = encode_dir_entry(&mut buffer, offset, 0, &dir);
+        let info_len = offset + dir_len;
+
+        let entries = parse_dir_info_batch(&buffer, info_len)?;
+        assert_eq!(entries, vec![file, dir]);
         Ok(())
+    }
+
+    #[test]
+    fn dir_info_batch_rejects_empty_and_out_of_bounds_info_len() {
+        let header_len = offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName);
+        let buffer = vec![0_u8; 1024];
+        assert!(parse_dir_info_batch(&buffer, 0).is_err());
+        assert!(parse_dir_info_batch(&buffer, buffer.len() + 1).is_err());
+        assert!(parse_dir_info_batch(&buffer, header_len - 1).is_err());
+        assert!(parse_dir_info_batch(&buffer, header_len).is_err());
+    }
+
+    #[test]
+    fn dir_info_batch_rejects_malformed_next_entry_offsets() {
+        let header_len = offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName);
+        let first = DirectoryEntry {
+            name: vec![b'a' as u16],
+            creation_time: 0,
+            last_write_time: 0,
+            end_of_file: 0,
+            file_attributes: 0x20,
+            file_id: 1,
+        };
+        let second = DirectoryEntry {
+            file_id: 2,
+            ..first.clone()
+        };
+        let mut buffer = vec![0_u8; 1024];
+        let first_len = encode_dir_entry(&mut buffer, 0, 0, &first);
+        let second_offset = aligned_entry_span(first_len);
+        let second_len = encode_dir_entry(&mut buffer, second_offset, 0, &second);
+        let total = second_offset + second_len;
+
+        // Unaligned NextEntryOffset.
+        let unaligned = (second_offset as u32) - 4;
+        buffer[0..4].copy_from_slice(&unaligned.to_le_bytes());
+        assert!(parse_dir_info_batch(&buffer, total).is_err());
+
+        // Overlapping NextEntryOffset smaller than header.
+        let overlap = (header_len as u32) - 8;
+        buffer[0..4].copy_from_slice(&overlap.to_le_bytes());
+        assert!(parse_dir_info_batch(&buffer, total).is_err());
+
+        // Overflowing NextEntryOffset.
+        buffer[0..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(parse_dir_info_batch(&buffer, total).is_err());
+
+        // NextEntryOffset pointing exactly at info_len (dangling).
+        buffer[0..4].copy_from_slice(&(first_len.div_ceil(8) as u32 * 8).to_le_bytes());
+        assert!(parse_dir_info_batch(&buffer, second_offset).is_err());
+
+        // NextEntryOffset pointing past info_len.
+        buffer[0..4].copy_from_slice(&((total + 16) as u32).to_le_bytes());
+        assert!(parse_dir_info_batch(&buffer, total).is_err());
+
+        // NextEntryOffset leaving no room for next header.
+        let truncated_total = second_offset + header_len - 1;
+        buffer[0..4].copy_from_slice(&(second_offset as u32).to_le_bytes());
+        assert!(parse_dir_info_batch(&buffer, truncated_total).is_err());
+
+        // Valid chain succeeds when restored.
+        buffer[0..4].copy_from_slice(&(second_offset as u32).to_le_bytes());
+        assert_eq!(
+            parse_dir_info_batch(&buffer, total).map(|v| v.len()).ok(),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn dir_info_batch_rejects_invalid_file_name_lengths() {
+        let header_len = offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName);
+        let name_len_pos = offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileNameLength);
+        let first = DirectoryEntry {
+            name: vec![b'a' as u16],
+            creation_time: 0,
+            last_write_time: 0,
+            end_of_file: 0,
+            file_attributes: 0x20,
+            file_id: 1,
+        };
+        let second = DirectoryEntry {
+            name: vec![b'b' as u16],
+            file_id: 2,
+            ..first.clone()
+        };
+        let mut buffer = vec![0_u8; 2048];
+        let first_len = encode_dir_entry(&mut buffer, 0, 0, &first);
+        let second_offset = aligned_entry_span(first_len);
+        let second_len = encode_dir_entry(&mut buffer, second_offset, 0, &second);
+        let total = second_offset + second_len;
+        buffer[0..4].copy_from_slice(&(second_offset as u32).to_le_bytes());
+
+        // Zero FileNameLength.
+        buffer[name_len_pos..name_len_pos + 4].copy_from_slice(&0_u32.to_le_bytes());
+        assert!(parse_dir_info_batch(&buffer, total).is_err());
+
+        // Odd FileNameLength.
+        buffer[name_len_pos..name_len_pos + 4].copy_from_slice(&3_u32.to_le_bytes());
+        assert!(parse_dir_info_batch(&buffer, total).is_err());
+
+        // FileNameLength past current entry end into next entry (even though within total).
+        let past_entry = (second_offset - header_len + 2) as u32;
+        buffer[name_len_pos..name_len_pos + 4].copy_from_slice(&past_entry.to_le_bytes());
+        assert!(parse_dir_info_batch(&buffer, total).is_err());
+
+        // Single entry with FileNameLength past info_len.
+        buffer[0..4].copy_from_slice(&0_u32.to_le_bytes());
+        buffer[name_len_pos..name_len_pos + 4].copy_from_slice(&4_u32.to_le_bytes());
+        assert!(parse_dir_info_batch(&buffer, header_len + 2).is_err());
+
+        // FileNameLength exceeding MAX_WINDOWS_LEAF_NAME_UTF16_UNITS.
+        let too_long = ((MAX_WINDOWS_LEAF_NAME_UTF16_UNITS + 1) * size_of::<u16>()) as u32;
+        buffer[name_len_pos..name_len_pos + 4].copy_from_slice(&too_long.to_le_bytes());
+        assert!(parse_dir_info_batch(&buffer, buffer.len()).is_err());
     }
 
     #[test]
@@ -1731,27 +1971,6 @@ mod tests {
     use windows_sys::Win32::System::WindowsProgramming::{
         DRIVE_NO_ROOT_DIR, DRIVE_REMOTE, DRIVE_UNKNOWN,
     };
-
-    #[test]
-    fn directory_name_length_rejects_zero_byte_success_and_stale_buffer_content() {
-        let fixed_bytes = offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName);
-        assert!(validated_directory_name_units(0, 1024, 8, 255).is_err());
-        assert!(validated_directory_name_units(fixed_bytes, 1024, 0, 255).is_err());
-        assert!(validated_directory_name_units(fixed_bytes + 2, 1024, 4, 255).is_err());
-    }
-
-    #[test]
-    fn directory_name_length_accepts_only_complete_bounded_utf16_names() -> io::Result<()> {
-        let fixed_bytes = offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName);
-        assert_eq!(
-            validated_directory_name_units(fixed_bytes + 8, 1024, 8, 255)?,
-            4
-        );
-        assert!(validated_directory_name_units(fixed_bytes + 3, 1024, 3, 255).is_err());
-        assert!(validated_directory_name_units(fixed_bytes + 512, 1024, 512, 255).is_err());
-        assert!(validated_directory_name_units(1025, 1024, 2, 255).is_err());
-        Ok(())
-    }
 
     #[test]
     fn complete_child_path_budget_is_checked_before_reservation() {

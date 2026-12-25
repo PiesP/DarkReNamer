@@ -766,6 +766,9 @@ where
                         let mut verified_path_bytes = 0_usize;
                         let mut verified_len = 0_usize;
                         for child in &children.paths {
+                            if cancellation_requested() {
+                                return Err(AdmissionCancelled);
+                            }
                             let Some(child_bytes) = adapter
                                 .path_utf16_units(child)
                                 .checked_mul(size_of::<u16>())
@@ -848,6 +851,54 @@ where
         ));
     }
     Ok(report)
+}
+
+#[cfg(any(windows, test))]
+fn is_normalized_disk_path_units(units: impl IntoIterator<Item = u16>) -> bool {
+    let mut units = units.into_iter();
+    let Some(drive) = units.next() else {
+        return false;
+    };
+    if !u8::try_from(drive).is_ok_and(|byte| byte.is_ascii_alphabetic()) {
+        return false;
+    }
+    if units.next() != Some(b':' as u16) || units.next() != Some(b'\\' as u16) {
+        return false;
+    }
+    let mut seen_after_root = false;
+    let mut prev_was_backslash = true;
+    let mut segment_len = 0_usize;
+    let mut segment_all_dots = true;
+    for unit in units {
+        seen_after_root = true;
+        if unit == b'/' as u16 {
+            return false;
+        }
+        if unit == b'\\' as u16 {
+            if prev_was_backslash {
+                return false;
+            }
+            if segment_all_dots && (segment_len == 1 || segment_len == 2) {
+                return false;
+            }
+            prev_was_backslash = true;
+            segment_len = 0;
+            segment_all_dots = true;
+        } else {
+            prev_was_backslash = false;
+            segment_len += 1;
+            if unit != b'.' as u16 {
+                segment_all_dots = false;
+            }
+        }
+    }
+    if !seen_after_root {
+        return true;
+    }
+    if prev_was_backslash {
+        return false;
+    }
+    !(segment_all_dots && (segment_len == 1 || segment_len == 2))
 }
 
 #[cfg(test)]
@@ -984,6 +1035,121 @@ mod progress_tests {
         assert_eq!(result, Err(AdmissionCancelled));
         assert_eq!(*observed.borrow(), vec![1, 2]);
     }
+    #[test]
+    fn recursive_truncates_by_byte_budget_before_sorting_children() {
+        struct UnboundedOrderAdapter;
+
+        impl AdmissionAdapter for UnboundedOrderAdapter {
+            fn validate_path(&self, _path: &Path) -> Result<(), AdmissionAdapterError> {
+                Ok(())
+            }
+
+            fn metadata(&self, path: &Path) -> Result<AdmissionMetadata, AdmissionAdapterError> {
+                Ok(AdmissionMetadata {
+                    is_directory: path == root(),
+                    is_reparse_point: false,
+                    directory_identity: (path == root()).then(|| EntryIdentity::new(1, 1)),
+                    actual_size: 1,
+                    created: 2,
+                    modified: 3,
+                })
+            }
+
+            fn read_children(
+                &self,
+                path: &Path,
+                _budget: AdmissionReadBudget,
+            ) -> Result<AdmissionChildren, AdmissionAdapterError> {
+                if path != root() {
+                    return Err(AdmissionAdapterError::new(
+                        AdmissionOperation::ReadDirectory,
+                    ));
+                }
+                Ok(AdmissionChildren {
+                    paths: vec![path.join("z.txt"), path.join("a.txt")],
+                    had_errors: false,
+                    truncated: false,
+                    path_budget_exhausted: false,
+                })
+            }
+
+            fn legacy_path(&self, path: &Path) -> LegacyText {
+                LegacyText::from(path.to_string_lossy().as_ref())
+            }
+        }
+
+        let root = root();
+        let root_bytes = root.to_string_lossy().encode_utf16().count() * size_of::<u16>();
+        let child_bytes =
+            root.join("z.txt").to_string_lossy().encode_utf16().count() * size_of::<u16>();
+        let report = collect_admission_cancellable_with_budget_and_progress(
+            &UnboundedOrderAdapter,
+            vec![root.clone()],
+            AdmissionMode::Recurse,
+            MAX_ADMITTED_SOURCES,
+            PathBudget::from_remaining_bytes(root_bytes + child_bytes),
+            |paths, cancel| sort_paths_cancellable(paths, compare, cancel),
+            (|| false, |_| {}),
+        )
+        .unwrap_or_default();
+
+        assert_eq!(report.items.len(), 1);
+        assert_eq!(
+            report.items[0].source_path().to_string_lossy(),
+            root.join("z.txt").to_string_lossy()
+        );
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|issue| issue.kind == AdmissionIssueKind::PathBudgetExceeded)
+        );
+    }
+
+    #[test]
+    fn normalized_disk_path_detection_handles_separators_dots_and_verbatim() {
+        for normalized in [
+            r"C:\",
+            r"c:\file.txt",
+            r"C:\dir\sub\file.txt",
+            r"C:\dir\.hidden",
+            r"C:\dir\a..b",
+            r"C:\dir\...",
+        ] {
+            assert!(
+                is_normalized_disk_path_units(normalized.encode_utf16()),
+                "{normalized}"
+            );
+        }
+        assert!(is_normalized_disk_path_units([
+            b'C' as u16,
+            b':' as u16,
+            b'\\' as u16,
+            0xd800,
+            b'.' as u16,
+            b't' as u16
+        ]));
+        for needs_rebuild in [
+            "",
+            r"C:",
+            r"C:/file.txt",
+            r"C:\dir/file.txt",
+            r"C:\dir\",
+            r"C:\\dir\file.txt",
+            r"C:\dir\\file.txt",
+            r"C:\.\file.txt",
+            r"C:\dir\.",
+            r"C:\dir\..\file.txt",
+            r"C:\dir\..",
+            r"\\?\C:\dir\file.txt",
+            r"\\server\share\file.txt",
+        ] {
+            assert!(
+                !is_normalized_disk_path_units(needs_rebuild.encode_utf16()),
+                "{needs_rebuild}"
+            );
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -998,11 +1164,15 @@ mod windows {
     use darknamer_core::validate_windows_leaf_name;
 
     use crate::rename::windows_native::{
-        DirectoryQueryError, NativeParent, SynchronousDirectory, file_identity,
-        open_directory_entry, open_entry, query_directory_names, query_directory_names_cancellable,
+        DirectoryEntry, DirectoryQueryError, NativeParent, SynchronousDirectory, file_identity,
+        open_directory_entry, open_entry, query_directory_entries,
+        query_directory_entries_cancellable,
     };
 
     use super::*;
+
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
     /// Safe Windows adapter used by picker, drop, and path import.
     #[derive(Debug, Default)]
@@ -1019,20 +1189,100 @@ mod windows {
             Self::default()
         }
 
-        fn parent_and_leaf(path: &Path) -> Result<(PathBuf, Vec<u16>), AdmissionAdapterError> {
+        fn parent_and_leaf(path: &Path) -> Result<(&Path, LegacyText), AdmissionAdapterError> {
             let parent = path
                 .parent()
-                .ok_or(AdmissionAdapterError::new(AdmissionOperation::Validation))?
-                .to_path_buf();
+                .ok_or(AdmissionAdapterError::new(AdmissionOperation::Validation))?;
             let leaf = path
                 .file_name()
                 .ok_or(AdmissionAdapterError::new(AdmissionOperation::Validation))?
                 .encode_wide()
                 .collect::<Vec<_>>();
-            if validate_windows_leaf_name(&LegacyText::from_units(leaf.clone())).is_err() {
+            let leaf = LegacyText::from_units(leaf);
+            if validate_windows_leaf_name(&leaf).is_err() {
                 return Err(AdmissionAdapterError::new(AdmissionOperation::Validation));
             }
             Ok((parent, leaf))
+        }
+
+        fn ensure_directory_open(&self, path: &Path) -> Result<(), AdmissionAdapterError> {
+            if self.directories.borrow().contains_key(path) {
+                return Ok(());
+            }
+            let (parent_path, leaf) = Self::parent_and_leaf(path)?;
+            let parents = self.parents.borrow();
+            let parent = parents.get(parent_path).ok_or(AdmissionAdapterError::new(
+                AdmissionOperation::ReadDirectory,
+            ))?;
+            let directory = open_directory_entry(parent, leaf.units()).map_err(|error| {
+                AdmissionAdapterError::from_io(AdmissionOperation::ReadDirectory, &error)
+            })?;
+            if let Some(expected_identity) = self
+                .metadata_cache
+                .borrow()
+                .get(path)
+                .and_then(|metadata| metadata.directory_identity)
+            {
+                let observed = directory.identity().map_err(|error| {
+                    AdmissionAdapterError::from_io(AdmissionOperation::ReadDirectory, &error)
+                })?;
+                if EntryIdentity::new(observed.volume, observed.file_id) != expected_identity {
+                    return Err(AdmissionAdapterError::new(
+                        AdmissionOperation::ReadDirectory,
+                    ));
+                }
+            }
+            self.directories
+                .borrow_mut()
+                .insert(path.to_path_buf(), directory);
+            Ok(())
+        }
+
+        fn process_directory_entries(
+            &self,
+            path: &Path,
+            entries: Vec<DirectoryEntry>,
+            cancellation_requested: Option<&dyn Fn() -> bool>,
+        ) -> Result<(Vec<PathBuf>, bool), AdmissionReadError> {
+            let mut paths = Vec::new();
+            paths.try_reserve(entries.len()).map_err(|_| {
+                AdmissionReadError::Adapter(AdmissionAdapterError::new(
+                    AdmissionOperation::ReadDirectory,
+                ))
+            })?;
+            let mut had_errors = false;
+            let mut metadata_cache = self.metadata_cache.borrow_mut();
+            for entry in entries {
+                if cancellation_requested.is_some_and(|cancel| cancel()) {
+                    return Err(AdmissionReadError::Cancelled);
+                }
+                let text = LegacyText::from_units(entry.name);
+                if validate_windows_leaf_name(&text).is_err() {
+                    had_errors = true;
+                    continue;
+                }
+                let child_path = path.join(std::ffi::OsString::from_wide(text.units()));
+                let is_directory = entry.file_attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+                let is_reparse_point = entry.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+                if !is_directory
+                    && !is_reparse_point
+                    && let Ok(actual_size) = u64::try_from(entry.end_of_file)
+                {
+                    metadata_cache.insert(
+                        child_path.clone(),
+                        AdmissionMetadata {
+                            is_directory: false,
+                            is_reparse_point: false,
+                            directory_identity: None,
+                            actual_size,
+                            created: entry.creation_time.cast_unsigned(),
+                            modified: entry.last_write_time.cast_unsigned(),
+                        },
+                    );
+                }
+                paths.push(child_path);
+            }
+            Ok((paths, had_errors))
         }
 
         fn child_path_prefix_units(path: &Path) -> Result<usize, AdmissionAdapterError> {
@@ -1056,6 +1306,9 @@ mod windows {
             let prefix = path.components().next();
             match prefix {
                 Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)) => {
+                    if is_normalized_disk_path_units(path.as_os_str().encode_wide()) {
+                        return Cow::Borrowed(path);
+                    }
                     // The legacy model parses only backslashes. Rebuilding the same
                     // lexical components accepted by native validation also removes
                     // redundant separators without resolving filesystem identities.
@@ -1087,11 +1340,13 @@ mod windows {
     impl AdmissionAdapter for WindowsAdmissionAdapter {
         fn validate_path(&self, path: &Path) -> Result<(), AdmissionAdapterError> {
             let (parent, _leaf) = Self::parent_and_leaf(path)?;
-            if !self.parents.borrow().contains_key(&parent) {
-                let handle = NativeParent::open_path(&parent).map_err(|error| {
+            if !self.parents.borrow().contains_key(parent) {
+                let handle = NativeParent::open_path(parent).map_err(|error| {
                     AdmissionAdapterError::from_io(AdmissionOperation::Validation, &error)
                 })?;
-                self.parents.borrow_mut().insert(parent, handle);
+                self.parents
+                    .borrow_mut()
+                    .insert(parent.to_path_buf(), handle);
             }
             Ok(())
         }
@@ -1103,27 +1358,21 @@ mod windows {
             let (parent_path, leaf) = Self::parent_and_leaf(path)?;
             let parents = self.parents.borrow();
             let parent = parents
-                .get(&parent_path)
+                .get(parent_path)
                 .ok_or(AdmissionAdapterError::new(AdmissionOperation::Metadata))?;
-            let file = open_entry(parent, &leaf, false).map_err(|error| {
+            let file = open_entry(parent, leaf.units(), false).map_err(|error| {
                 AdmissionAdapterError::from_io(AdmissionOperation::Metadata, &error)
             })?;
             let metadata = file.metadata().map_err(|error| {
                 AdmissionAdapterError::from_io(AdmissionOperation::Metadata, &error)
             })?;
             let attributes = metadata.file_attributes();
-            let is_directory = attributes & 0x10 != 0;
-            let is_reparse_point = attributes & 0x400 != 0;
+            let is_directory = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+            let is_reparse_point = attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
             let directory_identity = if is_directory && !is_reparse_point {
                 let identity = file_identity(&file).map_err(|error| {
                     AdmissionAdapterError::from_io(AdmissionOperation::Metadata, &error)
                 })?;
-                let directory = open_directory_entry(parent, &leaf).map_err(|error| {
-                    AdmissionAdapterError::from_io(AdmissionOperation::Metadata, &error)
-                })?;
-                self.directories
-                    .borrow_mut()
-                    .insert(path.to_path_buf(), directory);
                 Some(EntryIdentity::new(identity.volume, identity.file_id))
             } else {
                 None
@@ -1147,12 +1396,13 @@ mod windows {
             path: &Path,
             budget: AdmissionReadBudget,
         ) -> Result<AdmissionChildren, AdmissionAdapterError> {
+            self.ensure_directory_open(path)?;
             let directories = self.directories.borrow();
             let directory = directories.get(path).ok_or(AdmissionAdapterError::new(
                 AdmissionOperation::ReadDirectory,
             ))?;
             let path_prefix_units = Self::child_path_prefix_units(path)?;
-            let (names, truncated, path_budget_exhausted) = query_directory_names(
+            let (entries, truncated, path_budget_exhausted) = query_directory_entries(
                 directory,
                 budget.path_limit(),
                 path_prefix_units,
@@ -1161,19 +1411,14 @@ mod windows {
             .map_err(|error| {
                 AdmissionAdapterError::from_io(AdmissionOperation::ReadDirectory, &error)
             })?;
-            let mut paths = Vec::new();
-            paths
-                .try_reserve(names.len())
-                .map_err(|_| AdmissionAdapterError::new(AdmissionOperation::ReadDirectory))?;
-            let mut had_errors = false;
-            for name in names {
-                let text = LegacyText::from_units(name.clone());
-                if validate_windows_leaf_name(&text).is_err() {
-                    had_errors = true;
-                    continue;
-                }
-                paths.push(path.join(std::ffi::OsString::from_wide(&name)));
-            }
+            let (paths, had_errors) = self
+                .process_directory_entries(path, entries, None)
+                .map_err(|error| match error {
+                    AdmissionReadError::Adapter(error) => error,
+                    AdmissionReadError::Cancelled => {
+                        AdmissionAdapterError::new(AdmissionOperation::ReadDirectory)
+                    }
+                })?;
             Ok(AdmissionChildren {
                 paths,
                 had_errors,
@@ -1188,12 +1433,13 @@ mod windows {
             budget: AdmissionReadBudget,
             cancellation_requested: &dyn Fn() -> bool,
         ) -> Result<AdmissionChildren, AdmissionReadError> {
+            self.ensure_directory_open(path)?;
             let directories = self.directories.borrow();
             let directory = directories
                 .get(path)
                 .ok_or_else(|| AdmissionAdapterError::new(AdmissionOperation::ReadDirectory))?;
             let path_prefix_units = Self::child_path_prefix_units(path)?;
-            let (names, truncated, path_budget_exhausted) = query_directory_names_cancellable(
+            let (entries, truncated, path_budget_exhausted) = query_directory_entries_cancellable(
                 directory,
                 budget.path_limit(),
                 path_prefix_units,
@@ -1206,24 +1452,8 @@ mod windows {
                     AdmissionAdapterError::from_io(AdmissionOperation::ReadDirectory, &error),
                 ),
             })?;
-            let mut paths = Vec::new();
-            paths.try_reserve(names.len()).map_err(|_| {
-                AdmissionReadError::Adapter(AdmissionAdapterError::new(
-                    AdmissionOperation::ReadDirectory,
-                ))
-            })?;
-            let mut had_errors = false;
-            for name in names {
-                if cancellation_requested() {
-                    return Err(AdmissionReadError::Cancelled);
-                }
-                let text = LegacyText::from_units(name.clone());
-                if validate_windows_leaf_name(&text).is_err() {
-                    had_errors = true;
-                    continue;
-                }
-                paths.push(path.join(std::ffi::OsString::from_wide(&name)));
-            }
+            let (paths, had_errors) =
+                self.process_directory_entries(path, entries, Some(cancellation_requested))?;
             Ok(AdmissionChildren {
                 paths,
                 had_errors,
