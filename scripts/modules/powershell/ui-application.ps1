@@ -515,7 +515,7 @@ function Import-GuiRegressionPathList {
         $operation = if ($TimelineOperation) { $TimelineOperation }
             else { 'runtime-import-1000' }
         $rowProbe = Wait-ObserverMeasuredReadiness -Application $Application -WaitSeconds $WaitSeconds `
-            -Operation $operation -Predicate 'expected-row-count' -Probe {
+            -Operation $operation -Predicate 'expected-row-count' -PollMilliseconds 10 -Probe {
                 $count = $Grid.pattern.Current.RowCount
                 if ($count -gt $ExpectedRows) { throw 'Path admission produced too many rows.' }
                 return ($count -eq $ExpectedRows)
@@ -527,7 +527,7 @@ function Import-GuiRegressionPathList {
         do {
             if ($Grid.pattern.Current.RowCount -eq $ExpectedRows) { break }
             if ($Grid.pattern.Current.RowCount -gt $ExpectedRows) { throw 'Path admission produced too many rows.' }
-            Start-Sleep -Milliseconds 100
+            Start-Sleep -Milliseconds 10
         } while ((Get-Date) -lt $deadline)
         if ($Grid.pattern.Current.RowCount -ne $ExpectedRows) {
             throw "Path admission did not reach $ExpectedRows rows before the bounded deadline."
@@ -542,7 +542,7 @@ function Import-GuiRegressionPathList {
         $readinessWatch = [Diagnostics.Stopwatch]::StartNew()
         if ($RecordReadinessBrackets) {
             $commandProbe = Wait-ObserverMeasuredReadiness -Application $Application -WaitSeconds $WaitSeconds `
-                -Operation $operation -Predicate 'import-command-enabled' -Probe {
+                -Operation $operation -Predicate 'import-command-enabled' -PollMilliseconds 10 -Probe {
                     return [bool][DarkReNamerVmAcceptanceNative]::IsMenuCommandEnabled(
                         [IntPtr]$Application.main_handle, [uint32]0x801D)
                 }
@@ -554,7 +554,7 @@ function Import-GuiRegressionPathList {
                 if ($readinessWatch.Elapsed.TotalSeconds -ge $WaitSeconds) {
                     throw 'Path-list import command did not become ready after row observation.'
                 }
-                Start-Sleep -Milliseconds 100
+                Start-Sleep -Milliseconds 10
             }
             $commandReadyTicks = [Diagnostics.Stopwatch]::GetTimestamp()
         }

@@ -629,7 +629,7 @@
       "bundle": "ui-application.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "923f5e92702e2043b9be7422b6ca1d335b87c442232efb369ed457e1e1123796",
+      "sha256": "c66484ead2e457a88dc4b56a46ecc113e08c02a3b1cb0f31b9aa4d06f01f1e13",
       "dependencies": []
     },
     {
