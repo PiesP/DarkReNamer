@@ -221,6 +221,44 @@ public static class DarkReNamerVmAcceptanceNative {
         return ReadFirstClearIdentity(process, expectedPid, main, list);
     }
 
+    public static FirstClearPoll ReadBoundListViewItemCount(IntPtr process, FirstClearIdentity original) {
+        FirstClearPoll poll = new FirstClearPoll { Status = "identity-unavailable",
+            CountStatus = "not-run", ResponseStatus = "not-run" };
+        FirstClearIdentity before, after;
+        try {
+            before = ReadFirstClearIdentity(process, original.ProcessId,
+                new IntPtr(original.MainHandle), new IntPtr(original.ListHandle));
+            if (!SameFirstClearIdentity(original, before)) return poll;
+            poll.CreationFileTime = before.CreationFileTime;
+        } catch (Exception) { return poll; }
+        IntPtr result;
+        SetLastErrorNative(0);
+        long countStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        IntPtr countReturn = SendMessageTimeoutW(new IntPtr(original.ListHandle), 0x1004,
+            IntPtr.Zero, IntPtr.Zero, 3, 50, out result);
+        poll.CountError = Marshal.GetLastWin32Error();
+        poll.CountElapsedMs = (System.Diagnostics.Stopwatch.GetTimestamp() - countStart) *
+            1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        if (countReturn == IntPtr.Zero) {
+            poll.CountStatus = poll.CountError == 1460 ? "timeout" : "failed";
+        } else {
+            long value = result.ToInt64();
+            if (value >= 0 && value <= 10000) {
+                poll.CountStatus = "returned";
+                poll.RowCount = checked((int)value);
+            } else {
+                poll.CountStatus = "invalid-result";
+            }
+        }
+        try {
+            after = ReadFirstClearIdentity(process, original.ProcessId,
+                new IntPtr(original.MainHandle), new IntPtr(original.ListHandle));
+            poll.Status = SameFirstClearIdentity(original, after) ? "identity-bound" : "identity-drift";
+        } catch (Exception) { poll.Status = "identity-unavailable"; }
+        if (poll.Status != "identity-bound") poll.RowCount = null;
+        return poll;
+    }
+
     public static FirstClearPoll PollFirstClear(IntPtr process, FirstClearIdentity original) {
         FirstClearPoll poll = new FirstClearPoll { Status = "identity-unavailable",
             CountStatus = "not-run", ResponseStatus = "not-run" };

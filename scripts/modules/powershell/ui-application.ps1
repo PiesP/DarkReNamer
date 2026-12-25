@@ -491,7 +491,7 @@ function Import-GuiRegressionPathList {
     if (-not ($MeasureFirstFeedback -or $MeasureProductTrace)) {
         Invoke-AutomationControl -Element $nativeOpen.Element -Label 'path-list import Open'
     }
-    Wait-WindowClosed -Handle $handle -TimeoutSeconds $WaitSeconds -Label 'path-list import dialog'
+    Wait-WindowClosed -Handle $handle -TimeoutSeconds $WaitSeconds -Label 'path-list import dialog' -PollMilliseconds 10
     $dialogClosedTicks = [Diagnostics.Stopwatch]::GetTimestamp()
     if ($null -ne $openInvocation) {
         Complete-AutomationControlInvoke -State $openInvocation -TimeoutSeconds $WaitSeconds
@@ -511,12 +511,36 @@ function Import-GuiRegressionPathList {
             main_window_handle = [long]$Application.main_handle
         }
     } else { $null }
+    $rawListHandle = if ($null -ne $Grid.element -and $null -ne $Grid.element.Current) {
+        [int]$Grid.element.Current.NativeWindowHandle
+    } else { 0 }
+    if ($rawListHandle -le 0) {
+        throw 'Path-list import file list is missing a native window handle.'
+    }
+    $listIdentity = [DarkReNamerVmAcceptanceNative]::CaptureFirstClearIdentity(
+        [IntPtr]$Application.process.Handle, [uint32]$Application.process.Id,
+        [IntPtr]$Application.main_handle, [IntPtr]$rawListHandle)
+    $readRowCount = {
+        $poll = [DarkReNamerVmAcceptanceNative]::ReadBoundListViewItemCount(
+            [IntPtr]$Application.process.Handle, $listIdentity)
+        if ($poll.Status -cne 'identity-bound') {
+            throw "Bound ListView identity failed during row-count poll ($($poll.Status))."
+        }
+        if ($poll.CountStatus -ceq 'timeout') {
+            return $null
+        }
+        if ($poll.CountStatus -cne 'returned') {
+            throw "Bound ListView row-count query failed ($($poll.CountStatus), error $($poll.CountError))."
+        }
+        return [int]$poll.RowCount
+    }
     if ($RecordReadinessBrackets) {
         $operation = if ($TimelineOperation) { $TimelineOperation }
             else { 'runtime-import-1000' }
         $rowProbe = Wait-ObserverMeasuredReadiness -Application $Application -WaitSeconds $WaitSeconds `
             -Operation $operation -Predicate 'expected-row-count' -PollMilliseconds 10 -Probe {
-                $count = $Grid.pattern.Current.RowCount
+                $count = & $readRowCount
+                if ($null -eq $count) { return $false }
                 if ($count -gt $ExpectedRows) { throw 'Path admission produced too many rows.' }
                 return ($count -eq $ExpectedRows)
             }
@@ -524,12 +548,16 @@ function Import-GuiRegressionPathList {
     }
     else {
         $deadline = (Get-Date).AddSeconds($WaitSeconds)
+        $count = $null
         do {
-            if ($Grid.pattern.Current.RowCount -eq $ExpectedRows) { break }
-            if ($Grid.pattern.Current.RowCount -gt $ExpectedRows) { throw 'Path admission produced too many rows.' }
+            $count = & $readRowCount
+            if ($null -ne $count) {
+                if ($count -eq $ExpectedRows) { break }
+                if ($count -gt $ExpectedRows) { throw 'Path admission produced too many rows.' }
+            }
             Start-Sleep -Milliseconds 10
         } while ((Get-Date) -lt $deadline)
-        if ($Grid.pattern.Current.RowCount -ne $ExpectedRows) {
+        if ($null -eq $count -or $count -ne $ExpectedRows) {
             throw "Path admission did not reach $ExpectedRows rows before the bounded deadline."
         }
         $rowObservedTicks = [Diagnostics.Stopwatch]::GetTimestamp()
@@ -564,6 +592,9 @@ function Import-GuiRegressionPathList {
         } else { [Math]::Round($readinessWatch.Elapsed.TotalMilliseconds, 3) }
     }
     else { $commandReadyTicks = [Diagnostics.Stopwatch]::GetTimestamp() }
+    if ($Grid.pattern.Current.RowCount -ne $ExpectedRows) {
+        throw "Path admission UIA row count did not match expected $ExpectedRows rows."
+    }
     $feedback = if ($MeasureFirstFeedback) {
         $after = Read-ObserverImportFeedbackClockFrame -Application $Application `
             -ExpectedStartUtcTicks $ExpectedStartUtcTicks

@@ -529,7 +529,7 @@
       "bundle": "guest-uia.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "e911b4995039669c1b91834dc5c04a9d8b056019887415a2ddee2fbc616cff5c",
+      "sha256": "5230281a7528e4c6dbb8f7bbc96581a9466435096838676c0ef065e064b0389b",
       "dependencies": []
     },
     {
@@ -602,7 +602,7 @@
       "bundle": "ui-native.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "fa57e248f388c7db40c6fe69b35c97135a9a7ab0fe9be8cc2c4a48d980b6d7a4",
+      "sha256": "f6ea5ceba5ca3bbdf5147b95c4fa8a3b7278bac4e0ec7ede575d1e2d6f6fb8ba",
       "dependencies": []
     },
     {
@@ -629,7 +629,7 @@
       "bundle": "ui-application.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "c66484ead2e457a88dc4b56a46ecc113e08c02a3b1cb0f31b9aa4d06f01f1e13",
+      "sha256": "5982049e1bbd430f167aed22a5184df95f743e155a761b9b1939974ba2c3d5a9",
       "dependencies": []
     },
     {

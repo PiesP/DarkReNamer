@@ -100,6 +100,7 @@ $members = foreach ($signature in @(
     'private struct NativeFileTime', 'private static long ReadCreationFileTime(',
     'private static FirstClearIdentity ReadFirstClearIdentity(',
     'public static FirstClearIdentity CaptureFirstClearIdentity(',
+    'public static FirstClearPoll ReadBoundListViewItemCount(',
     'public static FirstClearPoll PollFirstClear(',
     'private static bool SameFirstClearIdentity(',
     'private struct NativeScrollInfo', 'private struct HIGHCONTRAST',
@@ -390,6 +391,43 @@ $poll = [DarkReNamerVmAcceptanceNative]::PollFirstClear($held, $identity)
 Assert-Equal $poll.Status 'identity-unavailable' 'Pre-query lifetime mismatch refuses poll'
 if ([DarkReNamerVmAcceptanceNative]::Calls -contains 'count-send') { throw 'Mismatched lifetime sent a count query.' }
 [DarkReNamerVmAcceptanceNative]::FirstClearCreationFileTime = 134366378271308143
+
+# Exercise ReadBoundListViewItemCount directly (no WM_NULL send, 1460 timeout distinct from fatal error).
+[DarkReNamerVmAcceptanceNative]::Calls.Clear()
+[DarkReNamerVmAcceptanceNative]::FirstClearCountReturn = 1
+[DarkReNamerVmAcceptanceNative]::FirstClearCountResult = 100
+[DarkReNamerVmAcceptanceNative]::FirstClearCountError = 0
+$bound = [DarkReNamerVmAcceptanceNative]::ReadBoundListViewItemCount($held, $identity)
+Assert-Equal $bound.Status 'identity-bound' 'Bound row count identity'
+Assert-Equal $bound.CountStatus 'returned' 'Bound row count returned'
+Assert-Equal $bound.RowCount 100 'Bound row count value'
+Assert-Equal ([DarkReNamerVmAcceptanceNative]::Calls | Where-Object { $_ -like '*-send' } | Join-String -Separator ',') `
+    'count-send' 'Bound row count sends only LVM_GETITEMCOUNT'
+[DarkReNamerVmAcceptanceNative]::FirstClearCountResult = 0
+$bound = [DarkReNamerVmAcceptanceNative]::ReadBoundListViewItemCount($held, $identity)
+Assert-Equal $bound.CountStatus 'returned' 'Zero bound row count is valid'
+Assert-Equal $bound.RowCount 0 'Zero bound row count value'
+[DarkReNamerVmAcceptanceNative]::FirstClearCountReturn = 0
+[DarkReNamerVmAcceptanceNative]::FirstClearCountError = 1460
+$bound = [DarkReNamerVmAcceptanceNative]::ReadBoundListViewItemCount($held, $identity)
+Assert-Equal $bound.CountStatus 'timeout' 'ERROR_TIMEOUT is reported as timeout'
+if ($null -ne $bound.RowCount) { throw 'Timed out bound row count retained a value.' }
+[DarkReNamerVmAcceptanceNative]::FirstClearCountError = 5
+$bound = [DarkReNamerVmAcceptanceNative]::ReadBoundListViewItemCount($held, $identity)
+Assert-Equal $bound.CountStatus 'failed' 'Non-timeout error is reported as failed'
+[DarkReNamerVmAcceptanceNative]::FirstClearCountReturn = 1
+[DarkReNamerVmAcceptanceNative]::FirstClearCountError = 0
+[DarkReNamerVmAcceptanceNative]::FirstClearCountResult = 10001
+$bound = [DarkReNamerVmAcceptanceNative]::ReadBoundListViewItemCount($held, $identity)
+Assert-Equal $bound.CountStatus 'invalid-result' 'Out-of-range row count rejected'
+if ($null -ne $bound.RowCount) { throw 'Invalid bound row count retained a value.' }
+[DarkReNamerVmAcceptanceNative]::FirstClearCountResult = 42
+[DarkReNamerVmAcceptanceNative]::FirstClearDriftAfterCount = $true
+$bound = [DarkReNamerVmAcceptanceNative]::ReadBoundListViewItemCount($held, $identity)
+Assert-Equal $bound.Status 'identity-drift' 'Bound row count detects post-query drift'
+if ($null -ne $bound.RowCount) { throw 'Drifted bound row count retained a value.' }
+[DarkReNamerVmAcceptanceNative]::FirstClearDriftAfterCount = $false
+[DarkReNamerVmAcceptanceNative]::FirstClearCountResult = 0
 
 $commandSource = Get-NativeFixtureMember "public static void SendBoundPerformanceCommand(`n        IntPtr window"
 $clearErrorAt = $commandSource.IndexOf('SetLastErrorNative(0);', [StringComparison]::Ordinal)
