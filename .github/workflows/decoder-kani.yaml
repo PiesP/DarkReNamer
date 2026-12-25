@@ -44,7 +44,7 @@ jobs:
       - name: Install the pinned verifier
         run: |
           rustup toolchain install
-          cargo install --locked --version '=0.68.0' kani-verifier
+          cargo install --locked --version '=0.69.0' kani-verifier
           cargo kani setup
 
       - name: Prove decoder extent and cursor behavior

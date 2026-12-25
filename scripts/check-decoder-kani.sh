@@ -8,8 +8,8 @@ if [[ "$(uname -sm)" != "Linux x86_64" ]]; then
 fi
 
 version=$(cargo kani --version)
-if [[ "$version" != $'Kani Rust Verifier 0.68.0 (cargo plugin)\nCBMC 6.11.0' ]]; then
-  printf 'Expected Kani 0.68.0 with its bundled CBMC 6.11.0. Found:\n%s\n' "$version" >&2
+if [[ "$version" != $'Kani Rust Verifier 0.69.0 (cargo plugin)\nCBMC 6.11.0' ]]; then
+  printf 'Expected Kani 0.69.0 with its bundled CBMC 6.11.0. Found:\n%s\n' "$version" >&2
   exit 1
 fi
 
