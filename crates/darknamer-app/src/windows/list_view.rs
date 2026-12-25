@@ -1021,6 +1021,13 @@ fn contrasting_black_or_white(background: u32) -> u32 {
     }
 }
 
+thread_local! {
+    // Scoped to one ListView paint cycle so Dark selection sampling hits
+    // GetPixel at most once instead of once per subitem.
+    static CACHED_SELECTED_BAND_COLOR: std::cell::Cell<Option<(usize, u32)>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Keeps native row rendering with a readable Dark selection foreground.
 /// Unselected changed proposed names may receive restrained semantic colors.
 pub(super) fn handle_list_custom_draw(state: &AppState, lparam: LPARAM) -> Option<LRESULT> {
@@ -1042,6 +1049,7 @@ pub(super) fn handle_list_custom_draw(state: &AppState, lparam: LPARAM) -> Optio
     // the duration of this synchronous notification.
     let stage = unsafe { (*custom).nmcd.dwDrawStage };
     if stage == CDDS_PREPAINT {
+        CACHED_SELECTED_BAND_COLOR.with(|cache| cache.set(None));
         let postpaint = if state.resolved_appearance().theme == ResolvedTheme::Dark {
             CDRF_NOTIFYPOSTPAINT
         } else {
@@ -1050,12 +1058,32 @@ pub(super) fn handle_list_custom_draw(state: &AppState, lparam: LPARAM) -> Optio
         return Some((CDRF_NOTIFYITEMDRAW | postpaint) as LRESULT);
     }
     if stage == CDDS_POSTPAINT {
+        CACHED_SELECTED_BAND_COLOR.with(|cache| cache.set(None));
         // SAFETY: same validated synchronous ListView payload; only the copied
         // live drawing handle is passed to the bounded blank-body painter.
         paint_dark_blank_list_body(state, unsafe { (*custom).nmcd.hdc });
         return Some(CDRF_DODEFAULT as LRESULT);
     }
     if stage == CDDS_ITEMPREPAINT {
+        // SAFETY: same live NMLVCUSTOMDRAW payload validated above.
+        let row = unsafe { (*custom).nmcd.dwItemSpec };
+        let Some(item) = state.model.items().get(row) else {
+            return Some(CDRF_DODEFAULT as LRESULT);
+        };
+        // Query authoritative selection state rather than trusting potentially
+        // stale CDIS_SELECTED under LVS_SHOWSELALWAYS.
+        // SAFETY: list_window is live and row was validated against model.
+        let item_state = unsafe {
+            SendMessageW(
+                state.list_window,
+                LVM_GETITEMSTATE,
+                row,
+                (LVIS_SELECTED | LVIS_FOCUSED) as LPARAM,
+            )
+        } as u32;
+        if item_state & LVIS_SELECTED == 0 && !item.planned_change_kind().renames() {
+            return Some(CDRF_DODEFAULT as LRESULT);
+        }
         return Some(CDRF_NOTIFYSUBITEMDRAW as LRESULT);
     }
     if stage != (CDDS_ITEMPREPAINT | CDDS_SUBITEM) {
@@ -1090,20 +1118,30 @@ pub(super) fn handle_list_custom_draw(state: &AppState, lparam: LPARAM) -> Optio
         // The native selection band can be light or dark with either focus
         // state. Use its already-painted visible pixels, leaving
         // native background/icon/focus painting and Forced Colors precedence.
-        if resolved.theme == ResolvedTheme::Dark
-            && resolved.custom_colors_enabled
-            && let Some(background) = selected_band_color(
-                state.list_window,
-                // SAFETY: validated custom-draw payload has a live paint DC.
-                unsafe { (*custom).nmcd.hdc },
-                row,
-                subitem,
-            )
-        {
-            // SAFETY: the validated custom-draw payload remains writable
-            // for this callback; pixel reads return only copied color scalars.
-            unsafe { (*custom).clrText = contrasting_black_or_white(background) };
-            return Some(CDRF_NEWFONT as LRESULT);
+        if resolved.theme == ResolvedTheme::Dark && resolved.custom_colors_enabled {
+            let list_key = state.list_window as usize;
+            let background = CACHED_SELECTED_BAND_COLOR.with(|cache| match cache.get() {
+                Some((cached_list, color)) if cached_list == list_key => Some(color),
+                _ => {
+                    let sampled = selected_band_color(
+                        state.list_window,
+                        // SAFETY: validated custom-draw payload has a live paint DC.
+                        unsafe { (*custom).nmcd.hdc },
+                        row,
+                        subitem,
+                    );
+                    if let Some(color) = sampled {
+                        cache.set(Some((list_key, color)));
+                    }
+                    sampled
+                }
+            });
+            if let Some(background) = background {
+                // SAFETY: the validated custom-draw payload remains writable
+                // for this callback; pixel reads return only copied color scalars.
+                unsafe { (*custom).clrText = contrasting_black_or_white(background) };
+                return Some(CDRF_NEWFONT as LRESULT);
+            }
         }
         return Some(CDRF_DODEFAULT as LRESULT);
     }
@@ -1252,9 +1290,19 @@ pub(super) fn refresh(state: &mut AppState) {
 }
 
 pub(super) fn refresh_all_rows(state: &mut AppState) {
+    refresh_all_rows_inner(state, true);
+}
+
+pub(super) fn refresh_all_rows_after_sort(state: &mut AppState) {
+    refresh_all_rows_inner(state, false);
+}
+
+fn refresh_all_rows_inner(state: &mut AppState, recompute_preview: bool) {
     #[cfg(test)]
     refresh_profile::record(|counters| counters.last_filetime = None);
-    refresh_preview_count_cache(state);
+    if recompute_preview {
+        refresh_preview_count_cache(state);
+    }
     if state.icon_image_list.is_some()
         && let Some(shared) = &state.icon_shared
         && shared.advance_generation()
@@ -1585,48 +1633,59 @@ pub(super) fn refresh_proposal_rows(state: &mut AppState, changed: &[usize]) {
         refresh(state);
         return;
     };
-    let status_rows = if let [row] = plan.rows.as_ref() {
-        #[cfg(test)]
-        let _clock = refresh_profile::Clock::begin(refresh_profile::Stage::Issues);
-        #[cfg(test)]
-        refresh_profile::record(|counters| counters.issue_count_input_rows_visited += 1);
-        let item = &state.model.items()[*row];
-        let update = state.preview_issue_cache.refresh_one_by(
-            state.model.len(),
-            *row,
-            PreviewRowInput {
-                parent: item.root_path(),
-                current: item.current_name(),
-                proposed: item.proposed_name(),
-                is_directory: item.is_directory(),
-                change: item.planned_change_kind(),
-            },
-            preview_destination_key,
-        );
-        let Some(update) = update else {
-            refresh(state);
-            return;
+    let status_rows =
+        if !plan.rows.is_empty() && plan.rows.len().saturating_mul(4) < state.model.len() {
+            let mut affected_rows = Vec::with_capacity(plan.rows.len());
+            let mut fell_back = false;
+            for &row in plan.rows.iter() {
+                #[cfg(test)]
+                refresh_profile::record(|counters| counters.issue_count_input_rows_visited += 1);
+                let item = &state.model.items()[row];
+                let Some(update) = state.preview_issue_cache.refresh_one_by(
+                    state.model.len(),
+                    row,
+                    PreviewRowInput {
+                        parent: item.root_path(),
+                        current: item.current_name(),
+                        proposed: item.proposed_name(),
+                        is_directory: item.is_directory(),
+                        change: item.planned_change_kind(),
+                    },
+                    preview_destination_key,
+                ) else {
+                    fell_back = true;
+                    break;
+                };
+                if !state.preview_count_cache.refresh_one(
+                    state.model.len(),
+                    update.previous_changed,
+                    update.current_changed,
+                ) {
+                    fell_back = true;
+                    break;
+                }
+                affected_rows.extend_from_slice(&update.affected_rows);
+            }
+            if fell_back {
+                refresh(state);
+                return;
+            }
+            if plan.rows.len() > 1 {
+                affected_rows.sort_unstable();
+                affected_rows.dedup();
+            }
+            state
+                .ui_status
+                .set_preview_notice(state.preview_issue_cache.notice());
+            affected_rows.into_boxed_slice()
+        } else {
+            refresh_preview_count_cache(state);
+            let Some(status_rows) = status_delta_rows(state) else {
+                refresh(state);
+                return;
+            };
+            status_rows
         };
-        if !state.preview_count_cache.refresh_one(
-            state.model.len(),
-            update.previous_changed,
-            update.current_changed,
-        ) {
-            refresh(state);
-            return;
-        }
-        state
-            .ui_status
-            .set_preview_notice(state.preview_issue_cache.notice());
-        update.affected_rows
-    } else {
-        refresh_preview_count_cache(state);
-        let Some(status_rows) = status_delta_rows(state) else {
-            refresh(state);
-            return;
-        };
-        status_rows
-    };
     #[cfg(test)]
     let _native_clock = refresh_profile::Clock::begin(refresh_profile::Stage::Native);
     debug_assert_eq!(plan.proposal_cells, plan.rows.len());
@@ -1714,6 +1773,7 @@ fn refresh_preview_count_cache(state: &mut AppState) {
             .iter()
             .map(LegacyListItem::planned_change_kind),
     );
+    let mut folded_parents: HashMap<*const LegacyText, Option<Box<[u16]>>> = HashMap::new();
     state.preview_issue_cache.refresh_by(
         state.model.items().iter().map(|item| PreviewRowInput {
             parent: item.root_path(),
@@ -1722,7 +1782,16 @@ fn refresh_preview_count_cache(state: &mut AppState) {
             is_directory: item.is_directory(),
             change: item.planned_change_kind(),
         }),
-        preview_destination_key,
+        |parent, leaf| {
+            let folded_parent = folded_parents
+                .entry(std::ptr::from_ref(parent))
+                .or_insert_with(|| WindowsRenameBackend::folded_parent_prefix(parent));
+            if let Some(prefix) = folded_parent.as_deref() {
+                WindowsRenameBackend::path_key_with_folded_prefix(prefix, leaf)
+            } else {
+                preview_destination_key(parent, leaf)
+            }
+        },
     );
     state
         .ui_status
@@ -2433,9 +2502,30 @@ fn query_shell_icon_index(key: &IconCacheKey, is_directory: bool) -> (usize, i32
     (result, info.iIcon)
 }
 
+const STACK_LOCALE_PART_UNITS: usize = 64;
+
+enum CachedLocaleUnits {
+    Stack {
+        units: [u16; STACK_LOCALE_PART_UNITS],
+        len: usize,
+    },
+    Heap(Box<[u16]>),
+}
+
+impl CachedLocaleUnits {
+    fn as_slice(&self) -> &[u16] {
+        match self {
+            Self::Stack { units, len } => &units[..*len],
+            Self::Heap(units) => units,
+        }
+    }
+}
+
 #[derive(Default)]
 struct RefreshDateCache {
     last: Option<(u64, LegacyText)>,
+    last_date: Option<((u16, u16, u16), CachedLocaleUnits)>,
+    last_time: Option<((u16, u16, u16), CachedLocaleUnits)>,
 }
 
 impl RefreshDateCache {
@@ -2457,11 +2547,106 @@ impl RefreshDateCache {
             return text.clone();
         }
         self.last = None;
-        let (text, localized) = format_filetime_with_cacheability(value);
+        let (text, localized) = self.format_uncached(value);
         if localized {
             self.last = Some((value, text.clone()));
         }
         text
+    }
+
+    fn format_uncached(&mut self, value: u64) -> (LegacyText, bool) {
+        #[cfg(test)]
+        if let Some(formatted) = DATE_ENVIRONMENT_FOR_TEST.with(|slot| {
+            slot.borrow().as_ref().map(|(locale, zone)| {
+                let Some(system) = local_systemtime_from_filetime_in_zone(value, zone) else {
+                    return (LegacyText::default(), false);
+                };
+                self.format_systemtime_with_locale(&system, locale.as_ptr())
+            })
+        }) {
+            return formatted;
+        }
+        let Some(system) = local_systemtime_from_filetime(value) else {
+            return (LegacyText::default(), false);
+        };
+        self.format_systemtime_with_locale(&system, null())
+    }
+
+    fn format_systemtime_with_locale(
+        &mut self,
+        system: &SYSTEMTIME,
+        locale: *const u16,
+    ) -> (LegacyText, bool) {
+        let date_key = (system.wYear, system.wMonth, system.wDay);
+        let time_key = (system.wHour, system.wMinute, system.wSecond);
+        let date_hit = self
+            .last_date
+            .as_ref()
+            .is_some_and(|(key, _)| *key == date_key);
+        if !date_hit {
+            let formatted = format_locale_part_units(|buffer, capacity| {
+                // SAFETY: locale is null for default or points to live test
+                // storage; system and output buffer follow GetDateFormatEx.
+                unsafe {
+                    GetDateFormatEx(
+                        locale,
+                        DATE_SHORTDATE,
+                        system,
+                        null(),
+                        buffer,
+                        capacity,
+                        null(),
+                    )
+                }
+            });
+            let Some(units) = formatted else {
+                self.last_date = None;
+                self.last_time = None;
+                return (
+                    LegacyText::from(format_timestamp_fallback(
+                        [system.wYear, system.wMonth, system.wDay],
+                        [system.wHour, system.wMinute, system.wSecond],
+                    )),
+                    false,
+                );
+            };
+            self.last_date = Some((date_key, units));
+        }
+        let time_hit = self
+            .last_time
+            .as_ref()
+            .is_some_and(|(key, _)| *key == time_key);
+        if !time_hit {
+            let formatted = format_locale_part_units(|buffer, capacity| {
+                // SAFETY: locale is null for default or points to live test
+                // storage; system and output buffer follow GetTimeFormatEx.
+                unsafe { GetTimeFormatEx(locale, 0, system, null(), buffer, capacity) }
+            });
+            let Some(units) = formatted else {
+                self.last_time = None;
+                return (
+                    LegacyText::from(format_timestamp_fallback(
+                        [system.wYear, system.wMonth, system.wDay],
+                        [system.wHour, system.wMinute, system.wSecond],
+                    )),
+                    false,
+                );
+            };
+            self.last_time = Some((time_key, units));
+        }
+        let Some((_, date)) = &self.last_date else {
+            return (LegacyText::default(), false);
+        };
+        let Some((_, time)) = &self.last_time else {
+            return (LegacyText::default(), false);
+        };
+        let date_slice = date.as_slice();
+        let time_slice = time.as_slice();
+        let mut combined = Vec::with_capacity(date_slice.len() + 1 + time_slice.len());
+        combined.extend_from_slice(date_slice);
+        combined.push(b' ' as u16);
+        combined.extend_from_slice(time_slice);
+        (LegacyText::from_units(combined), true)
     }
 }
 
@@ -2470,28 +2655,10 @@ fn format_filetime(value: u64) -> LegacyText {
     format_filetime_with_cacheability(value).0
 }
 
+#[cfg(test)]
 fn format_filetime_with_cacheability(value: u64) -> (LegacyText, bool) {
-    #[cfg(test)]
-    if let Some(formatted) = DATE_ENVIRONMENT_FOR_TEST.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .map(|(locale, zone)| format_filetime_with_environment(value, locale.as_ptr(), zone))
-    }) {
-        return formatted;
-    }
-    let Some(system) = local_systemtime_from_filetime(value) else {
-        return (LegacyText::default(), false);
-    };
-    if let Some(localized) = format_local_systemtime(&system) {
-        return (LegacyText::from(localized), true);
-    }
-    (
-        LegacyText::from(format_timestamp_fallback(
-            [system.wYear, system.wMonth, system.wDay],
-            [system.wHour, system.wMinute, system.wSecond],
-        )),
-        false,
-    )
+    let mut cache = RefreshDateCache::default();
+    cache.format_uncached(value)
 }
 
 fn local_systemtime_from_filetime(value: u64) -> Option<SYSTEMTIME> {
@@ -2515,52 +2682,6 @@ fn local_systemtime_from_filetime(value: u64) -> Option<SYSTEMTIME> {
         return None;
     }
     Some(local)
-}
-
-fn format_local_systemtime(system: &SYSTEMTIME) -> Option<String> {
-    let date = format_locale_part(|buffer, capacity| {
-        // SAFETY: null locale selects the user's default locale, system is
-        // readable, and buffer/capacity are either the documented size query
-        // pair or writable storage supplied by format_locale_part.
-        unsafe {
-            GetDateFormatEx(
-                null(),
-                DATE_SHORTDATE,
-                system,
-                null(),
-                buffer,
-                capacity,
-                null(),
-            )
-        }
-    })?;
-    let time = format_locale_part(|buffer, capacity| {
-        // SAFETY: null locale selects the user's default locale, system is
-        // readable, and buffer/capacity follow the GetTimeFormatEx contract.
-        unsafe { GetTimeFormatEx(null(), 0, system, null(), buffer, capacity) }
-    })?;
-    Some(format!("{date} {time}"))
-}
-
-#[cfg(test)]
-fn format_filetime_with_environment(
-    value: u64,
-    locale: *const u16,
-    zone: *const DYNAMIC_TIME_ZONE_INFORMATION,
-) -> (LegacyText, bool) {
-    let Some(system) = local_systemtime_from_filetime_in_zone(value, zone) else {
-        return (LegacyText::default(), false);
-    };
-    if let Some(localized) = format_local_systemtime_in_locale(&system, locale) {
-        return (LegacyText::from(localized), true);
-    }
-    (
-        LegacyText::from(format_timestamp_fallback(
-            [system.wYear, system.wMonth, system.wDay],
-            [system.wHour, system.wMinute, system.wSecond],
-        )),
-        false,
-    )
 }
 
 #[cfg(test)]
@@ -2591,37 +2712,25 @@ fn local_systemtime_from_filetime_in_zone(
 }
 
 #[cfg(test)]
-fn format_local_systemtime_in_locale(system: &SYSTEMTIME, locale: *const u16) -> Option<String> {
-    let date = format_locale_part(|buffer, capacity| {
-        // SAFETY: locale is null for the user's default or points to a live
-        // test-owned name; system and the supplied output storage are valid.
-        unsafe {
-            GetDateFormatEx(
-                locale,
-                DATE_SHORTDATE,
-                system,
-                null(),
-                buffer,
-                capacity,
-                null(),
-            )
-        }
-    })?;
-    let time = format_locale_part(|buffer, capacity| {
-        // SAFETY: locale has the same lifetime as above; system and output
-        // storage follow the GetTimeFormatEx contract.
-        unsafe { GetTimeFormatEx(locale, 0, system, null(), buffer, capacity) }
-    })?;
-    Some(format!("{date} {time}"))
-}
-
-#[cfg(test)]
 thread_local! {
     // Explicit NLS inputs keep native date tests independent of OS settings.
     static DATE_ENVIRONMENT_FOR_TEST: std::cell::RefCell<Option<(Vec<u16>, DYNAMIC_TIME_ZONE_INFORMATION)>> = const { std::cell::RefCell::new(None) };
 }
 
-fn format_locale_part(mut format: impl FnMut(*mut u16, i32) -> i32) -> Option<String> {
+fn format_locale_part_units(
+    mut format: impl FnMut(*mut u16, i32) -> i32,
+) -> Option<CachedLocaleUnits> {
+    let mut stack = [0_u16; STACK_LOCALE_PART_UNITS];
+    let written = format(stack.as_mut_ptr(), STACK_LOCALE_PART_UNITS as i32);
+    if written > 1 {
+        let text_len = usize::try_from(written - 1).ok()?;
+        if text_len <= STACK_LOCALE_PART_UNITS {
+            return Some(CachedLocaleUnits::Stack {
+                units: stack,
+                len: text_len,
+            });
+        }
+    }
     let required = format(null_mut(), 0);
     let capacity = usize::try_from(required).ok()?;
     if capacity <= 1 {
@@ -2633,7 +2742,8 @@ fn format_locale_part(mut format: impl FnMut(*mut u16, i32) -> i32) -> Option<St
         return None;
     }
     let text_len = usize::try_from(written - 1).ok()?;
-    String::from_utf16(buffer.get(..text_len)?).ok()
+    buffer.truncate(text_len);
+    Some(CachedLocaleUnits::Heap(buffer.into_boxed_slice()))
 }
 
 #[cfg(test)]

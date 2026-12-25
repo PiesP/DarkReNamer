@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap};
 
 use darknamer_core::LegacyText;
 
@@ -58,16 +58,8 @@ pub(super) fn build_schedule_cancellable(
     backend: &mut dyn RenameBackend,
     cancellation_requested: &dyn Fn() -> bool,
 ) -> Result<Vec<ScheduleStep>, ScheduleError> {
-    let mut reserved = BTreeSet::new();
-    for entry in &plan.entries {
-        check_cancelled(cancellation_requested)?;
-        reserved.insert(entry.source_entry_key.clone());
-    }
-    for entry in &plan.entries {
-        check_cancelled(cancellation_requested)?;
-        reserved.insert(entry.destination_entry_key.clone());
-    }
-    let mut source_owners = BTreeMap::new();
+    let mut reserved: Option<BTreeSet<PathKey>> = None;
+    let mut source_owners = HashMap::with_capacity(plan.entries.len());
     for (index, entry) in plan.entries.iter().enumerate() {
         check_cancelled(cancellation_requested)?;
         if source_owners
@@ -91,11 +83,10 @@ pub(super) fn build_schedule_cancellable(
     }
     let mut pending = vec![true; plan.entries.len()];
     let mut remaining = pending.len();
-    let mut remaining_indices = BTreeSet::new();
+    let mut next_pivot = 0_usize;
     let mut ready = BTreeSet::new();
     for (index, dependency) in dependencies.iter().enumerate() {
         check_cancelled(cancellation_requested)?;
-        remaining_indices.insert(index);
         if dependency.is_none() {
             ready.insert(index);
         }
@@ -110,9 +101,6 @@ pub(super) fn build_schedule_cancellable(
             }
             schedule.push(direct_step(&plan.entries[index], plan.scope)?);
             pending[index] = false;
-            if !remaining_indices.remove(&index) {
-                return Err(ScheduleError::Invalid);
-            }
             remaining -= 1;
             if let Some(predecessor) = predecessors[index]
                 && pending[predecessor]
@@ -122,10 +110,14 @@ pub(super) fn build_schedule_cancellable(
             continue;
         }
 
-        let pivot = remaining_indices
-            .first()
-            .copied()
-            .ok_or(ScheduleError::Invalid)?;
+        while next_pivot < pending.len() && !pending[next_pivot] {
+            next_pivot += 1;
+        }
+        let pivot = if next_pivot < pending.len() {
+            next_pivot
+        } else {
+            return Err(ScheduleError::Invalid);
+        };
         let pivot_entry = &plan.entries[pivot];
         let temporary = unique_temporary_path(
             plan,
@@ -159,9 +151,6 @@ pub(super) fn build_schedule_cancellable(
             schedule.push(direct_step(&plan.entries[index], plan.scope)?);
             freed = index;
             pending[index] = false;
-            if !remaining_indices.remove(&index) {
-                return Err(ScheduleError::Invalid);
-            }
             remaining -= 1;
         }
 
@@ -177,9 +166,6 @@ pub(super) fn build_schedule_cancellable(
             temporary_phase: TemporaryPhase::FromTemporary,
         });
         pending[pivot] = false;
-        if !remaining_indices.remove(&pivot) {
-            return Err(ScheduleError::Invalid);
-        }
         remaining -= 1;
     }
 
@@ -212,10 +198,25 @@ fn unique_temporary_path(
     plan: &RenamePlan,
     pivot: &PlanRow,
     backend: &mut dyn RenameBackend,
-    reserved: &mut BTreeSet<PathKey>,
+    reserved: &mut Option<BTreeSet<PathKey>>,
     cancellation_requested: &dyn Fn() -> bool,
 ) -> Result<LegacyText, ScheduleError> {
     check_cancelled(cancellation_requested)?;
+    let reserved = match reserved {
+        Some(set) => set,
+        slot @ None => {
+            let mut set = BTreeSet::new();
+            for entry in &plan.entries {
+                check_cancelled(cancellation_requested)?;
+                set.insert(entry.source_entry_key.clone());
+            }
+            for entry in &plan.entries {
+                check_cancelled(cancellation_requested)?;
+                set.insert(entry.destination_entry_key.clone());
+            }
+            slot.insert(set)
+        }
+    };
     let nonce = backend
         .next_transaction_nonce()
         .map_err(ScheduleError::Backend)?;
@@ -267,6 +268,8 @@ fn parent_units(path: &[u16]) -> &[u16] {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::rename::{EntryKind, MemoryBackend, ModelRevision, MoveScope, PlanId};
 
@@ -602,6 +605,31 @@ mod tests {
                 .count(),
             COUNT
         );
+        Ok(())
+    }
+
+    #[test]
+    fn non_cycle_chain_schedules_without_temporary_steps() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut backend = MemoryBackend::new();
+        let mut paths = Vec::new();
+        for index in 0..8 {
+            let source = format!(r"C:\work\f-{index:02}.txt");
+            let destination = format!(r"C:\work\f-{:02}.txt", index + 1);
+            backend = backend.with_file(source.clone(), index as u128 + 1);
+            paths.push((index as u32, source, destination));
+        }
+        let plan = build_plan(&backend, paths)?;
+        let schedule = build_schedule(&plan, &mut backend)
+            .map_err(|error| std::io::Error::other(format!("schedule failed: {error:?}")))?;
+        assert_eq!(schedule.len(), 8);
+        assert!(
+            schedule
+                .iter()
+                .all(|step| step.temporary_phase == TemporaryPhase::None)
+        );
+        assert_eq!(schedule[0].entry, EntryId::new(7));
+        assert_eq!(schedule[7].entry, EntryId::new(0));
         Ok(())
     }
 }

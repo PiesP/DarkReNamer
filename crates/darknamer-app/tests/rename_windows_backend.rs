@@ -2936,7 +2936,7 @@ fn validation_skip_estimate_matches_static_topology_fixtures_and_reduces_validat
             .plan(PlanRequest::new(ModelRevision::new(1), make_intents()?))?;
         let mut baseline_backend = baseline_backend.into_timed_inner();
         let baseline_metrics = baseline_backend.take_metrics();
-        assert_timed_calls(baseline_metrics.validate, 4);
+        assert_timed_calls(baseline_metrics.validate, expected_estimate_validations);
         assert_timed_calls(baseline_metrics.observe, 4);
 
         let estimate_backend = BenchmarkBackend::new(BenchmarkVariant::ValidationSkipEstimate);
@@ -3174,7 +3174,7 @@ fn direct_plan_reports_phase_separated_backend_and_journal_counts()
         ],
     ))?;
     let planning = backend.take_metrics();
-    assert_timed_calls(planning.validate, 4);
+    assert_timed_calls(planning.validate, 1);
     assert_timed_calls(planning.observe, 4);
     assert_timed_calls(planning.rename, 0);
 

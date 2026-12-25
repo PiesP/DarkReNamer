@@ -95,7 +95,7 @@ impl LegacyText {
     /// [`LegacyList::append_batch_by`] with a platform comparator.
     #[must_use]
     pub fn case_insensitive_cmp(&self, other: &Self) -> Ordering {
-        lowercase_units(&self.units).cmp(&lowercase_units(&other.units))
+        LowercaseUnits::new(&self.units).cmp(LowercaseUnits::new(&other.units))
     }
 
     fn push(&mut self, other: &Self) {
@@ -181,6 +181,39 @@ impl LegacyListItem {
         let source_path = source_path.into();
         let current_name = path_name(&source_path);
         let destination_parent = Arc::new(path_root(&source_path));
+        Self {
+            source_path,
+            proposed_name: current_name.clone(),
+            current_name,
+            destination_parent,
+            is_directory,
+            size,
+            actual_size,
+            created,
+            modified,
+        }
+    }
+
+    /// Creates a row reusing an already-interned destination parent when its
+    /// exact UTF-16 code units match the source path's parent.
+    #[must_use]
+    pub fn new_with_actual_size_and_shared_parent(
+        source_path: impl Into<LegacyText>,
+        is_directory: bool,
+        size: u32,
+        actual_size: u64,
+        created: u64,
+        modified: u64,
+        destination_parent: Arc<LegacyText>,
+    ) -> Self {
+        let source_path = source_path.into();
+        let current_name = path_name(&source_path);
+        let destination_parent = if destination_parent.units() == source_parent_units(&source_path)
+        {
+            destination_parent
+        } else {
+            Arc::new(path_root(&source_path))
+        };
         Self {
             source_path,
             proposed_name: current_name.clone(),
@@ -1250,11 +1283,16 @@ impl LegacyList {
 
     /// Resets proposals and returns exactly which proposal rows changed.
     pub fn reset_proposals_changed(&mut self) -> Result<Box<[usize]>, ProposalMutationError> {
-        try_changed_proposals(
+        try_changed_proposals_optional(
             &mut self.items,
             &mut self.proposed_name_utf16_units,
             &mut self.planned_path_utf16_units,
-            |items, row| try_clone_text(&items[row].current_name),
+            |items, row| {
+                if items[row].proposed_name == items[row].current_name {
+                    return Ok(None);
+                }
+                try_clone_text(&items[row].current_name).map(Some)
+            },
         )
     }
 
@@ -1368,6 +1406,9 @@ impl LegacyList {
         from: &LegacyText,
         to: &LegacyText,
     ) -> Result<Box<[usize]>, ProposalMutationError> {
+        if from.is_empty() || from == to {
+            return Ok(Box::default());
+        }
         try_changed_proposals_optional(
             &mut self.items,
             &mut self.proposed_name_utf16_units,
@@ -1590,7 +1631,7 @@ impl LegacyList {
             return Err(LegacyInputError::NonPositiveWidth.into());
         }
         validate_proposal_units(0, width)?;
-        try_changed_proposals(
+        try_changed_proposals_optional(
             &mut self.items,
             &mut self.proposed_name_utf16_units,
             &mut self.planned_path_utf16_units,
@@ -1615,7 +1656,7 @@ impl LegacyList {
             return Err(LegacyInputError::NonPositiveWidth.into());
         }
         validate_proposal_units(0, width)?;
-        try_changed_proposals(
+        try_changed_proposals_optional(
             &mut self.items,
             &mut self.proposed_name_utf16_units,
             &mut self.planned_path_utf16_units,
@@ -1675,6 +1716,7 @@ impl LegacyList {
         validate_proposal_units(0, width)?;
         let start = start.max(0);
         let mut current = start;
+        let mut number_buffer = [0_u16; 11];
         try_changed_proposals(
             &mut self.items,
             &mut self.proposed_name_utf16_units,
@@ -1686,15 +1728,19 @@ impl LegacyList {
                         LegacySequenceMode::AppendRestartPerFolder
                             | LegacySequenceMode::PrependRestartPerFolder
                     )
-                    && compare_text(
-                        items[row - 1].destination_parent.as_ref(),
-                        items[row].destination_parent.as_ref(),
-                    ) != Ordering::Equal
                 {
-                    current = start;
+                    let prev_parent = &items[row - 1].destination_parent;
+                    let curr_parent = &items[row].destination_parent;
+                    if !Arc::ptr_eq(prev_parent, curr_parent)
+                        && prev_parent.units() != curr_parent.units()
+                        && compare_text(prev_parent.as_ref(), curr_parent.as_ref())
+                            != Ordering::Equal
+                    {
+                        current = start;
+                    }
                 }
                 let (stem, extension) = stem_extension_units(&items[row]);
-                let value = current.to_string();
+                let value = format_i32_utf16(current, &mut number_buffer);
                 let number_units = width.max(value.len());
                 let requested_units = checked_sum(&[stem.len(), number_units, extension.len()])?;
                 let append = matches!(
@@ -1706,7 +1752,7 @@ impl LegacyList {
                         output.extend_from_slice(stem);
                     }
                     output.extend(std::iter::repeat_n(b'0' as u16, number_units - value.len()));
-                    output.extend(value.encode_utf16());
+                    output.extend_from_slice(value);
                     if !append {
                         output.extend_from_slice(stem);
                     }
@@ -1799,25 +1845,22 @@ impl LegacyList {
 
     /// Prefixes parent folders and returns exactly which proposal rows changed.
     pub fn prefix_parent_folder_changed(&mut self) -> Result<Box<[usize]>, ProposalMutationError> {
-        try_changed_proposals(
+        try_changed_proposals_optional(
             &mut self.items,
             &mut self.proposed_name_utf16_units,
             &mut self.planned_path_utf16_units,
             |items, row| {
                 let item = &items[row];
-                if let Some(folder) = parent_folder_units(item.destination_parent.as_ref()) {
-                    let requested_units =
-                        checked_sum(&[folder.len(), 1, item.proposed_name.len()])?;
-                    try_build_proposal(row, requested_units, |output| {
-                        output.extend_from_slice(folder);
-                        output.push(b'_' as u16);
-                        output.extend_from_slice(item.proposed_name.units());
-                    })
-                } else {
-                    try_build_proposal(row, item.proposed_name.len(), |output| {
-                        output.extend_from_slice(item.proposed_name.units());
-                    })
-                }
+                let Some(folder) = parent_folder_units(item.destination_parent.as_ref()) else {
+                    return Ok(None);
+                };
+                let requested_units = checked_sum(&[folder.len(), 1, item.proposed_name.len()])?;
+                try_build_proposal(row, requested_units, |output| {
+                    output.extend_from_slice(folder);
+                    output.push(b'_' as u16);
+                    output.extend_from_slice(item.proposed_name.units());
+                })
+                .map(Some)
             },
         )
     }
@@ -1829,27 +1872,24 @@ impl LegacyList {
 
     /// Suffixes parent folders and returns exactly which proposal rows changed.
     pub fn suffix_parent_folder_changed(&mut self) -> Result<Box<[usize]>, ProposalMutationError> {
-        try_changed_proposals(
+        try_changed_proposals_optional(
             &mut self.items,
             &mut self.proposed_name_utf16_units,
             &mut self.planned_path_utf16_units,
             |items, row| {
                 let item = &items[row];
-                if let Some(folder) = parent_folder_units(item.destination_parent.as_ref()) {
-                    let (stem, extension) = stem_extension_units(item);
-                    let requested_units =
-                        checked_sum(&[stem.len(), 1, folder.len(), extension.len()])?;
-                    try_build_proposal(row, requested_units, |output| {
-                        output.extend_from_slice(stem);
-                        output.push(b'_' as u16);
-                        output.extend_from_slice(folder);
-                        output.extend_from_slice(extension);
-                    })
-                } else {
-                    try_build_proposal(row, item.proposed_name.len(), |output| {
-                        output.extend_from_slice(item.proposed_name.units());
-                    })
-                }
+                let Some(folder) = parent_folder_units(item.destination_parent.as_ref()) else {
+                    return Ok(None);
+                };
+                let (stem, extension) = stem_extension_units(item);
+                let requested_units = checked_sum(&[stem.len(), 1, folder.len(), extension.len()])?;
+                try_build_proposal(row, requested_units, |output| {
+                    output.extend_from_slice(stem);
+                    output.push(b'_' as u16);
+                    output.extend_from_slice(folder);
+                    output.extend_from_slice(extension);
+                })
+                .map(Some)
             },
         )
     }
@@ -2138,19 +2178,21 @@ impl LegacyList {
         text: &LegacyText,
     ) -> Result<Box<[usize]>, ProposalMutationError> {
         let mut lines = trimmed_import_unit_slices(text).take(self.items.len());
-        try_changed_proposals(
+        try_changed_proposals_optional(
             &mut self.items,
             &mut self.proposed_name_utf16_units,
             &mut self.planned_path_utf16_units,
             |items, row| {
                 let Some(units) = lines.next() else {
-                    return try_build_proposal(row, items[row].proposed_name.len(), |output| {
-                        output.extend_from_slice(items[row].proposed_name.units());
-                    });
+                    return Ok(None);
                 };
+                if units == items[row].proposed_name.units() {
+                    return Ok(None);
+                }
                 try_build_proposal(row, units.len(), |output| {
                     output.extend_from_slice(units);
                 })
+                .map(Some)
             },
         )
     }
@@ -2365,20 +2407,102 @@ fn trimmed_import_unit_slices(text: &LegacyText) -> impl Iterator<Item = &[u16]>
     })
 }
 
-fn lowercase_units(units: &[u16]) -> Vec<u16> {
-    let mut lowered = Vec::with_capacity(units.len());
-    for decoded in char::decode_utf16(units.iter().copied()) {
-        match decoded {
-            Ok(character) => {
-                for lower in character.to_lowercase() {
-                    let mut buffer = [0; 2];
-                    lowered.extend_from_slice(lower.encode_utf16(&mut buffer));
-                }
-            }
-            Err(error) => lowered.push(error.unpaired_surrogate()),
+struct LowercaseUnits<'a> {
+    remaining: &'a [u16],
+    pending_chars: Option<std::char::ToLowercase>,
+    pending_units: [u16; 2],
+    pending_index: usize,
+    pending_len: usize,
+}
+
+impl<'a> LowercaseUnits<'a> {
+    const fn new(units: &'a [u16]) -> Self {
+        Self {
+            remaining: units,
+            pending_chars: None,
+            pending_units: [0; 2],
+            pending_index: 0,
+            pending_len: 0,
         }
     }
-    lowered
+}
+
+impl Iterator for LowercaseUnits<'_> {
+    type Item = u16;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if self.pending_index < self.pending_len {
+                let unit = self.pending_units[self.pending_index];
+                self.pending_index += 1;
+                return Some(unit);
+            }
+            if let Some(chars) = &mut self.pending_chars {
+                if let Some(lower) = chars.next() {
+                    let encoded = lower.encode_utf16(&mut self.pending_units);
+                    self.pending_index = 0;
+                    self.pending_len = encoded.len();
+                    continue;
+                }
+                self.pending_chars = None;
+            }
+            let (&unit, rest) = self.remaining.split_first()?;
+            if unit < 0x80 {
+                self.remaining = rest;
+                let lowered = if (b'A' as u16..=b'Z' as u16).contains(&unit) {
+                    unit + 32
+                } else {
+                    unit
+                };
+                return Some(lowered);
+            }
+            let character = if (0xD800..=0xDBFF).contains(&unit) {
+                if let Some((&low, after_pair)) = rest.split_first()
+                    && (0xDC00..=0xDFFF).contains(&low)
+                {
+                    self.remaining = after_pair;
+                    let code_point =
+                        0x1_0000 + ((u32::from(unit) - 0xD800) << 10) + (u32::from(low) - 0xDC00);
+                    char::from_u32(code_point)
+                } else {
+                    self.remaining = rest;
+                    return Some(unit);
+                }
+            } else if (0xDC00..=0xDFFF).contains(&unit) {
+                self.remaining = rest;
+                return Some(unit);
+            } else {
+                self.remaining = rest;
+                char::from_u32(u32::from(unit))
+            };
+            if let Some(character) = character {
+                self.pending_chars = Some(character.to_lowercase());
+            } else {
+                return Some(unit);
+            }
+        }
+    }
+}
+
+fn format_i32_utf16(value: i32, buffer: &mut [u16; 11]) -> &[u16] {
+    let negative = value < 0;
+    let mut magnitude = value.unsigned_abs();
+    let mut pos = buffer.len();
+    if magnitude == 0 {
+        pos -= 1;
+        buffer[pos] = b'0' as u16;
+    } else {
+        while magnitude != 0 {
+            pos -= 1;
+            buffer[pos] = b'0' as u16 + (magnitude % 10) as u16;
+            magnitude /= 10;
+        }
+    }
+    if negative {
+        pos -= 1;
+        buffer[pos] = b'-' as u16;
+    }
+    &buffer[pos..]
 }
 
 fn is_trim_unit(unit: u16) -> bool {
@@ -2605,17 +2729,16 @@ fn padded_digit_run_proposal(
     row: usize,
     width: usize,
     find_run: impl FnOnce(&[u16]) -> Option<(usize, usize)>,
-) -> Result<LegacyText, ProposalMutationError> {
+) -> Result<Option<LegacyText>, ProposalMutationError> {
     let (stem, extension) = stem_extension_units(item);
     let Some((start, end)) = find_run(stem) else {
-        let requested_units = checked_sum(&[stem.len(), extension.len()])?;
-        return try_build_proposal(row, requested_units, |output| {
-            output.extend_from_slice(stem);
-            output.extend_from_slice(extension);
-        });
+        return Ok(None);
     };
     let run_length = end - start + 1;
     let padding = width.saturating_sub(run_length);
+    if padding == 0 && stem.len() + extension.len() == item.proposed_name.len() {
+        return Ok(None);
+    }
     let requested_units = checked_sum(&[stem.len(), padding, extension.len()])?;
     try_build_proposal(row, requested_units, |output| {
         output.extend_from_slice(&stem[..start]);
@@ -2623,6 +2746,7 @@ fn padded_digit_run_proposal(
         output.extend_from_slice(&stem[start..]);
         output.extend_from_slice(extension);
     })
+    .map(Some)
 }
 
 fn compare_legacy_size(left: u32, right: u32) -> Ordering {
@@ -3194,5 +3318,121 @@ mod tests {
             Arc::ptr_eq(&items[0].destination_parent, &items[1].destination_parent)
         }));
         assert_eq!(Arc::strong_count(&list.items[0].destination_parent), 10_000);
+    }
+
+    #[test]
+    fn streaming_case_insensitive_cmp_matches_utf16_lowering_for_edge_cases() {
+        fn lowercase_units_ref(units: &[u16]) -> Vec<u16> {
+            let mut lowered = Vec::with_capacity(units.len());
+            for decoded in char::decode_utf16(units.iter().copied()) {
+                match decoded {
+                    Ok(character) => {
+                        for lower in character.to_lowercase() {
+                            let mut buffer = [0; 2];
+                            lowered.extend_from_slice(lower.encode_utf16(&mut buffer));
+                        }
+                    }
+                    Err(error) => lowered.push(error.unpaired_surrogate()),
+                }
+            }
+            lowered
+        }
+
+        let samples = [
+            LegacyText::from(""),
+            LegacyText::from("abc"),
+            LegacyText::from("ABC"),
+            LegacyText::from("İ"),
+            LegacyText::from("i\u{0307}"),
+            LegacyText::from("ÄÖÜß"),
+            LegacyText::from("äöüß"),
+            LegacyText::from("\u{10400}"), // Deseret capital long I
+            LegacyText::from("\u{10428}"), // Deseret small long I
+            LegacyText::from_units(vec![b'A' as u16, 0xD800, b'b' as u16]),
+            LegacyText::from_units(vec![b'a' as u16, 0xD800, b'B' as u16]),
+            LegacyText::from_units(vec![0xDC00, b'Z' as u16]),
+            LegacyText::from_units(vec![0xDC00, b'z' as u16]),
+        ];
+        for left in &samples {
+            for right in &samples {
+                assert_eq!(
+                    left.case_insensitive_cmp(right),
+                    lowercase_units_ref(left.units()).cmp(&lowercase_units_ref(right.units())),
+                    "left={left:?} right={right:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shared_parent_constructor_reuses_arc_and_falls_back_on_mismatch() {
+        let parent = Arc::new(LegacyText::from(r"C:\shared"));
+        let matching = LegacyListItem::new_with_actual_size_and_shared_parent(
+            r"C:\shared\a.txt",
+            false,
+            1,
+            2,
+            3,
+            4,
+            Arc::clone(&parent),
+        );
+        assert!(Arc::ptr_eq(&matching.destination_parent, &parent));
+        assert_eq!(matching.current_name(), &LegacyText::from("a.txt"));
+
+        let mismatched = LegacyListItem::new_with_actual_size_and_shared_parent(
+            r"C:\other\b.txt",
+            false,
+            1,
+            2,
+            3,
+            4,
+            Arc::clone(&parent),
+        );
+        assert!(!Arc::ptr_eq(&mismatched.destination_parent, &parent));
+        assert_eq!(
+            mismatched.destination_parent(),
+            &LegacyText::from(r"C:\other")
+        );
+    }
+
+    #[test]
+    fn noop_optional_proposal_paths_and_sequence_formatter_preserve_results() {
+        let mut list = LegacyList::new();
+        assert_eq!(
+            list.append_batch([
+                item(r"C:\a.txt".into()),
+                item(r"C:\folder\file12.txt".into()),
+                item(r"C:\folder\plain.txt".into()),
+            ]),
+            Ok(3)
+        );
+        assert_eq!(list.reset_proposals_changed().as_deref(), Ok(&[][..]));
+        assert_eq!(
+            list.replace_complete_changed(&LegacyText::from(""), &LegacyText::from("x"))
+                .as_deref(),
+            Ok(&[][..])
+        );
+        assert_eq!(
+            list.replace_complete_changed(&LegacyText::from("a"), &LegacyText::from("a"))
+                .as_deref(),
+            Ok(&[][..])
+        );
+        assert_eq!(list.pad_last_digit_run_changed(2).as_deref(), Ok(&[][..]));
+        assert_eq!(list.pad_first_digit_run_changed(2).as_deref(), Ok(&[][..]));
+        assert_eq!(
+            list.prefix_parent_folder_changed().as_deref(),
+            Ok(&[1, 2][..])
+        );
+        assert_eq!(list.items()[0].proposed_name(), &LegacyText::from("a.txt"));
+        assert_eq!(
+            list.import_names_changed(&LegacyText::from("a.txt"))
+                .as_deref(),
+            Ok(&[][..])
+        );
+        let mut buf = [0_u16; 11];
+        for value in [i32::MIN, -42, -1, 0, 1, 9, 10, 999_999, i32::MAX] {
+            let expected: Vec<u16> = value.to_string().encode_utf16().collect();
+            assert_eq!(format_i32_utf16(value, &mut buf), expected.as_slice());
+        }
     }
 }

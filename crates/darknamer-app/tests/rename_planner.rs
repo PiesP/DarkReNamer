@@ -799,7 +799,7 @@ fn noop_plan_stays_zero_cost_and_unique_file_plan_skips_source_normalization()
         ],
     ))?;
     assert_eq!(plan.changed_count(), 1);
-    assert_eq!(file_backend.validation_calls.get(), 2);
+    assert_eq!(file_backend.validation_calls.get(), 1);
     assert_eq!(file_backend.key_calls.get(), 3);
     assert_eq!(file_backend.source_key_calls.get(), 1);
     assert_eq!(file_backend.observe_calls.get(), 2);
@@ -1295,7 +1295,7 @@ fn unsupported_filesystem_is_typed_before_observation_or_mutation()
             .iter()
             .all(|issue| issue.kind == PlanIssueKind::UnsupportedFilesystem)
     );
-    assert_eq!(backend.validation_calls.get(), 2);
+    assert_eq!(backend.validation_calls.get(), 1);
     assert_eq!(backend.key_calls.get(), 0);
     assert_eq!(backend.observe_calls.get(), 0);
     assert_eq!(backend.inner.mutation_count(), 0);

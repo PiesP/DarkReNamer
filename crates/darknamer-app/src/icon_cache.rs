@@ -7,6 +7,9 @@ use darknamer_core::LegacyText;
 /// Maximum number of shell icon classes retained by the UI process.
 pub const MAX_ICON_CACHE_ENTRIES: usize = 256;
 
+/// Maximum number of folded UTF-16 code units stored inline in [`IconCacheKey`].
+const MAX_INLINE_EXTENSION_UNITS: usize = 10;
+
 /// Directory or case-folded extension icon class.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum IconCacheKey {
@@ -14,6 +17,11 @@ pub enum IconCacheKey {
     Directory,
     /// Shared file-without-extension icon.
     FileWithoutExtension,
+    /// Case-folded extension (including its leading dot) stored inline.
+    ShortExtension {
+        len: u8,
+        units: [u16; MAX_INLINE_EXTENSION_UNITS],
+    },
     /// Case-folded extension including its leading dot.
     Extension(Box<[u16]>),
 }
@@ -30,8 +38,23 @@ pub fn icon_cache_key(name: &LegacyText, is_directory: bool) -> IconCacheKey {
     if dot + 1 >= name.len() {
         return IconCacheKey::FileWithoutExtension;
     }
-    let mut folded = Vec::new();
-    for decoded in std::char::decode_utf16(name.units()[dot..].iter().copied()) {
+    let extension = &name.units()[dot..];
+    if extension.len() <= MAX_INLINE_EXTENSION_UNITS && extension.iter().all(|&u| u < 0x80) {
+        let mut units = [0_u16; MAX_INLINE_EXTENSION_UNITS];
+        for (dst, &unit) in units.iter_mut().zip(extension) {
+            *dst = if (b'A' as u16..=b'Z' as u16).contains(&unit) {
+                unit + 32
+            } else {
+                unit
+            };
+        }
+        return IconCacheKey::ShortExtension {
+            len: extension.len() as u8,
+            units,
+        };
+    }
+    let mut folded = Vec::with_capacity(extension.len());
+    for decoded in std::char::decode_utf16(extension.iter().copied()) {
         match decoded {
             Ok(character) => {
                 for lower in character.to_lowercase() {
@@ -42,7 +65,16 @@ pub fn icon_cache_key(name: &LegacyText, is_directory: bool) -> IconCacheKey {
             Err(error) => folded.push(error.unpaired_surrogate()),
         }
     }
-    IconCacheKey::Extension(folded.into_boxed_slice())
+    if folded.len() <= MAX_INLINE_EXTENSION_UNITS {
+        let mut units = [0_u16; MAX_INLINE_EXTENSION_UNITS];
+        units[..folded.len()].copy_from_slice(&folded);
+        IconCacheKey::ShortExtension {
+            len: folded.len() as u8,
+            units,
+        }
+    } else {
+        IconCacheKey::Extension(folded.into_boxed_slice())
+    }
 }
 
 impl IconCacheKey {
@@ -52,13 +84,19 @@ impl IconCacheKey {
         match self {
             Self::Directory => LegacyText::from("folder"),
             Self::FileWithoutExtension => LegacyText::from("file"),
-            Self::Extension(extension) => {
-                let mut units = "file".encode_utf16().collect::<Vec<_>>();
-                units.extend_from_slice(extension);
-                LegacyText::from_units(units)
+            Self::ShortExtension { len, units } => {
+                lookup_text_for_extension(&units[..usize::from(*len)])
             }
+            Self::Extension(extension) => lookup_text_for_extension(extension),
         }
     }
+}
+
+fn lookup_text_for_extension(extension: &[u16]) -> LegacyText {
+    let mut units = Vec::with_capacity(4 + extension.len());
+    units.extend_from_slice(&[b'f' as u16, b'i' as u16, b'l' as u16, b'e' as u16]);
+    units.extend_from_slice(extension);
+    LegacyText::from_units(units)
 }
 
 /// Stores a shell image-list index without allowing extension churn to grow

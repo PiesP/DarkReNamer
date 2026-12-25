@@ -59,3 +59,28 @@ fn updating_a_cached_extension_does_not_clear_other_entries() {
     assert_eq!(cache.len(), MAX_ICON_CACHE_ENTRIES);
     assert_eq!(cache.get(&first), Some(&-1));
 }
+
+#[test]
+fn icon_cache_key_stays_24_bytes_with_inline_short_extensions() {
+    assert_eq!(std::mem::size_of::<IconCacheKey>(), 24);
+    assert!(matches!(
+        icon_cache_key(&LegacyText::from("archive.TXT"), false),
+        IconCacheKey::ShortExtension { len: 4, .. }
+    ));
+    assert!(matches!(
+        icon_cache_key(&LegacyText::from("ten.123456789"), false),
+        IconCacheKey::ShortExtension { len: 10, .. }
+    ));
+    assert!(matches!(
+        icon_cache_key(&LegacyText::from("eleven.1234567890"), false),
+        IconCacheKey::Extension(_)
+    ));
+    assert_eq!(
+        icon_cache_key(&LegacyText::from("a.İ"), false),
+        icon_cache_key(&LegacyText::from("b.i\u{0307}"), false)
+    );
+    assert_eq!(
+        icon_cache_key(&LegacyText::from("a.ÄBC"), false).lookup_text(),
+        LegacyText::from("file.äbc")
+    );
+}
