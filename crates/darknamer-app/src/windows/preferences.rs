@@ -1071,6 +1071,47 @@ impl Drop for OwnedTemp {
     }
 }
 
+#[cfg(any(windows, test))]
+const WINDOWS_ERROR_ACCESS_DENIED: i32 = 5;
+#[cfg(any(windows, test))]
+const WINDOWS_ERROR_SHARING_VIOLATION: i32 = 32;
+#[cfg(any(windows, test))]
+const REPLACE_RETRY_DELAYS: [std::time::Duration; 5] = [
+    std::time::Duration::from_millis(10),
+    std::time::Duration::from_millis(20),
+    std::time::Duration::from_millis(40),
+    std::time::Duration::from_millis(60),
+    std::time::Duration::from_millis(80),
+];
+
+#[cfg(any(windows, test))]
+fn is_transient_replace_error(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(WINDOWS_ERROR_ACCESS_DENIED | WINDOWS_ERROR_SHARING_VIOLATION)
+    )
+}
+
+#[cfg(any(windows, test))]
+fn retry_transient_replace(
+    mut attempt: impl FnMut() -> io::Result<()>,
+    mut sleep: impl FnMut(std::time::Duration),
+) -> io::Result<()> {
+    let mut retries = REPLACE_RETRY_DELAYS.into_iter();
+    loop {
+        match attempt() {
+            Ok(()) => return Ok(()),
+            Err(error) if is_transient_replace_error(&error) => {
+                let Some(delay) = retries.next() else {
+                    return Err(error);
+                };
+                sleep(delay);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 #[cfg(windows)]
 #[allow(
     unsafe_code,
@@ -1092,21 +1133,26 @@ fn atomic_replace(source: &Path, destination: &Path) -> io::Result<()> {
         .encode_wide()
         .chain(core::iter::once(0))
         .collect::<Vec<_>>();
-    // SAFETY: both paths are owned, NUL-terminated UTF-16 buffers retained for
-    // this synchronous call; the source is the exact same-directory temp file
-    // created by this process and the destination is the settings leaf.
-    if unsafe {
-        MoveFileExW(
-            source.as_ptr(),
-            destination.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    retry_transient_replace(
+        || {
+            // SAFETY: both paths are owned, NUL-terminated UTF-16 buffers retained for
+            // this synchronous call; the source is the exact same-directory temp file
+            // created by this process and the destination is the settings leaf.
+            if unsafe {
+                MoveFileExW(
+                    source.as_ptr(),
+                    destination.as_ptr(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            } == 0
+            {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        },
+        std::thread::sleep,
+    )
 }
 
 #[cfg(not(windows))]
@@ -2041,6 +2087,84 @@ mod language_tests {
         let record = LanguageFailureRecord::from_error(9, LanguagePreference::English, &failure);
         assert_eq!(record.raw_os_error, Some(0));
         assert_eq!(failure.error.raw_os_error(), Some(0));
+    }
+
+    #[test]
+    fn transient_replace_retries_only_access_denied_and_sharing_violation() -> io::Result<()> {
+        let mut attempts = 0;
+        let mut sleeps = Vec::new();
+        retry_transient_replace(
+            || {
+                attempts += 1;
+                match attempts {
+                    1 => Err(io::Error::from_raw_os_error(WINDOWS_ERROR_ACCESS_DENIED)),
+                    2 => Err(io::Error::from_raw_os_error(
+                        WINDOWS_ERROR_SHARING_VIOLATION,
+                    )),
+                    _ => Ok(()),
+                }
+            },
+            |delay| sleeps.push(delay),
+        )?;
+        assert_eq!(attempts, 3);
+        assert_eq!(sleeps, REPLACE_RETRY_DELAYS[..2].to_vec());
+
+        // Exhaustion returns the exact final native error and stage metadata.
+        let mut attempts = 0;
+        let mut sleeps = Vec::new();
+        let exhausted = retry_transient_replace(
+            || {
+                attempts += 1;
+                let code = if attempts < 6 {
+                    WINDOWS_ERROR_SHARING_VIOLATION
+                } else {
+                    WINDOWS_ERROR_ACCESS_DENIED
+                };
+                Err(io::Error::from_raw_os_error(code))
+            },
+            |delay| sleeps.push(delay),
+        )
+        .err()
+        .ok_or_else(|| io::Error::other("expected exhausted retry error"))?;
+        assert_eq!(attempts, REPLACE_RETRY_DELAYS.len() + 1);
+        assert_eq!(sleeps, REPLACE_RETRY_DELAYS.to_vec());
+        assert_eq!(exhausted.raw_os_error(), Some(WINDOWS_ERROR_ACCESS_DENIED));
+        let failure = LanguageWriteFailure::at(LanguageWriteStage::ReplaceDestination)(exhausted);
+        assert_eq!(failure.stage, LanguageWriteStage::ReplaceDestination);
+        assert_eq!(
+            failure.error.raw_os_error(),
+            Some(WINDOWS_ERROR_ACCESS_DENIED)
+        );
+
+        // Non-transient OS errors and synthetic errors fail immediately without sleeping.
+        for error in [
+            io::Error::from_raw_os_error(2),
+            io::Error::from_raw_os_error(3),
+            io::Error::from_raw_os_error(87),
+            io::Error::new(io::ErrorKind::PermissionDenied, "synthetic"),
+        ] {
+            let expected_raw = error.raw_os_error();
+            let expected_kind = error.kind();
+            let mut attempts = 0;
+            let mut sleeps = Vec::new();
+            let mut err = Some(error);
+            let actual = retry_transient_replace(
+                || {
+                    attempts += 1;
+                    Err(err
+                        .take()
+                        .ok_or_else(|| io::Error::other("non-transient error retried"))?)
+                },
+                |delay| sleeps.push(delay),
+            )
+            .err()
+            .ok_or_else(|| io::Error::other("expected immediate non-transient error"))?;
+            assert_eq!(attempts, 1);
+            assert!(sleeps.is_empty());
+            assert_eq!(actual.raw_os_error(), expected_raw);
+            assert_eq!(actual.kind(), expected_kind);
+        }
+        Ok(())
     }
 
     #[test]
