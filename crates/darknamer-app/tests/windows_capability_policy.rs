@@ -180,7 +180,7 @@ fn ci_tooling_scope_requires_manual_all_and_ordinary_current_on_both_hosts() -> 
         original.replace(selector, "${{ github.event_name == 'workflow_dispatch' && 'Current' || 'Current' }}"),
         original.replace(selector, "${{ github.event_name == 'workflow_dispatch' && 'All' || 'All' }}"),
         original.replace(selector, "Current"),
-        original.replace("$revision = '7055d3ed1fcac03d99982bc4d0f42378704a9620'", "$revision = 'HEAD'"),
+        original.replace("$revision = 'b721aff63e4cc1fe3f372a6e1d54f66ccd41f6d3'", "$revision = 'HEAD'"),
         original.replace(
             r#"git show "${revision}:scripts/prepare-tooling-linter.py" > $helper"#,
             "Copy-Item scripts/prepare-tooling-linter.py $helper",

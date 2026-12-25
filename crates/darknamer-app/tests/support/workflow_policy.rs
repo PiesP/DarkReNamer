@@ -272,7 +272,7 @@ if [[ "$base" =~ ^[0-9a-f]{40}$ && "$head" == "$EVENT_SHA" ]] &&
 fi
 printf 'docs_only=%s\n' "$docs_only" >> "$GITHUB_OUTPUT""#;
     const LINT_PREPARER: &str = r#"$helper = Join-Path $env:RUNNER_TEMP 'prepare-tooling-linter.py'
-$revision = '7055d3ed1fcac03d99982bc4d0f42378704a9620'
+$revision = 'b721aff63e4cc1fe3f372a6e1d54f66ccd41f6d3'
 Write-Host "Linter preparer revision: $revision"
 git fetch --no-tags --depth=1 origin $revision
 if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the protected linter source.' }
