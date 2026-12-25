@@ -722,26 +722,34 @@ native-row staging only; it has no icon worker and cannot establish Shell
 latency, icon settlement, or production responsiveness. Those require the
 tracked-worker native cases and source-bound product observations.
 
-A synchronized full ListView refresh first checks the native row count against
-its retained rendered-row cache. It reserves missing cache capacity fallibly,
-then formats and owns one replacement row at a time. The model, issue-cache,
-icon-cache, and prior-row borrows end before each synchronous native message;
-the changed-column mask is copied before dispatch. A synchronized refresh to
-zero rows uses checked `LVM_DELETEALLITEMS` with both scalar parameters zero,
-under the existing programmatic-update and redraw guards. The rendered cache
-is cleared only after native success. Existing callback lease and notification
-handling is unchanged; per-item delete notifications may still occur. Other
-trailing deletion and insertion remain individual operations. If native count,
-allocation, or any
-incremental write fails, preview synchronization is marked failed before a
-bounded full model snapshot is used for authoritative native rebuilding. A
-failed rebuild leaves Apply blocked and retains its prior cache for a later
-recovery attempt. Successful refreshes retain the existing asynchronous icon
-generation, completion, and demand accounting. Selection, independent focus,
-and both viewport axes are captured from the live control and restored after
-native changes without forcing a selected row into view. The detached refresh
-diagnostic reports normal one-row staging separately from full fallback
-staging and observes repeated timestamp inputs without changing date output.
+The file list is a Unicode report control created with `LVS_OWNERDATA`.
+The application keeps the eight cell values and icon together in a rendered
+row cache. The UI-thread parent subclass holds one strong reference to the
+cache, independent of the application's exclusive callback lease. It accepts
+display and search requests only from the registered ListView. The callback
+borrows the cache for the duration of the notification, copies at most the
+provided text capacity minus one UTF-16 unit and writes a terminator. It lends
+no pointer to a row. A search uses the current name and user-locale comparison.
+No window message is sent under the callback's cache borrow. Failed registration
+returns the reference immediately. Final parent destruction frees the published
+reference after confirmed removal. Uncertain removal retains the reference.
+
+Full refresh verifies the published native count, reserves missing space
+fallibly and prepares one replacement row at a time. A shrink publishes the
+smaller count before removing rows. Growth populates the cache before
+publishing the larger count and rolls back the added tail on failure. All
+publication runs under programmatic-update and redraw guards without a
+mutable row borrow. `LVSICF_NOSCROLL` keeps a count reset from scrolling to
+the independent focus after redraw. Restore selection, focus and both
+viewport axes explicitly. Range selection changes also update command state.
+
+On count mismatch, allocation or publication failure, mark the preview
+unsynchronized before building the authoritative snapshot. A failed rebuild
+retains the previous cache and prevents Apply. The asynchronous worker still
+owns icon production. The UI publishes the resolved icon before invalidating
+the affected row and treats invalidation failure as loss of synchronization.
+Proposal-only edits and affected status peers update the cache before redraw.
+No virtual display or search result authorizes a file operation.
 
 The focused native refresh regressions own a live hidden parent and ListView,
 publish the ordinary callback lease, and destroy every child before reclaiming
@@ -752,7 +760,7 @@ and uses only validated indices 0 and 1. Its owner is declared before the
 window fixture and released only after confirmed child destruction, including
 error and unwind paths. Uncertain native teardown aborts the isolated child
 before the image list can be freed while attached. Test-only thread-local seams
-refuse a selected incremental cell update or rebuild before native dispatch on
+refuse a selected cache edit, count publication or authoritative rebuild on
 that valid HWND; they exercise authoritative fallback, retained preview failure,
 Apply blocking, and recovery without forged handles or process-wide hooks.
 The test date seam supplies explicit registered time zones and locale names to

@@ -482,7 +482,11 @@ pub(super) fn handle_import_completion(window: HWND, state: &mut AppState) {
         cancelled,
         result,
     );
-    update_controls(state);
+    // A successful Paths handoff has already refreshed controls through
+    // finalize_admission_start. All other outcomes must release the read lock.
+    if state.admission_worker.is_none() {
+        update_controls(state);
+    }
     try_finish_window_close(window, state);
 }
 
@@ -2244,6 +2248,9 @@ pub(super) fn handle_admission_completion(
                         if appended > 0 {
                             schedule_focus_target(window, state.list_window);
                         }
+                        // refresh already reconciled command, focus and Apply state.
+                        // The posted focus request runs after this lease ends.
+                        return None;
                     }
                     Err(error) => {
                         let error_message = proposal_mutation_error_message(error);

@@ -1315,6 +1315,17 @@ payloads staged by the refresh path; it is not process memory or an allocator
 measurement. The test-only clocks and counters do not measure the production
 EXE's response time.
 
+For owner-data ListViews, `native_row_insertions` counts newly published
+rows. One count message can publish a whole batch. The deletion counter
+counts successful shrink operations. `native_cell_updates` counts explicit
+native cell writes, which the virtual list avoids. Tests inspect changed
+cache cells separately and use `LVM_GETITEMW` to read the actual values.
+For a full refresh, the native stage measures count publication. For proposal
+edits, it includes cache and status updates and redraw restoration. Publication
+can move work to later display requests and painting, so compare the full application
+with the fixed GUI workload. Keep pre-virtualization native message counts
+and timings separate when reading earlier reports.
+
 The synthetic metadata snapshots exclude import read/decode, admission,
 delivery, and observer polling. This detached native test does not measure
 worker Shell latency, icon settlement, or the production EXE's async path.

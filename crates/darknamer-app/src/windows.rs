@@ -935,7 +935,7 @@ struct AppState {
     icon_delivery_batch: Vec<(IconCacheKey, i32)>,
     icon_delivery_ack_count: usize,
     icon_continue_posted: bool,
-    rendered_rows: Vec<RenderedRow>,
+    rendered_rows: Rc<RefCell<Vec<RenderedRow>>>,
     // Fields drop in declaration order. Keep the instance lock last so workers
     // and every retained journal capability close before another launch.
     _runtime_lock: fs::File,
@@ -1100,7 +1100,7 @@ impl AppState {
             icon_delivery_batch: Vec::new(),
             icon_delivery_ack_count: 0,
             icon_continue_posted: false,
-            rendered_rows: Vec::new(),
+            rendered_rows: Rc::default(),
         }
     }
 
