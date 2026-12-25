@@ -1062,3 +1062,72 @@ fn nested_directory_depth_stops_before_unbounded_enumeration() {
     );
     assert!(adapter.enumeration_calls.get() <= MAX_ADMISSION_DEPTH);
 }
+
+#[test]
+fn admitted_siblings_share_destination_parent_arc_and_distinct_dirs_differ() {
+    use std::sync::Arc;
+
+    let root = test_root();
+    let dir_a = root.join("alpha");
+    let dir_b = root.join("beta");
+    let a1 = dir_a.join("01.txt");
+    let a2 = dir_a.join("02.txt");
+    let b1 = dir_b.join("01.txt");
+    let b2 = dir_b.join("02.txt");
+
+    let mut adapter = FakeAdapter::default();
+    adapter.metadata.insert(dir_a.clone(), directory(10));
+    adapter.metadata.insert(dir_b.clone(), directory(20));
+    adapter
+        .children
+        .insert(dir_a.clone(), vec![a1.clone(), a2.clone()]);
+    adapter
+        .children
+        .insert(dir_b.clone(), vec![b1.clone(), b2.clone()]);
+    for path in [&a1, &a2, &b1, &b2] {
+        adapter.metadata.insert(path.clone(), file());
+    }
+    adapter
+        .legacy_paths
+        .insert(a1.clone(), LegacyText::from(r"C:\work\alpha\01.txt"));
+    adapter
+        .legacy_paths
+        .insert(a2.clone(), LegacyText::from(r"C:\work\alpha\02.txt"));
+    adapter
+        .legacy_paths
+        .insert(b1.clone(), LegacyText::from(r"C:\work\beta\01.txt"));
+    adapter
+        .legacy_paths
+        .insert(b2.clone(), LegacyText::from(r"C:\work\beta\02.txt"));
+
+    let report = collect_admission(
+        &adapter,
+        vec![dir_a, dir_b],
+        AdmissionMode::Recurse,
+        MAX_ADMITTED_SOURCES,
+        compare,
+    );
+
+    assert!(report.issues.is_empty());
+    assert_eq!(report.items.len(), 4);
+    assert!(Arc::ptr_eq(
+        &report.items[0].shared_destination_parent(),
+        &report.items[1].shared_destination_parent(),
+    ));
+    assert!(Arc::ptr_eq(
+        &report.items[2].shared_destination_parent(),
+        &report.items[3].shared_destination_parent(),
+    ));
+    assert!(!Arc::ptr_eq(
+        &report.items[0].shared_destination_parent(),
+        &report.items[2].shared_destination_parent(),
+    ));
+    assert_eq!(
+        report.items[0].destination_parent().to_string_lossy(),
+        r"C:\work\alpha"
+    );
+    assert_eq!(
+        report.items[2].destination_parent().to_string_lossy(),
+        r"C:\work\beta"
+    );
+}

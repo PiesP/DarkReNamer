@@ -6,6 +6,7 @@ use std::fmt;
 use std::io::{self, Read};
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use darknamer_core::{LegacyListItem, LegacyText};
 
@@ -677,6 +678,7 @@ where
         stack.push_back((root, 0_usize, path_bytes));
     }
     let mut seen_directories = BTreeSet::new();
+    let mut last_parent: Option<Arc<LegacyText>> = None;
     let mut inspected = 0_usize;
 
     while let Some((path, depth, path_bytes)) = stack.pop_back() {
@@ -841,14 +843,33 @@ where
                 .push(issue(path, AdmissionIssueKind::PathBudgetExceeded, None));
             break;
         }
-        report.items.push(LegacyListItem::new_with_actual_size(
-            legacy_path,
-            metadata.is_directory,
-            metadata.actual_size as u32,
-            metadata.actual_size,
-            metadata.created,
-            metadata.modified,
-        ));
+        let item = match last_parent.as_ref() {
+            Some(parent) => LegacyListItem::new_with_actual_size_and_shared_parent(
+                legacy_path,
+                metadata.is_directory,
+                metadata.actual_size as u32,
+                metadata.actual_size,
+                metadata.created,
+                metadata.modified,
+                Arc::clone(parent),
+            ),
+            None => LegacyListItem::new_with_actual_size(
+                legacy_path,
+                metadata.is_directory,
+                metadata.actual_size as u32,
+                metadata.actual_size,
+                metadata.created,
+                metadata.modified,
+            ),
+        };
+        let parent = item.shared_destination_parent();
+        if last_parent
+            .as_ref()
+            .is_none_or(|previous| !Arc::ptr_eq(previous, &parent))
+        {
+            last_parent = Some(parent);
+        }
+        report.items.push(item);
     }
     Ok(report)
 }
