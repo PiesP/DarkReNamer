@@ -491,6 +491,7 @@ pub(super) fn create_children(window: HWND, state: &mut AppState) -> io::Result<
                 | WS_TABSTOP
                 | WS_CLIPSIBLINGS
                 | LVS_REPORT
+                | windows_sys::Win32::UI::Controls::LVS_OWNERDATA
                 | LVS_SHOWSELALWAYS
                 | LVS_SHAREIMAGELISTS
                 | LVS_NOSORTHEADER,

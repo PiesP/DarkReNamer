@@ -68,7 +68,8 @@ use windows_sys::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows_sys::Win32::UI::Controls::{
     HDN_ITEMCHANGEDW, HDN_ITEMCHANGINGW, ICC_LISTVIEW_CLASSES, ICC_WIN95_CLASSES,
     INITCOMMONCONTROLSEX, InitCommonControlsEx, LVM_GETITEMCOUNT, LVM_GETTOOLTIPS, LVN_ITEMCHANGED,
-    LVN_MARQUEEBEGIN, NM_DBLCLK, NM_SETFOCUS, NMHDR, NMLISTVIEW, TTM_ACTIVATE, TTM_POP,
+    LVN_MARQUEEBEGIN, LVN_ODSTATECHANGED, NM_DBLCLK, NM_SETFOCUS, NMHDR, NMLISTVIEW, TTM_ACTIVATE,
+    TTM_POP,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -1918,7 +1919,10 @@ unsafe extern "system" fn window_proc(
                 // synchronous Common Controls re-entry cannot alias the
                 // mutable state held by the programmatic sender.
                 let code = unsafe { (*header).code };
-                if matches!(code, LVN_ITEMCHANGED | HDN_ITEMCHANGINGW | HDN_ITEMCHANGEDW) {
+                if matches!(
+                    code,
+                    LVN_ITEMCHANGED | LVN_ODSTATECHANGED | HDN_ITEMCHANGINGW | HDN_ITEMCHANGEDW
+                ) {
                     return 0;
                 }
             }
@@ -1957,7 +1961,10 @@ unsafe extern "system" fn window_proc(
                     return 0;
                 }
                 // SAFETY: For WM_NOTIFY, non-null lparam points to an NMHDR prefix that remains readable throughout this synchronous callback.
-                if unsafe { (*header).code } == LVN_ITEMCHANGED {
+                if unsafe { (*header).code } == LVN_ODSTATECHANGED {
+                    update_controls(state_lease.state_mut());
+                // SAFETY: The same synchronous notification prefix remains live.
+                } else if unsafe { (*header).code } == LVN_ITEMCHANGED {
                     let notification = lparam as *const NMLISTVIEW;
                     if !notification.is_null()
                         && selection_command_state_changed(
@@ -3085,9 +3092,51 @@ mod tests {
             assert!(matches!(kind, PreparedFileDialogKind::ImportPaths));
             PreparedFileDialogSelection::ImportPaths(imported_paths)
         })?;
+        let assert_cancel = |state: &AppState, active: bool| {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                GWL_STYLE, GetWindowLongW, WS_VISIBLE,
+            };
+            let cancel = state.cancel_worker;
+            assert!(!cancel.is_null());
+            // SAFETY: the test owns the live button. Query its own visibility
+            // style because the test's top-level parent intentionally stays hidden.
+            let (enabled, visible) = unsafe {
+                (
+                    IsWindowEnabled(cancel) != 0,
+                    GetWindowLongW(cancel, GWL_STYLE) as u32 & WS_VISIBLE != 0,
+                )
+            };
+            assert_eq!((enabled, visible), (active, active));
+        };
+        let assert_locked = |state: &mut AppState| {
+            assert_cancel(state, true);
+            assert!(state.mutation_locked);
+            assert!(state.apply_locked());
+            assert!(!state.command_states[usize::from(IMPORT_PATHS - APPLY)]);
+            assert_eq!(
+                cancel_control_state(state.worker_activity()),
+                CancelControlState::Enabled
+            );
+        };
+        app.with_state(assert_locked)?;
         app.drain_import()?;
         app.assert_session_cleared()?;
+        app.with_state(|state| {
+            assert!(state.import_worker.is_none());
+            assert!(state.admission_worker.is_some());
+            assert_locked(state);
+        })?;
         app.drain_admission()?;
+        app.with_state(|state| {
+            assert_cancel(state, false);
+            assert!(state.admission_worker.is_none());
+            assert!(!state.mutation_locked);
+            assert!(state.command_states[usize::from(IMPORT_PATHS - APPLY)]);
+            assert_eq!(
+                cancel_control_state(state.worker_activity()),
+                CancelControlState::Hidden
+            );
+        })?;
         Ok(())
     }
 
@@ -3475,9 +3524,12 @@ mod tests {
                 state.model.items()[0].proposed_name(),
                 &LegacyText::from("renamed.txt")
             );
-            assert_eq!(state.rendered_rows[0].values[2], expected_destination);
             assert_eq!(
-                state.rendered_rows[0].values[NATIVE_STATUS_COLUMN_INDEX],
+                state.rendered_rows.borrow()[0].values[2],
+                expected_destination
+            );
+            assert_eq!(
+                state.rendered_rows.borrow()[0].values[NATIVE_STATUS_COLUMN_INDEX],
                 LegacyText::from("이동·이름 변경 예정")
             );
         })?;
@@ -3498,9 +3550,12 @@ mod tests {
                 state.model.items()[0].proposed_name(),
                 &LegacyText::from("before.txt")
             );
-            assert_eq!(state.rendered_rows[0].values[2], expected_destination);
             assert_eq!(
-                state.rendered_rows[0].values[NATIVE_STATUS_COLUMN_INDEX],
+                state.rendered_rows.borrow()[0].values[2],
+                expected_destination
+            );
+            assert_eq!(
+                state.rendered_rows.borrow()[0].values[NATIVE_STATUS_COLUMN_INDEX],
                 LegacyText::from("이동 예정")
             );
         })?;
@@ -3517,7 +3572,7 @@ mod tests {
                 &LegacyText::from("before.txt")
             );
             assert_eq!(
-                state.rendered_rows[0].values[NATIVE_STATUS_COLUMN_INDEX],
+                state.rendered_rows.borrow()[0].values[NATIVE_STATUS_COLUMN_INDEX],
                 LegacyText::default()
             );
         })?;

@@ -39,14 +39,18 @@ use windows_sys::Win32::UI::Controls::{
     CDRF_DODEFAULT, CDRF_NEWFONT, CDRF_NOTIFYITEMDRAW, CDRF_NOTIFYPOSTPAINT,
     CDRF_NOTIFYSUBITEMDRAW, CDRF_SKIPDEFAULT, HDI_TEXT, HDI_WIDTH, HDITEMW, HDM_GETITEMCOUNT,
     HDM_GETITEMRECT, HDM_GETITEMW, HDN_DIVIDERDBLCLICKW, HDN_ENDTRACKW, I_IMAGENONE, LVIF_IMAGE,
-    LVIF_TEXT, LVIR_BOUNDS, LVIS_FOCUSED, LVIS_SELECTED, LVITEMW, LVM_DELETEALLITEMS,
-    LVM_DELETEITEM, LVM_GETCOLUMNWIDTH, LVM_GETHEADER, LVM_GETITEMCOUNT, LVM_GETITEMRECT,
-    LVM_GETITEMSTATE, LVM_GETSUBITEMRECT, LVM_GETTOPINDEX, LVM_INSERTITEMW, LVM_SCROLL,
-    LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETIMAGELIST, LVM_SETITEMSTATE,
-    LVM_SETITEMTEXTW, LVM_SETITEMW, LVN_GETINFOTIPW, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT,
+    LVIF_TEXT, LVIR_BOUNDS, LVIS_FOCUSED, LVIS_SELECTED, LVITEMW, LVM_GETCOLUMNWIDTH,
+    LVM_GETHEADER, LVM_GETITEMCOUNT, LVM_GETITEMRECT, LVM_GETITEMSTATE, LVM_GETSUBITEMRECT,
+    LVM_GETTOPINDEX, LVM_SCROLL, LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE,
+    LVM_SETIMAGELIST, LVM_SETITEMSTATE, LVN_GETINFOTIPW, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT,
     LVS_EX_INFOTIP, LVS_EX_LABELTIP, LVSIL_SMALL, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, NMHEADERW,
     NMLVCUSTOMDRAW, NMLVGETINFOTIPW, STATE_SYSTEM_INVISIBLE, STATE_SYSTEM_OFFSCREEN,
     STATE_SYSTEM_PRESSED,
+};
+#[cfg(test)]
+use windows_sys::Win32::UI::Controls::{LVM_DELETEALLITEMS, LVM_INSERTITEMW, LVM_SETITEMTEXTW};
+use windows_sys::Win32::UI::Controls::{
+    LVM_REDRAWITEMS, LVM_SETITEMCOUNT, LVM_SETUNICODEFORMAT, LVSICF_NOSCROLL,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -81,11 +85,182 @@ const STATUS_COLUMN_TEXT_PADDING_DIP: i32 = 24;
 pub(super) const LIST_VIEW_EXTENDED_STYLES: u32 =
     LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP | LVS_EX_INFOTIP;
 
+// A separate shared display cache allows synchronous list reads while the
+// surrounding application model is exclusively leased by its UI callback.
+type DisplayCache = std::cell::RefCell<Vec<RenderedRow>>;
+
+fn install_display_cache(
+    owner: HWND,
+    list: HWND,
+    rows: &std::rc::Rc<DisplayCache>,
+) -> io::Result<*const DisplayCache> {
+    let reference = std::rc::Rc::into_raw(std::rc::Rc::clone(rows));
+    // SAFETY: Parent and child are owned by this UI thread. Only one strong
+    // reference is transferred and the child HWND identifies this registration.
+    if unsafe {
+        SetWindowSubclass(
+            owner,
+            Some(display_callback),
+            list as usize,
+            reference as usize,
+        )
+    } == 0
+    {
+        let error = io::Error::last_os_error();
+        // SAFETY: Failed installation did not publish the reference.
+        unsafe { drop(std::rc::Rc::from_raw(reference)) };
+        return Err(error);
+    }
+    Ok(reference)
+}
+
+unsafe extern "system" fn display_callback(
+    owner: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    list: usize,
+    reference: usize,
+) -> LRESULT {
+    use windows_sys::Win32::UI::Controls::{
+        LVN_GETDISPINFOW, LVN_ODFINDITEMW, NMLVDISPINFOW, NMLVFINDITEMW,
+    };
+    if message == WM_NCDESTROY {
+        // SAFETY: Detach only the exact instance installed on this live parent.
+        if unsafe { RemoveWindowSubclass(owner, Some(display_callback), list) } != 0 {
+            // SAFETY: The detached subclass owned this strong reference. On
+            // uncertain removal retain it rather than releasing published data.
+            unsafe { drop(std::rc::Rc::from_raw(reference as *const DisplayCache)) };
+        }
+    } else if message == WM_NOTIFY && lparam != 0 {
+        // SAFETY: The sender lends a readable NMHDR prefix for WM_NOTIFY.
+        let header = unsafe { &*(lparam as *const NMHDR) };
+        let code = header.code;
+        let hwnd_from = header.hwndFrom as usize;
+        if hwnd_from == list && matches!(code, LVN_GETDISPINFOW | LVN_ODFINDITEMW) {
+            // SAFETY: The subclass holds a strong reference to this UI-thread
+            // cache until teardown. No window messages are sent under this borrow.
+            let cache = unsafe { &*(reference as *const DisplayCache) };
+            let Ok(rows) = cache.try_borrow() else {
+                return if code == LVN_ODFINDITEMW { -1 } else { 0 };
+            };
+            if code == LVN_ODFINDITEMW {
+                // SAFETY: A matching Unicode find notification supplies its
+                // string only during the synchronous parent callback.
+                return unsafe { find_display_row(&rows, &*(lparam as *const NMLVFINDITEMW)) };
+            }
+            // SAFETY: LVN_GETDISPINFOW from the matched Unicode control
+            // supplies writable item fields for this call.
+            let item = unsafe { &mut (*(lparam as *mut NMLVDISPINFOW)).item };
+            let Some(row) = rows.get(item.iItem as usize) else {
+                return 0;
+            };
+            let Some(value) = row.values.get(item.iSubItem as usize) else {
+                return 0;
+            };
+            if item.mask & LVIF_IMAGE != 0 {
+                item.iImage = row.icon;
+            }
+            if item.mask & LVIF_TEXT != 0
+                && item.cchTextMax > 0
+                && !item.pszText.is_null()
+                && item.pszText as usize != usize::MAX
+            {
+                let n = value.len().min(item.cchTextMax as usize - 1);
+                // SAFETY: The list owns the cchTextMax-unit buffer. It cannot
+                // overlap these immutable model units. Reserve one terminator.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(value.units().as_ptr(), item.pszText, n);
+                    item.pszText.add(n).write(0);
+                }
+            }
+            return 0;
+        }
+    }
+    // SAFETY: Forward the unchanged message to the remaining subclass chain.
+    unsafe { DefSubclassProc(owner, message, wparam, lparam) }
+}
+
+unsafe fn find_display_row(
+    rows: &[RenderedRow],
+    query: &windows_sys::Win32::UI::Controls::NMLVFINDITEMW,
+) -> LRESULT {
+    use windows_sys::Win32::Globalization::{
+        CSTR_EQUAL, CompareStringW, LOCALE_USER_DEFAULT, NORM_IGNORECASE,
+    };
+    use windows_sys::Win32::UI::Controls::{LVFI_PARTIAL, LVFI_STRING, LVFI_SUBSTRING, LVFI_WRAP};
+    let flags = query.lvfi.flags;
+    let partial = flags & (LVFI_PARTIAL | LVFI_SUBSTRING) != 0;
+    let needle = query.lvfi.psz;
+    if flags & !(LVFI_STRING | LVFI_PARTIAL | LVFI_SUBSTRING | LVFI_WRAP) != 0
+        || (!partial && flags & LVFI_STRING == 0 && flags != LVFI_WRAP)
+        || needle.is_null()
+    {
+        return -1;
+    }
+    let mut length = 0;
+    // SAFETY: The notification supplies a live NUL-terminated search string.
+    // A query longer than the admitted leaf limit cannot match any row.
+    while length <= darknamer_core::MAX_WINDOWS_LEAF_NAME_UTF16_UNITS
+        // SAFETY: The live search string is read only through its first terminator.
+        && unsafe { *needle.add(length) } != 0
+    {
+        length += 1;
+    }
+    if length == 0 || length > darknamer_core::MAX_WINDOWS_LEAF_NAME_UTF16_UNITS {
+        return -1;
+    }
+    let start = (query.iStart.max(0) as usize).min(rows.len());
+    let end = if flags & LVFI_WRAP != 0 { start } else { 0 };
+    for i in (start..rows.len()).chain(0..end) {
+        let name = rows[i].values[0].units();
+        let n = if partial {
+            length.min(name.len())
+        } else {
+            name.len()
+        };
+        // SAFETY: Both inputs remain alive with bounded explicit lengths for
+        // this locale comparison. The call does not publish their addresses.
+        if unsafe {
+            CompareStringW(
+                LOCALE_USER_DEFAULT,
+                NORM_IGNORECASE,
+                name.as_ptr(),
+                n as i32,
+                needle,
+                length as i32,
+            )
+        } == CSTR_EQUAL
+        {
+            return i as isize;
+        }
+    }
+    -1
+}
+
+fn publish_count(list: HWND, count: usize) -> bool {
+    #[cfg(test)]
+    if FAIL_NEXT_COUNT_FOR_TEST.with(|slot| slot.replace(false)) {
+        return false;
+    }
+    #[cfg(test)]
+    let _clock = refresh_profile::Clock::begin(refresh_profile::Stage::Native);
+    // Keep the current viewport while the control reconciles focus. A count
+    // reset may otherwise scroll the focused row into view after redraw.
+    // SAFETY: The live owner-data report takes the new number of rows as
+    // a scalar. The cache is fully populated before it can be queried.
+    unsafe { SendMessageW(list, LVM_SETITEMCOUNT, count, LVSICF_NOSCROLL as isize) != 0 }
+}
+
 pub(super) fn install_list_view_notification_subclass(state: &AppState) -> io::Result<()> {
-    // Store only the copied owner HWND. Each callback resolves and leases the
-    // owner's currently published state instead of retaining an AppState pointer.
+    // The child notification subclass retains only the copied owner HWND.
+    // Its separate parent callback owns a reference to the display cache.
     // SAFETY: list_window is a live direct child during installation.
     let owner_ref = unsafe { GetParent(state.list_window) } as usize;
+    // SAFETY: The list is a live Unicode child. No pointer arguments.
+    unsafe { SendMessageW(state.list_window, LVM_SETUNICODEFORMAT, 1, 0) };
+    let display_ref =
+        install_display_cache(owner_ref as HWND, state.list_window, &state.rendered_rows)?;
     // SAFETY: list_window is a live UI-thread ListView, the callback has the
     // documented SUBCLASSPROC ABI, and owner_ref is a copied HWND value.
     if unsafe {
@@ -97,7 +272,21 @@ pub(super) fn install_list_view_notification_subclass(state: &AppState) -> io::R
         )
     } == 0
     {
-        Err(io::Error::last_os_error())
+        let error = io::Error::last_os_error();
+        // SAFETY: Roll back the parent subclass we just installed; release its
+        // strong reference only when removal is confirmed.
+        if unsafe {
+            RemoveWindowSubclass(
+                owner_ref as HWND,
+                Some(display_callback),
+                state.list_window as usize,
+            )
+        } != 0
+        {
+            // SAFETY: The detached subclass owned this strong reference.
+            unsafe { drop(std::rc::Rc::from_raw(display_ref)) };
+        }
+        Err(error)
     } else {
         Ok(())
     }
@@ -1341,7 +1530,7 @@ fn refresh_all_rows_inner(state: &mut AppState, recompute_preview: bool) {
     // requires an authoritative rebuild even if cached row values are equal.
     let native_count = unsafe { SendMessageW(state.list_window, LVM_GETITEMCOUNT, 0, 0) };
     let synchronized = state.preview_synchronization.is_synchronized()
-        && native_count == state.rendered_rows.len() as isize
+        && native_count == state.rendered_rows.borrow().len() as isize
         && apply_incremental_rows(state);
     let synchronized = if synchronized {
         true
@@ -1355,6 +1544,7 @@ fn refresh_all_rows_inner(state: &mut AppState, recompute_preview: bool) {
     }
     state.icon_unresolved_rows = state
         .rendered_rows
+        .borrow()
         .iter()
         .filter(|row| !row.icon_resolved)
         .count();
@@ -1363,7 +1553,7 @@ fn refresh_all_rows_inner(state: &mut AppState, recompute_preview: bool) {
     // reconciliation sweep when every rendered icon is already resolved.
     state.icon_reconcile_remaining =
         if state.icon_unresolved_rows != 0 && state.icon_delivery_ack_count != 0 {
-            state.rendered_rows.len()
+            state.rendered_rows.borrow().len()
         } else {
             0
         };
@@ -1371,7 +1561,7 @@ fn refresh_all_rows_inner(state: &mut AppState, recompute_preview: bool) {
     state.icon_demand_scan_remaining = if state.icon_unresolved_rows == 0 {
         0
     } else {
-        state.rendered_rows.len()
+        state.rendered_rows.borrow().len()
     };
     state.icon_continue_posted = false;
     state.mark_preview_synchronized();
@@ -1551,7 +1741,7 @@ pub(super) fn restore_item_focus(window: HWND, target: Option<usize>) {
 }
 
 pub(super) fn refresh_changed_rows(state: &mut AppState, changed: &[usize]) {
-    if state.rendered_rows.len() != state.model.len() {
+    if state.rendered_rows.borrow().len() != state.model.len() {
         refresh(state);
         return;
     }
@@ -1581,7 +1771,7 @@ pub(super) fn refresh_changed_rows(state: &mut AppState, changed: &[usize]) {
                     rendered_row(
                         icon_cache,
                         icon_shared,
-                        state.rendered_rows.get(*index),
+                        state.rendered_rows.borrow().get(*index),
                         &model.items()[*index],
                         issue_cache.issue(*index),
                         &mut date_cache,
@@ -1594,16 +1784,11 @@ pub(super) fn refresh_changed_rows(state: &mut AppState, changed: &[usize]) {
     // SAFETY: state.list_window is live and the guard restores redraw.
     let _redraw = unsafe { RedrawGuard::suspend(state.list_window) };
     for (index, row) in rows {
-        if !apply_rendered_row(state.list_window, index, &state.rendered_rows[index], &row) {
-            state.mark_preview_sync_failed();
-            drop(_redraw);
-            refresh(state);
-            return;
-        }
-        state.rendered_rows[index] = row;
+        state.rendered_rows.borrow_mut()[index] = row;
     }
     state.icon_unresolved_rows = state
         .rendered_rows
+        .borrow()
         .iter()
         .filter(|row| !row.icon_resolved)
         .count();
@@ -1611,13 +1796,13 @@ pub(super) fn refresh_changed_rows(state: &mut AppState, changed: &[usize]) {
     state.icon_reconcile_remaining = if state.icon_unresolved_rows == 0 {
         0
     } else {
-        state.rendered_rows.len()
+        state.rendered_rows.borrow().len()
     };
     state.icon_scan_cursor = 0;
     state.icon_demand_scan_remaining = if state.icon_unresolved_rows == 0 {
         0
     } else {
-        state.rendered_rows.len()
+        state.rendered_rows.borrow().len()
     };
     schedule_icon_poll(state);
     if !update_status_rows(state, &status_rows) {
@@ -1628,8 +1813,11 @@ pub(super) fn refresh_changed_rows(state: &mut AppState, changed: &[usize]) {
 }
 
 pub(super) fn refresh_proposal_rows(state: &mut AppState, changed: &[usize]) {
-    let Some(plan) = proposal_refresh_plan(state.model.len(), state.rendered_rows.len(), changed)
-    else {
+    let Some(plan) = proposal_refresh_plan(
+        state.model.len(),
+        state.rendered_rows.borrow().len(),
+        changed,
+    ) else {
         refresh(state);
         return;
     };
@@ -1698,16 +1886,12 @@ pub(super) fn refresh_proposal_rows(state: &mut AppState, changed: &[usize]) {
         #[cfg(test)]
         refresh_profile::record(|counters| counters.native_rows_visited += 1);
         let proposed = state.model.items()[row].proposed_name();
-        if state.rendered_rows[row].values[1] == *proposed {
+        if state.rendered_rows.borrow()[row].values[1] == *proposed {
             continue;
         }
-        if !set_native_subitem(state.list_window, row, 1, proposed) {
-            state.mark_preview_sync_failed();
-            drop(_redraw);
-            refresh(state);
-            return;
-        }
-        state.rendered_rows[row].values[1].clone_from(proposed);
+        state.rendered_rows.borrow_mut()[row].values[1].clone_from(proposed);
+        #[cfg(test)]
+        refresh_profile::record(|counts| counts.virtual_edits += 1);
     }
     if !update_status_rows(state, &status_rows) {
         state.mark_preview_sync_failed();
@@ -1726,6 +1910,7 @@ fn status_delta_rows(state: &AppState) -> Option<Box<[usize]>> {
     preview_status_delta_rows(
         state
             .rendered_rows
+            .borrow()
             .iter()
             .map(|row| &row.values[NATIVE_STATUS_COLUMN_INDEX]),
         state.model.items().iter().enumerate().map(|(row, item)| {
@@ -1748,13 +1933,12 @@ fn update_status_rows(state: &mut AppState, rows: &[usize]) -> bool {
             state.preview_issue_cache.issue(row),
             item.planned_change_kind(),
         ));
-        if state.rendered_rows[row].values[NATIVE_STATUS_COLUMN_INDEX] == value {
+        if state.rendered_rows.borrow()[row].values[NATIVE_STATUS_COLUMN_INDEX] == value {
             continue;
         }
-        if !set_native_subitem(state.list_window, row, NATIVE_STATUS_COLUMN_INDEX, &value) {
-            return false;
-        }
-        state.rendered_rows[row].values[NATIVE_STATUS_COLUMN_INDEX].clone_from(&value);
+        state.rendered_rows.borrow_mut()[row].values[NATIVE_STATUS_COLUMN_INDEX].clone_from(&value);
+        #[cfg(test)]
+        refresh_profile::record(|counts| counts.virtual_edits += 1);
     }
     true
 }
@@ -1915,7 +2099,7 @@ pub(super) fn poll_icon_work(state: &mut AppState) {
         if shared.acknowledge_completions(state.icon_delivery_ack_count) {
             state.icon_delivery_batch.clear();
             state.icon_delivery_ack_count = 0;
-            state.icon_demand_scan_remaining = state.rendered_rows.len();
+            state.icon_demand_scan_remaining = state.rendered_rows.borrow().len();
         } else {
             schedule_icon_poll(state);
             return;
@@ -1969,10 +2153,10 @@ pub(super) fn poll_icon_work(state: &mut AppState) {
         // A completed class stays in the existing 256-entry cache until every
         // current row has had a bounded chance to consume it. Do not admit a
         // newer batch that could evict it during this sweep.
-        state.icon_reconcile_remaining = state.rendered_rows.len();
+        state.icon_reconcile_remaining = state.rendered_rows.borrow().len();
         state.icon_scan_cursor = 0;
     }
-    if state.model.len() != state.rendered_rows.len() {
+    if state.model.len() != state.rendered_rows.borrow().len() {
         state.mark_preview_sync_failed();
         schedule_icon_poll(state);
         return;
@@ -1993,17 +2177,19 @@ pub(super) fn poll_icon_work(state: &mut AppState) {
     let mut admission_busy = false;
     for _ in 0..visits {
         let row_index = state.icon_scan_cursor;
-        state.icon_scan_cursor = (row_index + 1) % state.rendered_rows.len();
+        state.icon_scan_cursor = (row_index + 1) % state.rendered_rows.borrow().len();
         if reconciling {
             state.icon_reconcile_remaining -= 1;
         } else {
             state.icon_demand_scan_remaining = state.icon_demand_scan_remaining.saturating_sub(1);
         }
-        let row = &mut state.rendered_rows[row_index];
+        let mut displayed = state.rendered_rows.borrow_mut();
+        let row = &mut displayed[row_index];
         if row.icon_resolved {
             continue;
         }
         let Some(item) = state.model.items().get(row_index) else {
+            drop(displayed);
             state.mark_preview_sync_failed();
             break;
         };
@@ -2012,6 +2198,7 @@ pub(super) fn poll_icon_work(state: &mut AppState) {
             || row.values[2] != *item.root_path()
             || row.values[3] != *item.source_path()
         {
+            drop(displayed);
             state.mark_preview_sync_failed();
             break;
         }
@@ -2024,7 +2211,9 @@ pub(super) fn poll_icon_work(state: &mut AppState) {
         let value = value.or_else(|| shared.is_unavailable().then_some(I_IMAGENONE));
         if let Some(value) = value {
             if row.icon != value {
-                let applied = set_native_icon(state.list_window, row_index, value);
+                row.icon = value;
+                drop(displayed);
+                let applied = invalidate_icon(state.list_window, row_index);
                 if shared.owner_destroyed() {
                     return;
                 }
@@ -2037,9 +2226,10 @@ pub(super) fn poll_icon_work(state: &mut AppState) {
                     });
                     break;
                 }
+            } else {
+                drop(displayed);
             }
-            row.icon = value;
-            row.icon_resolved = true;
+            state.rendered_rows.borrow_mut()[row_index].icon_resolved = true;
             state.icon_unresolved_rows -= 1;
             productive = true;
         } else if !reconciling {
@@ -2061,7 +2251,7 @@ pub(super) fn poll_icon_work(state: &mut AppState) {
     {
         state.icon_delivery_batch.clear();
         state.icon_delivery_ack_count = 0;
-        state.icon_demand_scan_remaining = state.rendered_rows.len();
+        state.icon_demand_scan_remaining = state.rendered_rows.borrow().len();
     }
     if !state.preview_synchronization.is_synchronized() {
         refresh(state);
@@ -2078,7 +2268,7 @@ pub(super) fn poll_icon_work(state: &mut AppState) {
     {
         // One bounded pass can observe a transient busy submit. Retry from
         // the slower fallback timer when no request can free capacity.
-        state.icon_demand_scan_remaining = state.rendered_rows.len();
+        state.icon_demand_scan_remaining = state.rendered_rows.borrow().len();
         retry_after_exhaustion = true;
     }
     let demand_can_advance = state.icon_demand_scan_remaining != 0
@@ -2105,27 +2295,13 @@ pub(super) fn poll_icon_work(state: &mut AppState) {
     state.record_icon_settlement_if_ready();
 }
 
-fn set_native_icon(window: HWND, row: usize, icon: i32) -> bool {
+fn invalidate_icon(window: HWND, row: usize) -> bool {
     #[cfg(test)]
     if ICON_TEST_FAIL_NEXT_NATIVE_SET.with(|failure| failure.replace(false)) {
         return false;
     }
-    let mut native = LVITEMW {
-        mask: LVIF_IMAGE,
-        iItem: i32::try_from(row).unwrap_or(i32::MAX),
-        iImage: icon,
-        ..LVITEMW::default()
-    };
-    // SAFETY: this live ListView consumes only the image field of writable
-    // LVITEMW during the synchronous call; no text or model pointer is lent.
-    unsafe {
-        SendMessageW(
-            window,
-            LVM_SETITEMW,
-            0,
-            (&mut native as *mut LVITEMW) as isize,
-        ) != 0
-    }
+    // SAFETY: Invalidate only the live row after publishing its new icon.
+    unsafe { SendMessageW(window, LVM_REDRAWITEMS, row, row as isize) != 0 }
 }
 
 #[cfg(test)]
@@ -2141,12 +2317,13 @@ fn apply_incremental_rows(state: &mut AppState) -> bool {
     }
     let window = state.list_window;
     let new_len = state.model.len();
-    let old_len = state.rendered_rows.len();
+    let old_len = state.rendered_rows.borrow().len();
     #[cfg(test)]
-    let previous_capacity = state.rendered_rows.capacity();
+    let previous_capacity = state.rendered_rows.borrow().capacity();
     if new_len > old_len
         && state
             .rendered_rows
+            .borrow_mut()
             .try_reserve_exact(new_len - old_len)
             .is_err()
     {
@@ -2154,52 +2331,34 @@ fn apply_incremental_rows(state: &mut AppState) -> bool {
     }
     #[cfg(test)]
     refresh_profile::record(|counters| {
-        let capacity = state.rendered_rows.capacity();
+        let capacity = state.rendered_rows.borrow().capacity();
         counters.rendered_vec_growth_events += usize::from(capacity > previous_capacity);
         counters.rendered_vec_capacity_bytes_peak = counters
             .rendered_vec_capacity_bytes_peak
             .max(capacity * size_of::<RenderedRow>());
     });
-    if new_len == 0 && old_len != 0 {
-        let deleted = {
-            #[cfg(test)]
-            let _clock = refresh_profile::Clock::begin(refresh_profile::Stage::Native);
-            // SAFETY: the live ListView receives the pointer-free bulk-delete
-            // message with both required parameters zero. The enclosing
-            // programmatic-update and redraw guards remain active.
-            unsafe { SendMessageW(window, LVM_DELETEALLITEMS, 0, 0) }
-        };
-        if deleted == 0 {
+    // The control may request any currently published row during a count
+    // change. Remove old rows only after a successful native shrink.
+    if new_len < old_len {
+        if !publish_count(window, new_len) {
             return false;
         }
-        #[cfg(test)]
-        refresh_profile::record(|counters| counters.native_deletions += 1);
-        state.rendered_rows.clear();
-        state.rendered_rows.shrink_to_fit();
-        return true;
-    }
-    for row in (new_len..old_len).rev() {
-        let deleted = {
-            #[cfg(test)]
-            let _clock = refresh_profile::Clock::begin(refresh_profile::Stage::Native);
-            // SAFETY: window is live and row is a current trailing item.
-            unsafe { SendMessageW(window, LVM_DELETEITEM, row, 0) }
-        };
-        if deleted == 0 {
-            return false;
+        let mut rows = state.rendered_rows.borrow_mut();
+        rows.truncate(new_len);
+        if new_len == 0 {
+            rows.shrink_to_fit();
         }
         #[cfg(test)]
-        refresh_profile::record(|counters| counters.native_deletions += 1);
+        refresh_profile::record(|counts| counts.native_deletions += 1);
     }
-    state.rendered_rows.truncate(new_len);
     let mut date_cache = RefreshDateCache::default();
+    let mut saved_prefix: Vec<(usize, RenderedRow)> = Vec::new();
     for row in 0..new_len {
-        // These borrows end before native dispatch. The owned row is the only
-        // transient full-row payload; prior identity still gates icon reuse.
+        // Prior identity gates icon reuse. No row borrow crosses publication.
         let value = rendered_row(
             &mut state.icon_cache,
             state.icon_shared.as_deref(),
-            state.rendered_rows.get(row),
+            state.rendered_rows.borrow().get(row),
             &state.model.items()[row],
             state.preview_issue_cache.issue(row),
             &mut date_cache,
@@ -2216,31 +2375,39 @@ fn apply_incremental_rows(state: &mut AppState) -> bool {
                     counters.logical_staged_payload_bytes_peak.max(bytes);
             }
         });
-        if row < state.rendered_rows.len() {
-            let mask = changed_column_mask(&state.rendered_rows[row], &value);
-            let applied = {
-                #[cfg(test)]
-                let _clock = refresh_profile::Clock::begin(refresh_profile::Stage::Native);
-                apply_rendered_row_with_mask(window, row, &value, mask)
-            };
-            if !applied {
-                return false;
+        let mut displayed = state.rendered_rows.borrow_mut();
+        if row < displayed.len() {
+            #[cfg(test)]
+            for _ in 0..changed_column_mask(&displayed[row], &value).count_ones() {
+                if fail_native_refresh_cell_for_test() {
+                    return false;
+                }
+                refresh_profile::record(|c| c.virtual_edits += 1);
             }
-            state.rendered_rows[row] = value;
+            if new_len > old_len && row < old_len && displayed[row] != value {
+                let previous = std::mem::replace(&mut displayed[row], value);
+                saved_prefix.push((row, previous));
+            } else {
+                displayed[row] = value;
+            }
         } else {
-            let inserted = {
-                #[cfg(test)]
-                let _clock = refresh_profile::Clock::begin(refresh_profile::Stage::Native);
-                insert_native_row(window, row, &value)
-            };
-            if !inserted {
-                return false;
-            }
-            state.rendered_rows.push(value);
+            displayed.push(value);
         }
+        #[cfg(test)]
+        refresh_profile::record(|c| c.native_rows_visited += 1);
     }
-    if new_len == 0 {
-        state.rendered_rows.shrink_to_fit();
+    if new_len > old_len {
+        // Populate the callback cache before advertising additional rows.
+        if !publish_count(window, new_len) {
+            let mut displayed = state.rendered_rows.borrow_mut();
+            displayed.truncate(old_len);
+            for (row, previous) in saved_prefix.into_iter().rev() {
+                displayed[row] = previous;
+            }
+            return false;
+        }
+        #[cfg(test)]
+        refresh_profile::record(|counts| counts.native_insertions += new_len - old_len);
     }
     true
 }
@@ -2255,7 +2422,7 @@ fn rebuild_rows_from_model(state: &mut AppState) -> bool {
         rows.push(rendered_row(
             &mut state.icon_cache,
             state.icon_shared.as_deref(),
-            state.rendered_rows.get(row),
+            state.rendered_rows.borrow().get(row),
             item,
             state.preview_issue_cache.issue(row),
             &mut date_cache,
@@ -2272,7 +2439,7 @@ fn rebuild_rows_from_model(state: &mut AppState) -> bool {
         counters.fallback_logical_staged_payload_bytes_peak = counters
             .fallback_logical_staged_payload_bytes_peak
             .max(payload);
-        if !state.rendered_rows.is_empty() {
+        if !state.rendered_rows.borrow().is_empty() {
             counters.extra_staged_rows_peak = counters.extra_staged_rows_peak.max(rows.len());
             counters.logical_staged_payload_bytes_peak =
                 counters.logical_staged_payload_bytes_peak.max(payload);
@@ -2281,31 +2448,22 @@ fn rebuild_rows_from_model(state: &mut AppState) -> bool {
             .rendered_vec_capacity_bytes_peak
             .max(rows.capacity() * size_of::<RenderedRow>());
     });
-    if !rebuild_native_rows(state.list_window, &rows) {
-        return false;
-    }
-    state.rendered_rows = rows;
-    true
-}
-
-fn apply_rendered_row(window: HWND, row: usize, old: &RenderedRow, new: &RenderedRow) -> bool {
-    apply_rendered_row_with_mask(window, row, new, changed_column_mask(old, new))
-}
-
-fn apply_rendered_row_with_mask(window: HWND, row: usize, new: &RenderedRow, mask: u8) -> bool {
     #[cfg(test)]
-    refresh_profile::record(|counters| counters.native_rows_visited += 1);
-    if mask & 1 != 0 && !set_native_primary(window, row, new) {
+    refresh_profile::record(|c| c.full_rebuilds += 1);
+    #[cfg(test)]
+    if FAIL_NATIVE_REBUILD_FOR_TEST.with(Cell::get) {
         return false;
     }
-    for (column, value) in new.values.iter().enumerate().skip(1) {
-        if mask & (1 << column) != 0 && !set_native_subitem(window, row, column, value) {
-            return false;
-        }
+    let count = rows.len();
+    let previous = state.rendered_rows.replace(rows);
+    if !publish_count(state.list_window, count) {
+        state.rendered_rows.replace(previous);
+        return false;
     }
     true
 }
 
+#[cfg(test)]
 pub(super) fn changed_column_mask(old: &RenderedRow, new: &RenderedRow) -> u8 {
     let mut mask = u8::from(old.icon != new.icon);
     for column in 0..NATIVE_LIST_COLUMN_COUNT {
@@ -2316,6 +2474,7 @@ pub(super) fn changed_column_mask(old: &RenderedRow, new: &RenderedRow) -> u8 {
     mask
 }
 
+#[cfg(test)]
 fn insert_native_row(window: HWND, row: usize, value: &RenderedRow) -> bool {
     #[cfg(test)]
     refresh_profile::record(|counters| {
@@ -2352,33 +2511,7 @@ fn insert_native_row(window: HWND, row: usize, value: &RenderedRow) -> bool {
         .all(|column| set_native_subitem(window, row, column, &value.values[column]))
 }
 
-fn set_native_primary(window: HWND, row: usize, value: &RenderedRow) -> bool {
-    let mut text = value.values[0].units().to_vec();
-    text.push(0);
-    let mut native = LVITEMW {
-        mask: LVIF_TEXT | LVIF_IMAGE,
-        iItem: i32::try_from(row).unwrap_or(i32::MAX),
-        iSubItem: 0,
-        pszText: text.as_mut_ptr(),
-        iImage: value.icon,
-        ..LVITEMW::default()
-    };
-    // SAFETY: window is live; native and text outlive the synchronous message.
-    let applied = unsafe {
-        SendMessageW(
-            window,
-            LVM_SETITEMW,
-            0,
-            (&mut native as *mut LVITEMW) as isize,
-        ) != 0
-    };
-    #[cfg(test)]
-    if applied {
-        refresh_profile::record(|counters| counters.native_cells += 1);
-    }
-    applied
-}
-
+#[cfg(test)]
 fn set_native_subitem(window: HWND, row: usize, column: usize, value: &LegacyText) -> bool {
     #[cfg(test)]
     if fail_native_refresh_cell_for_test() {
@@ -2407,6 +2540,7 @@ fn set_native_subitem(window: HWND, row: usize, column: usize, value: &LegacyTex
     applied
 }
 
+#[cfg(test)]
 fn rebuild_native_rows(window: HWND, rows: &[RenderedRow]) -> bool {
     #[cfg(test)]
     let _clock = refresh_profile::Clock::begin(refresh_profile::Stage::Native);
@@ -2428,6 +2562,7 @@ fn rebuild_native_rows(window: HWND, rows: &[RenderedRow]) -> bool {
 #[cfg(test)]
 thread_local! {
     // Reject the next native update before dispatch on a live test-owned HWND.
+    static FAIL_NEXT_COUNT_FOR_TEST: Cell<bool> = const { Cell::new(false) };
     static FAIL_NATIVE_INCREMENTAL_FOR_TEST: Cell<bool> = const { Cell::new(false) };
     static FAIL_NATIVE_REBUILD_FOR_TEST: Cell<bool> = const { Cell::new(false) };
     static FAIL_NATIVE_CELL_AFTER_FOR_TEST: Cell<Option<usize>> = const { Cell::new(None) };
@@ -2778,6 +2913,7 @@ mod refresh_profile {
         pub(super) icon_request_submissions: usize,
         pub(super) icon_results_drained: usize,
         pub(super) native_cells: usize,
+        pub(super) virtual_edits: usize,
         pub(super) native_insertions: usize,
         pub(super) native_deletions: usize,
         pub(super) full_rebuilds: usize,
@@ -3437,7 +3573,7 @@ mod native_tests {
                         .is_none_or(|shared| shared.is_unavailable());
                     format!(
                         "rows={} image_list={} unavailable={} unresolved={} pending={} reconcile={} batch={} demand={} cursor={}",
-                        state.rendered_rows.len(),
+                        state.rendered_rows.borrow().len(),
                         state.icon_image_list.is_some(),
                         unavailable,
                         state.icon_unresolved_rows,
@@ -3514,7 +3650,7 @@ mod native_tests {
         _subclass_id: usize,
         ref_data: usize,
     ) -> LRESULT {
-        if message == LVM_SETITEMW {
+        if message == LVM_REDRAWITEMS {
             let owner = ref_data as HWND;
             ICON_TEST_DESTROY_BUSY.with(|observed| observed.set(app_callback_is_busy(owner)));
             // SAFETY: the test registered this subclass on the live child;
@@ -3770,14 +3906,21 @@ mod native_tests {
                     )
                     .map_err(|error| io::Error::other(error.to_string()))?;
                 refresh_all_rows(state);
-                assert_eq!(state.rendered_rows.len(), 2);
+                assert_eq!(state.rendered_rows.borrow().len(), 2);
                 assert!(
                     state
                         .rendered_rows
+                        .borrow()
                         .iter()
                         .all(|row| row.icon == I_IMAGENONE)
                 );
-                assert!(state.rendered_rows.iter().all(|row| !row.icon_resolved));
+                assert!(
+                    state
+                        .rendered_rows
+                        .borrow()
+                        .iter()
+                        .all(|row| !row.icon_resolved)
+                );
                 assert_native_refresh_values(state);
             }
             entered_rx
@@ -3824,7 +3967,7 @@ mod native_tests {
                 assert_native_refresh_values(state);
                 assert!(state.model.clear());
                 refresh_all_rows(state);
-                assert_eq!(state.rendered_rows.len(), 0);
+                assert_eq!(state.rendered_rows.borrow().len(), 0);
                 // SAFETY: this scalar count queries the live test ListView.
                 assert_eq!(
                     // SAFETY: the live test-owned ListView receives only
@@ -4018,7 +4161,7 @@ mod native_tests {
                 refresh_all_rows(state);
                 assert_eq!(state.icon_unresolved_rows, 10_002);
                 assert!(state.icon_cache.len() <= 256);
-                assert_eq!(state.rendered_rows[0].icon, I_IMAGENONE);
+                assert_eq!(state.rendered_rows.borrow()[0].icon, I_IMAGENONE);
             }
             await_icon_class_entry(
                 window,
@@ -4074,14 +4217,25 @@ mod native_tests {
             let lease = try_app_state(window)
                 .ok_or_else(|| io::Error::other("icon test state disappeared"))?;
             let state = lease.state();
-            assert_eq!(state.rendered_rows.len(), 10_002);
-            assert!(state.rendered_rows.iter().all(|row| row.icon_resolved));
+            assert_eq!(state.rendered_rows.borrow().len(), 10_002);
+            assert!(
+                state
+                    .rendered_rows
+                    .borrow()
+                    .iter()
+                    .all(|row| row.icon_resolved)
+            );
             assert!(state.icon_cache.len() <= 256);
             assert_eq!(calls.load(Ordering::Acquire), 10_001);
             assert_eq!(bad_calls.load(Ordering::Acquire), 1);
             let bad_key = icon_cache_key(&LegacyText::from("case.BAD"), false);
             let mut no_image_rows = 0;
-            for (item, row) in state.model.items().iter().zip(&state.rendered_rows) {
+            for (item, row) in state
+                .model
+                .items()
+                .iter()
+                .zip(state.rendered_rows.borrow().iter())
+            {
                 let expected =
                     if icon_cache_key(item.current_name(), item.is_directory()) == bad_key {
                         no_image_rows += 1;
@@ -4131,8 +4285,8 @@ mod native_tests {
                     Ok(true)
                 );
                 refresh_all_rows(state);
-                assert_eq!(state.rendered_rows[10_002].icon, I_IMAGENONE);
-                assert!(!state.rendered_rows[10_002].icon_resolved);
+                assert_eq!(state.rendered_rows.borrow()[10_002].icon, I_IMAGENONE);
+                assert!(!state.rendered_rows.borrow()[10_002].icon_resolved);
             }
             stale_gate.release();
             pump_icon_test_until(window, Duration::from_secs(10), || {
@@ -4142,7 +4296,7 @@ mod native_tests {
             })?;
             let lease = try_app_state(window)
                 .ok_or_else(|| io::Error::other("icon test state disappeared"))?;
-            assert_eq!(lease.state().rendered_rows[10_002].icon, 0);
+            assert_eq!(lease.state().rendered_rows.borrow()[10_002].icon, 0);
             assert_eq!(calls.load(Ordering::Acquire), 10_003);
             assert_native_refresh_values(lease.state());
             drop(lease);
@@ -4587,6 +4741,7 @@ mod native_tests {
                         && state.icon_unresolved_rows == 0
                         && state
                             .rendered_rows
+                            .borrow()
                             .iter()
                             .all(|row| row.icon_resolved && row.icon == I_IMAGENONE)
                 })
@@ -4661,7 +4816,13 @@ mod native_tests {
                     .map_err(|error| io::Error::other(error.to_string()))?;
                 refresh_all_rows(state);
                 assert_eq!(state.icon_unresolved_rows, 2);
-                assert!(state.rendered_rows.iter().all(|row| !row.icon_resolved));
+                assert!(
+                    state
+                        .rendered_rows
+                        .borrow()
+                        .iter()
+                        .all(|row| !row.icon_resolved)
+                );
             }
             entered_rx
                 .recv_timeout(Duration::from_secs(2))
@@ -4678,6 +4839,7 @@ mod native_tests {
                         && state.icon_unresolved_rows == 0
                         && state
                             .rendered_rows
+                            .borrow()
                             .iter()
                             .all(|row| row.icon_resolved && row.icon == I_IMAGENONE)
                 })
@@ -4726,6 +4888,7 @@ mod native_tests {
                     assert!(
                         state
                             .rendered_rows
+                            .borrow()
                             .iter()
                             .all(|row| { row.icon_resolved && row.icon == I_IMAGENONE })
                     );
@@ -5034,7 +5197,7 @@ mod native_tests {
     }
 
     fn assert_native_refresh_values(state: &AppState) {
-        assert_eq!(state.rendered_rows.len(), state.model.len());
+        assert_eq!(state.rendered_rows.borrow().len(), state.model.len());
         for row in [
             0,
             state.model.len() / 2,
@@ -5056,10 +5219,11 @@ mod native_tests {
                     item.planned_change_kind(),
                 )),
             ];
-            assert_eq!(state.rendered_rows[row].values, expected_values);
+            assert_eq!(state.rendered_rows.borrow()[row].values, expected_values);
             for (column, value) in expected_values.iter().enumerate() {
                 let mut text = vec![0_u16; value.len() + 1];
                 let mut query = LVITEMW {
+                    mask: LVIF_TEXT,
                     iItem: row as i32,
                     iSubItem: column as i32,
                     pszText: text.as_mut_ptr(),
@@ -5071,13 +5235,14 @@ mod native_tests {
                 let copied = unsafe {
                     SendMessageW(
                         state.list_window,
-                        LVM_GETITEMTEXTW,
-                        row,
+                        LVM_GETITEMW,
+                        0,
                         (&raw mut query) as isize,
                     )
                 };
-                assert_eq!(copied, value.len() as isize);
+                assert_ne!(copied, 0);
                 assert_eq!(&text[..value.len()], value.units());
+                assert_eq!(text[value.len()], 0);
             }
             let mut query = LVITEMW {
                 mask: LVIF_IMAGE,
@@ -5098,7 +5263,7 @@ mod native_tests {
             // The requested class result is asserted by each native test;
             // this checks that the scalar image applied to the native row is
             // the same one retained for that exact current model row.
-            assert_eq!(query.iImage, state.rendered_rows[row].icon);
+            assert_eq!(query.iImage, state.rendered_rows.borrow()[row].icon);
         }
     }
 
@@ -5114,7 +5279,7 @@ mod native_tests {
         action(state);
         let counters = collection.finish(label, state.model.len());
         assert!(state.preview_synchronization.is_synchronized());
-        assert_eq!(state.rendered_rows.len(), state.model.len());
+        assert_eq!(state.rendered_rows.borrow().len(), state.model.len());
         // SAFETY: this scalar query addresses the live test-owned ListView.
         let native_count = unsafe { SendMessageW(state.list_window, LVM_GETITEMCOUNT, 0, 0) };
         assert_eq!(native_count, state.model.len() as isize);
@@ -5173,7 +5338,7 @@ mod native_tests {
 
     fn assert_model_native_rows(state: &AppState) {
         assert!(state.preview_synchronization.is_synchronized());
-        assert_eq!(state.rendered_rows.len(), state.model.len());
+        assert_eq!(state.rendered_rows.borrow().len(), state.model.len());
         assert!(
             state.icon_shared.is_none(),
             "this fixture has no icon worker"
@@ -5182,7 +5347,7 @@ mod native_tests {
         let native_count = unsafe { SendMessageW(state.list_window, LVM_GETITEMCOUNT, 0, 0) };
         assert_eq!(native_count, state.model.len() as isize);
         for (row, item) in state.model.items().iter().enumerate() {
-            let rendered = &state.rendered_rows[row];
+            let rendered = &state.rendered_rows.borrow()[row];
             let expected = [
                 item.current_name().clone(),
                 item.proposed_name().clone(),
@@ -5213,6 +5378,7 @@ mod native_tests {
             for (column, value) in expected.iter().enumerate() {
                 let mut text = vec![0_u16; value.len() + 1];
                 let mut query = LVITEMW {
+                    mask: LVIF_TEXT,
                     iItem: row as i32,
                     iSubItem: column as i32,
                     pszText: text.as_mut_ptr(),
@@ -5224,12 +5390,12 @@ mod native_tests {
                 let copied = unsafe {
                     SendMessageW(
                         state.list_window,
-                        LVM_GETITEMTEXTW,
-                        row,
+                        LVM_GETITEMW,
+                        0,
                         (&raw mut query) as isize,
                     )
                 };
-                assert_eq!(copied, value.len() as isize, "row {row} column {column}");
+                assert_ne!(copied, 0, "row {row} column {column}");
                 assert_eq!(
                     &text[..value.len()],
                     value.units(),
@@ -5259,7 +5425,7 @@ mod native_tests {
         assert!(state.preview_synchronization.is_synchronized());
         // SAFETY: scalar count query on the live test-owned ListView.
         let native_count = unsafe { SendMessageW(state.list_window, LVM_GETITEMCOUNT, 0, 0) };
-        assert_eq!(native_count, state.rendered_rows.len() as isize);
+        assert_eq!(native_count, state.rendered_rows.borrow().len() as isize);
         let counters = measure_refresh(state, label, refresh_all_rows);
         assert_model_native_rows(state);
         assert_eq!(counters.full_rebuilds, 0, "{label}");
@@ -5443,7 +5609,7 @@ mod native_tests {
                     .model
                     .items()
                     .iter()
-                    .zip(&state.rendered_rows)
+                    .zip(state.rendered_rows.borrow().iter())
                     .enumerate()
                 {
                     assert!(
@@ -5527,7 +5693,7 @@ mod native_tests {
             )?;
             assert_normal_refresh(state, "regression-repopulated");
 
-            let metadata = state.rendered_rows[0].values[2..7].to_vec();
+            let metadata = state.rendered_rows.borrow()[0].values[2..7].to_vec();
             assert_eq!(
                 state.model.items()[0].destination_parent(),
                 state.model.items()[1].destination_parent()
@@ -5544,7 +5710,7 @@ mod native_tests {
                 PreviewRowIssue::DuplicateDestination
             );
             assert_eq!(state.preview_issue_cache.issue(1), PreviewRowIssue::None);
-            assert_eq!(state.rendered_rows[0].values[2..7], metadata);
+            assert_eq!(state.rendered_rows.borrow()[0].values[2..7], metadata);
             assert_model_native_rows(state);
 
             let shared = LegacyText::from("shared-proposal.txt");
@@ -5578,7 +5744,7 @@ mod native_tests {
             let changed = state.model.reset_proposals_changed()?;
             refresh_proposal_rows(state, &changed);
             assert_model_native_rows(state);
-            assert_eq!(state.rendered_rows[0].values[2..7], metadata);
+            assert_eq!(state.rendered_rows.borrow()[0].values[2..7], metadata);
 
             for column in 0..4 {
                 state.shown_columns[column] = true;
@@ -5588,12 +5754,21 @@ mod native_tests {
             assert!(
                 state
                     .rendered_rows
+                    .borrow()
                     .iter()
                     .all(|row| { row.values[2..7].iter().all(|value| !value.is_empty()) })
             );
             Ok(())
         })??;
+        // Reuse this process's sole OLE apartment and app. The native factories
+        // can retain state beyond an individual application lifetime.
+        let display = app.with_state(|state| {
+            state.model.clear();
+            refresh_all_rows(state);
+            check_display_reads_and_searches(state)
+        })??;
         app.close()?;
+        assert!(display.upgrade().is_none());
         Ok(())
     }
 
@@ -5617,7 +5792,7 @@ mod native_tests {
                 assert_eq!(cleared.native_deletions, usize::from(count != 0));
                 assert_eq!(cleared.full_rebuilds, 0);
                 assert!(state.preview_synchronization.is_synchronized());
-                assert!(state.rendered_rows.is_empty());
+                assert!(state.rendered_rows.borrow().is_empty());
                 assert_model_native_rows(state);
                 assert!(selected_indices(state.list_window).is_empty());
                 assert_eq!(focused_index(state.list_window), None);
@@ -5636,6 +5811,59 @@ mod native_tests {
         Ok(())
     }
 
+    fn check_display_reads_and_searches(
+        state: &mut AppState,
+    ) -> Result<std::rc::Weak<DisplayCache>, Box<dyn std::error::Error>> {
+        use windows_sys::Win32::UI::Controls::{
+            LVFI_PARTIAL, LVFI_STRING, LVFI_WRAP, LVFINDINFOW, LVM_FINDITEMW,
+        };
+        state.model.append_batch_by(
+            refresh_fixture_rows(r"C:\tmp", "ordinary", 0, 100),
+            compare_windows,
+        )?;
+        refresh_all_rows(state);
+        assert_model_native_rows(state);
+        let mut data = [0x7fffu16; 6];
+        let mut item = LVITEMW {
+            mask: LVIF_TEXT,
+            iItem: 2,
+            iSubItem: 0,
+            pszText: data.as_mut_ptr(),
+            cchTextMax: 4,
+            ..LVITEMW::default()
+        };
+        // SAFETY: This query borrows a writable four-unit region with a trailing sentinel.
+        let ok =
+            unsafe { SendMessageW(state.list_window, LVM_GETITEMW, 0, (&raw mut item) as isize) };
+        assert_ne!(ok, 0);
+        assert_eq!(data, [111, 114, 100, 0, 0x7fff, 0x7fff]);
+        for (text, start, flags, expected) in [
+            ("ORDINARY-00007.txt", usize::MAX, LVFI_STRING, 7isize),
+            ("ordinary-0004", usize::MAX, LVFI_STRING | LVFI_PARTIAL, 40),
+            ("ordinary-00007.txt", 80, LVFI_STRING | LVFI_WRAP, 7),
+            ("ordinary-00000.txt", 80, LVFI_WRAP, 0),
+            ("unknown", 0, LVFI_STRING, -1),
+        ] {
+            let needle = wide(text);
+            let query = LVFINDINFOW {
+                flags,
+                psz: needle.as_ptr(),
+                ..LVFINDINFOW::default()
+            };
+            // SAFETY: The immutable terminated search and query outlive synchronous dispatch.
+            let found = unsafe {
+                SendMessageW(
+                    state.list_window,
+                    LVM_FINDITEMW,
+                    start,
+                    (&raw const query) as isize,
+                )
+            };
+            assert_eq!(found, expected, "search {text}");
+        }
+        Ok(std::rc::Rc::downgrade(&state.rendered_rows))
+    }
+
     #[test]
     fn full_refresh_native_zero_row_bulk_clear() -> Result<(), Box<dyn std::error::Error>> {
         isolated_native_refresh_case("native_zero_row_bulk_clear", run_native_zero_row_bulk_clear)
@@ -5650,6 +5878,7 @@ mod native_tests {
         struct ResetFault;
         impl Drop for ResetFault {
             fn drop(&mut self) {
+                FAIL_NEXT_COUNT_FOR_TEST.with(|slot| slot.set(false));
                 FAIL_NATIVE_CELL_AFTER_FOR_TEST.with(|slot| slot.set(None));
                 FAIL_NATIVE_REBUILD_FOR_TEST.with(|slot| slot.set(false));
                 FAIL_NATIVE_INCREMENTAL_FOR_TEST.with(|slot| slot.set(false));
@@ -5676,7 +5905,7 @@ mod native_tests {
             assert_eq!(recovered.full_rebuilds, 1);
             assert_eq!(recovered.fallback_staged_rows_peak, 4);
             assert!(recovered.normal_staged_rows_peak <= 1);
-            assert!(recovered.native_cells >= 3);
+            assert!(recovered.virtual_edits >= 3);
 
             state
                 .model
@@ -5698,7 +5927,7 @@ mod native_tests {
 
             // The real control has fewer rows than the retained cache.
             // SAFETY: row zero exists in this test-owned live ListView.
-            let deleted = unsafe { SendMessageW(state.list_window, LVM_DELETEITEM, 0, 0) };
+            let deleted = unsafe { SendMessageW(state.list_window, LVM_SETITEMCOUNT, 3, 0) };
             assert_ne!(deleted, 0);
             let mismatch =
                 measure_refresh(state, "regression-native-count-mismatch", refresh_all_rows);
@@ -5735,6 +5964,83 @@ mod native_tests {
                 compare_windows,
             )?;
             assert_normal_refresh(state, "regression-after-incremental-clear-rebuild");
+            // First fail growth at publication, then fail the fallback after
+            // swapping in the new cache. Both paths must keep all four old rows.
+            let previous = state.rendered_rows.borrow().clone();
+            state.model.append_batch_by(
+                refresh_fixture_rows(r"C:\refresh-fixture\fault", "ordinary", 14, 1),
+                compare_windows,
+            )?;
+            assert!(state.model.manual_change_changed(0, "prefix-edit.txt")?);
+            assert!(state.model.manual_change_changed(4, "pending.txt")?);
+            FAIL_NEXT_COUNT_FOR_TEST.with(|slot| slot.set(true));
+            FAIL_NATIVE_REBUILD_FOR_TEST.with(|slot| slot.set(true));
+            refresh_all_rows(state);
+            assert!(!FAIL_NEXT_COUNT_FOR_TEST.with(Cell::get));
+            assert_eq!(state.presentation(0).apply, ApplyPresentation::Blocked);
+            assert_eq!(*state.rendered_rows.borrow(), previous);
+            FAIL_NATIVE_REBUILD_FOR_TEST.with(|slot| slot.set(false));
+            FAIL_NEXT_COUNT_FOR_TEST.with(|slot| slot.set(true));
+            refresh_all_rows(state);
+            assert!(!FAIL_NEXT_COUNT_FOR_TEST.with(Cell::get));
+            assert!(!state.preview_synchronization.is_synchronized());
+            assert_eq!(*state.rendered_rows.borrow(), previous);
+            assert_eq!(state.presentation(0).apply, ApplyPresentation::Blocked);
+            // SAFETY: Both simulated publication failures left the control live.
+            let count = unsafe { SendMessageW(state.list_window, LVM_GETITEMCOUNT, 0, 0) };
+            assert_eq!(count, 4);
+            refresh_all_rows(state);
+            assert!(state.preview_synchronization.is_synchronized());
+            assert_eq!(state.presentation(0).apply, ApplyPresentation::Ready);
+            assert_model_native_rows(state);
+            assert_eq!(state.model.remove_rows(&[4]), 1);
+            assert_normal_refresh(state, "regression-after-growth-rollback");
+            for target in [3usize, 0] {
+                state
+                    .model
+                    .prefix_complete_changed(&LegacyText::from("renamed-"))?;
+                assert_normal_refresh(state, "regression-count-before");
+                assert_eq!(state.presentation(0).apply, ApplyPresentation::Ready);
+                let previous = state.rendered_rows.borrow().clone();
+                assert_eq!(
+                    state.model.remove_rows(&(target..4).collect::<Vec<_>>()),
+                    4 - target
+                );
+                FAIL_NEXT_COUNT_FOR_TEST.with(|slot| slot.set(true));
+                FAIL_NATIVE_REBUILD_FOR_TEST.with(|slot| slot.set(true));
+                refresh_all_rows(state);
+                assert!(!FAIL_NEXT_COUNT_FOR_TEST.with(Cell::get));
+                assert!(!state.preview_synchronization.is_synchronized());
+                let unavailable = if target == 0 {
+                    ApplyPresentation::NoChanges
+                } else {
+                    ApplyPresentation::Blocked
+                };
+                assert_eq!(state.presentation(0).apply, unavailable);
+                assert_eq!(*state.rendered_rows.borrow(), previous);
+                // SAFETY: No count change was published to the live test control.
+                let count = unsafe { SendMessageW(state.list_window, LVM_GETITEMCOUNT, 0, 0) };
+                assert_eq!(count, 4);
+                FAIL_NATIVE_REBUILD_FOR_TEST.with(|slot| slot.set(false));
+                refresh_all_rows(state);
+                assert!(state.preview_synchronization.is_synchronized());
+                assert_eq!(state.rendered_rows.borrow().len(), target);
+                assert_model_native_rows(state);
+                if target != 0 {
+                    assert_eq!(state.presentation(0).apply, ApplyPresentation::Ready);
+                }
+                state.model.append_batch_by(
+                    refresh_fixture_rows(
+                        r"C:\refresh-fixture\fault",
+                        "ordinary",
+                        10 + target,
+                        4 - target,
+                    ),
+                    compare_windows,
+                )?;
+                assert_normal_refresh(state, "regression-count-recovery");
+            }
+
             FAIL_NATIVE_INCREMENTAL_FOR_TEST.with(|slot| slot.set(true));
             FAIL_NATIVE_REBUILD_FOR_TEST.with(|slot| slot.set(true));
             assert!(state.model.clear());
@@ -5745,7 +6051,7 @@ mod native_tests {
             assert_eq!(failed.full_rebuilds, 1);
             assert_eq!(failed.fallback_staged_rows_peak, 0);
             assert!(!state.preview_synchronization.is_synchronized());
-            assert_eq!(state.rendered_rows.len(), 4);
+            assert_eq!(state.rendered_rows.borrow().len(), 4);
             // SAFETY: the test-owned ListView is still live and no native
             // delete ran in either fault-injected path.
             let native_count = unsafe { SendMessageW(state.list_window, LVM_GETITEMCOUNT, 0, 0) };
@@ -5839,7 +6145,7 @@ mod native_tests {
                 *slot.borrow_mut() = Some((wide("en-US"), utc));
             });
             assert_normal_refresh(state, "regression-en-us-utc");
-            let utc_dates = state.rendered_rows[0].values[5..7].to_vec();
+            let utc_dates = state.rendered_rows.borrow()[0].values[5..7].to_vec();
             assert!(utc_dates.iter().all(|date| !date.is_empty()));
 
             let tokyo = registered_test_zone("Tokyo Standard Time")?;
@@ -5853,16 +6159,16 @@ mod native_tests {
                 21
             );
             assert_normal_refresh(state, "regression-en-us-tokyo");
-            assert_ne!(state.rendered_rows[0].values[5..7], utc_dates);
-            let tokyo_dates = state.rendered_rows[0].values[5..7].to_vec();
+            assert_ne!(state.rendered_rows.borrow()[0].values[5..7], utc_dates);
+            let tokyo_dates = state.rendered_rows.borrow()[0].values[5..7].to_vec();
 
             DATE_ENVIRONMENT_FOR_TEST.with(|slot| {
                 *slot.borrow_mut() = Some((wide("ko-KR"), tokyo));
             });
             assert_normal_refresh(state, "regression-ko-kr-tokyo");
-            assert_ne!(state.rendered_rows[0].values[5..7], tokyo_dates);
+            assert_ne!(state.rendered_rows.borrow()[0].values[5..7], tokyo_dates);
             assert!(
-                state.rendered_rows[0].values[5..7]
+                state.rendered_rows.borrow()[0].values[5..7]
                     .iter()
                     .all(|date| !date.is_empty())
             );
@@ -6889,7 +7195,7 @@ mod native_tests {
             });
             assert_eq!(one.rows_formatted, 0);
             assert_eq!(one.issue_count_input_rows_visited, 1);
-            assert_eq!(one.native_cells, 2);
+            assert_eq!(one.virtual_edits, 2);
             state.model.reset_proposals()?;
             refresh_proposal_rows(state, &[4999]);
             let changed = state
@@ -6899,13 +7205,13 @@ mod native_tests {
                 refresh_proposal_rows(state, &changed)
             });
             assert_eq!(whole.rows_formatted, 0);
-            assert_eq!(whole.native_cells, 20000);
+            assert_eq!(whole.virtual_edits, 20000);
             let changed = state.model.reset_proposals_changed()?;
             let reset = measure_refresh(state, "whole-list-proposal-reset", |state| {
                 refresh_proposal_rows(state, &changed)
             });
             assert_eq!(reset.rows_formatted, 0);
-            assert_eq!(reset.native_cells, 20000);
+            assert_eq!(reset.virtual_edits, 20000);
             // Set up the same 10k names, paths and sizes with 20k distinct,
             // valid minute-spaced FILETIMEs before the unchanged refresh clock.
             state.model = LegacyList::new();
@@ -6972,7 +7278,7 @@ mod native_tests {
                 let counters = measure_refresh(state, label, refresh_all_rows);
                 assert_eq!(counters.native_cells, 0);
                 assert_eq!(counters.rows_formatted, 1000);
-                assert!(state.rendered_rows.iter().all(|row| {
+                assert!(state.rendered_rows.borrow().iter().all(|row| {
                     row.values[..NATIVE_STATUS_COLUMN_INDEX]
                         .iter()
                         .all(|text| !text.is_empty())
