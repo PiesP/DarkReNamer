@@ -118,7 +118,6 @@ use windows_sys::Win32::UI::Controls::LVCFMT_RIGHT;
 use windows_sys::Win32::UI::Controls::LVCOLUMNW;
 use windows_sys::Win32::UI::Controls::LVM_INSERTCOLUMNW;
 use windows_sys::Win32::UI::Controls::LVM_SETEXTENDEDLISTVIEWSTYLE;
-use windows_sys::Win32::UI::Controls::LVS_NOSORTHEADER;
 use windows_sys::Win32::UI::Controls::LVS_REPORT;
 use windows_sys::Win32::UI::Controls::LVS_SHAREIMAGELISTS;
 use windows_sys::Win32::UI::Controls::LVS_SHOWSELALWAYS;
@@ -493,8 +492,7 @@ pub(super) fn create_children(window: HWND, state: &mut AppState) -> io::Result<
                 | LVS_REPORT
                 | windows_sys::Win32::UI::Controls::LVS_OWNERDATA
                 | LVS_SHOWSELALWAYS
-                | LVS_SHAREIMAGELISTS
-                | LVS_NOSORTHEADER,
+                | LVS_SHAREIMAGELISTS,
             0,
             0,
             0,

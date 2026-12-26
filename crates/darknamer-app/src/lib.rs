@@ -755,6 +755,103 @@ impl UiPresentation {
     }
 }
 
+// Ordered like the existing sort dialog choices. Both native sort entry
+// points and the header indicator use this mapping.
+#[cfg(any(windows, test))]
+const SORT_COLUMNS: [(usize, [darknamer_core::LegacySortMode; 2]); 5] = {
+    use darknamer_core::LegacySortMode::{
+        CreatedAscending, CreatedDescending, FullPathAscending, FullPathDescending,
+        ModifiedAscending, ModifiedDescending, NameAscending, NameDescending, SizeAscending,
+        SizeDescending,
+    };
+    [
+        (0, [NameAscending, NameDescending]),
+        (3, [FullPathAscending, FullPathDescending]),
+        (4, [SizeAscending, SizeDescending]),
+        (5, [ModifiedAscending, ModifiedDescending]),
+        (6, [CreatedAscending, CreatedDescending]),
+    ]
+};
+
+#[cfg(any(windows, test))]
+fn sort_mode_for_choice(choice: usize) -> Option<darknamer_core::LegacySortMode> {
+    SORT_COLUMNS
+        .get(choice / 2)
+        .map(|(_, modes)| modes[choice % 2])
+}
+
+#[cfg(any(windows, test))]
+fn sort_mode_for_column(
+    current: Option<darknamer_core::LegacySortMode>,
+    column: usize,
+) -> Option<darknamer_core::LegacySortMode> {
+    SORT_COLUMNS
+        .iter()
+        .find(|(index, _)| *index == column)
+        .map(|(_, [ascending, descending])| {
+            if current == Some(*ascending) {
+                *descending
+            } else {
+                *ascending
+            }
+        })
+}
+
+#[cfg(any(windows, test))]
+fn sort_column_indicator(mode: darknamer_core::LegacySortMode) -> Option<(usize, bool)> {
+    SORT_COLUMNS
+        .iter()
+        .find_map(|(index, [ascending, descending])| {
+            if mode == *ascending {
+                Some((*index, true))
+            } else if mode == *descending {
+                Some((*index, false))
+            } else {
+                None
+            }
+        })
+}
+
+#[cfg(test)]
+mod column_sort_tests {
+    use super::{sort_column_indicator, sort_mode_for_choice, sort_mode_for_column};
+    use darknamer_core::LegacySortMode::*;
+
+    #[test]
+    fn header_toggles_the_dialog_sort_modes_for_current_values_only() {
+        for (choice, column, ascending, descending) in [
+            (0, 0, NameAscending, NameDescending),
+            (2, 3, FullPathAscending, FullPathDescending),
+            (4, 4, SizeAscending, SizeDescending),
+            (6, 5, ModifiedAscending, ModifiedDescending),
+            (8, 6, CreatedAscending, CreatedDescending),
+        ] {
+            assert_eq!(sort_mode_for_choice(choice), Some(ascending));
+            assert_eq!(sort_mode_for_choice(choice + 1), Some(descending));
+            assert_eq!(sort_mode_for_column(None, column), Some(ascending));
+            assert_eq!(
+                sort_mode_for_column(Some(ascending), column),
+                Some(descending)
+            );
+            assert_eq!(
+                sort_mode_for_column(Some(descending), column),
+                Some(ascending)
+            );
+            assert_eq!(sort_column_indicator(ascending), Some((column, true)));
+            assert_eq!(sort_column_indicator(descending), Some((column, false)));
+        }
+        assert_eq!(
+            sort_mode_for_column(Some(NameDescending), 4),
+            Some(SizeAscending)
+        );
+        for unsupported in [1, 2, 7, usize::MAX] {
+            assert_eq!(sort_mode_for_column(Some(NameAscending), unsupported), None);
+        }
+        assert_eq!(sort_mode_for_choice(10), None);
+        assert_eq!(sort_mode_for_choice(usize::MAX), None);
+    }
+}
+
 #[cfg(any(windows, test))]
 #[must_use]
 pub(crate) const fn apply_readiness_indicator_visible(

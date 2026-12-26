@@ -121,6 +121,7 @@ pub(super) mod runtime_sort_profile {
 }
 
 use super::import_trace::READ_OWNER_ACCEPTED;
+use super::list_view::set_list_sort_mode;
 use super::{
     AppState, AppearanceDialogPlatform, DISCARD_STAGED_JOURNAL, EXPORT_RECOVERY_JOURNAL,
     GuiAcceptanceClock, ImportFeedbackPhase, ImportKind, PreparedAppearanceAction,
@@ -795,11 +796,15 @@ pub(super) fn dispatch_command(
         },
         CLEAR_LIST => {
             let changed = state.model.clear();
+            set_list_sort_mode(state, None);
             model_outcome(state, changed, UiEffect::AllRowsChanged)
         }
         DELETE_SELECTED_COMMAND => {
             let mut selection = SelectionRestore::capture(state);
             let changed = state.model.remove_rows(&selection.rows) != 0;
+            if state.model.is_empty() {
+                set_list_sort_mode(state, None);
+            }
             selection.focused = selection
                 .focused
                 .and_then(|row| focus_after_delete(row, &selection.rows));
@@ -815,6 +820,9 @@ pub(super) fn dispatch_command(
                 state.model.move_rows_later_changed(&selection.rows)
             };
             let changed = movement.changed();
+            if changed {
+                set_list_sort_mode(state, None);
+            }
             let moved = movement.into_rows();
             let effect = UiEffect::RowsChanged(changed_move_rows(&selection.rows, &moved));
             selection.focused = selection
@@ -1975,67 +1983,91 @@ fn finish_sort_command(
     state: &mut AppState,
     choice: usize,
 ) -> (CommandOutcome, Option<SelectionRestore>) {
-    let modes = [
-        LegacySortMode::NameAscending,
-        LegacySortMode::NameDescending,
-        LegacySortMode::FullPathAscending,
-        LegacySortMode::FullPathDescending,
-        LegacySortMode::SizeAscending,
-        LegacySortMode::SizeDescending,
-        LegacySortMode::ModifiedAscending,
-        LegacySortMode::ModifiedDescending,
-        LegacySortMode::CreatedAscending,
-        LegacySortMode::CreatedDescending,
-    ];
-    if let Some(mode) = modes.get(choice) {
-        #[cfg(test)]
-        let started = std::time::Instant::now();
-        let mut selection = SelectionRestore::capture(state);
-        #[cfg(test)]
+    let Some(mode) = crate::sort_mode_for_choice(choice) else {
+        return (CommandOutcome::ui(UiEffect::None), None);
+    };
+    sort_rows(state, mode)
+}
+
+fn sort_rows(
+    state: &mut AppState,
+    mode: LegacySortMode,
+) -> (CommandOutcome, Option<SelectionRestore>) {
+    #[cfg(test)]
+    let started = std::time::Instant::now();
+    let mut selection = SelectionRestore::capture(state);
+    #[cfg(test)]
+    runtime_sort_profile::record(|counters| counters.snapshot_ns = started.elapsed().as_nanos());
+    #[cfg(test)]
+    let started = std::time::Instant::now();
+    #[cfg(test)]
+    let compare = |left: &LegacyText, right: &LegacyText| {
+        let compare_started = std::time::Instant::now();
+        let order = compare_windows(left, right);
+        let elapsed_ns = compare_started.elapsed().as_nanos();
         runtime_sort_profile::record(|counters| {
-            counters.snapshot_ns = started.elapsed().as_nanos()
+            counters.compare_nested_ns += elapsed_ns;
+            counters.comparisons += 1;
         });
-        #[cfg(test)]
-        let started = std::time::Instant::now();
-        #[cfg(test)]
-        let compare = |left: &LegacyText, right: &LegacyText| {
-            let compare_started = std::time::Instant::now();
-            let order = compare_windows(left, right);
-            let elapsed_ns = compare_started.elapsed().as_nanos();
+        order
+    };
+    #[cfg(not(test))]
+    let compare = compare_windows;
+    let changed = state.model.sort_by_with_permutation(
+        mode,
+        SortSemantics::SafeActualSize,
+        compare,
+        |order| {
+            #[cfg(test)]
+            let remap_started = std::time::Instant::now();
+            selection.remap_sort(order);
+            selection.preview_remapped = state.preview_issue_cache.remap_sort(order);
+            #[cfg(test)]
             runtime_sort_profile::record(|counters| {
-                counters.compare_nested_ns += elapsed_ns;
-                counters.comparisons += 1;
+                counters.token_remap_ns = remap_started.elapsed().as_nanos()
             });
-            order
-        };
-        #[cfg(not(test))]
-        let compare = compare_windows;
-        let changed = state.model.sort_by_with_permutation(
-            *mode,
-            SortSemantics::SafeActualSize,
-            compare,
-            |order| {
-                #[cfg(test)]
-                let remap_started = std::time::Instant::now();
-                selection.remap_sort(order);
-                selection.preview_remapped = state.preview_issue_cache.remap_sort(order);
-                #[cfg(test)]
-                runtime_sort_profile::record(|counters| {
-                    counters.token_remap_ns = remap_started.elapsed().as_nanos()
-                });
-            },
-        );
-        #[cfg(test)]
-        runtime_sort_profile::record(|counters| {
-            // Remapping now runs inside the sort. Keep the two measured phases disjoint.
-            counters.sort_inclusive_ns = started.elapsed().as_nanos() - counters.token_remap_ns;
-        });
-        return (
-            model_outcome(state, changed, UiEffect::AllRowsChanged),
-            Some(selection),
-        );
+        },
+    );
+    #[cfg(test)]
+    runtime_sort_profile::record(|counters| {
+        // Remapping now runs inside the sort. Keep the two measured phases disjoint.
+        counters.sort_inclusive_ns = started.elapsed().as_nanos() - counters.token_remap_ns;
+    });
+    if !state.model.is_empty() {
+        set_list_sort_mode(state, Some(mode));
     }
-    (CommandOutcome::ui(UiEffect::None), None)
+    if changed {
+        (
+            model_outcome(state, true, UiEffect::AllRowsChanged),
+            Some(selection),
+        )
+    } else {
+        (CommandOutcome::ui(UiEffect::None), None)
+    }
+}
+
+pub(super) fn handle_column_click_sort(window: HWND, state: &mut AppState, column: usize) {
+    let activity = state.worker_activity();
+    if state.read_only_locked()
+        || state.mutation_locked
+        || state.close_pending
+        || state.active_prompt.is_some()
+        || state.confirmation_pending
+        || state.appearance_dialog.is_some()
+        || activity.admission
+        || activity.import
+        || activity.plan
+        || activity.apply
+        || state.model.is_empty()
+    {
+        return;
+    }
+    let Some(mode) = crate::sort_mode_for_column(state.sort_mode, column) else {
+        return;
+    };
+    let (outcome, selection) = sort_rows(state, mode);
+    debug_assert!(command_effect_fits_policy(SORT, &outcome));
+    apply_command_outcome(window, state, outcome, selection);
 }
 
 #[cfg(test)]

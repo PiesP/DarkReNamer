@@ -42,8 +42,8 @@ use crate::rename::{FileJournal, JournalRoot, ModelRevision, next_model_revision
 #[cfg(test)]
 use darknamer_core::LegacyListItem;
 use darknamer_core::{
-    DestinationParentMutationError, LegacyAppendIndex, LegacyInputError, LegacyList, LegacyText,
-    ProposalMutationError,
+    DestinationParentMutationError, LegacyAppendIndex, LegacyInputError, LegacyList,
+    LegacySortMode, LegacyText, ProposalMutationError,
 };
 use icon_worker::{BorrowedSystemImageList, IconShared};
 use import_trace::ImportCompletionTrace;
@@ -897,6 +897,7 @@ struct AppState {
     model: LegacyList,
     append_index: LegacyAppendIndex<fn(&LegacyText, &LegacyText) -> std::cmp::Ordering>,
     shown_columns: [bool; 4],
+    sort_mode: Option<LegacySortMode>,
     column_states: [ColumnState; 7],
     status_column_width_dip: i32,
     appearance: UiAppearance,
@@ -1061,6 +1062,7 @@ impl AppState {
                 compare_windows as fn(&LegacyText, &LegacyText) -> std::cmp::Ordering,
             ),
             shown_columns: shown_columns(&column_states),
+            sort_mode: None,
             column_states,
             status_column_width_dip: NATIVE_STATUS_COLUMN_WIDTH_DIP,
             appearance,

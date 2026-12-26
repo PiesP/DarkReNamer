@@ -16,7 +16,7 @@ use crate::{
     preview_status_label, proposal_refresh_plan, proposed_name_colors,
     proposed_name_visual_decision, scale_dip, semantic_palette, status_column_width_after_resize,
 };
-use darknamer_core::{LegacyListItem, LegacyText};
+use darknamer_core::{LegacyListItem, LegacySortMode, LegacyText};
 use std::collections::HashMap;
 use std::io;
 use std::mem::size_of;
@@ -37,15 +37,15 @@ use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpeci
 use windows_sys::Win32::UI::Controls::{
     CDDS_ITEMPREPAINT, CDDS_POSTPAINT, CDDS_PREPAINT, CDDS_SUBITEM, CDIS_HOT, CDIS_SELECTED,
     CDRF_DODEFAULT, CDRF_NEWFONT, CDRF_NOTIFYITEMDRAW, CDRF_NOTIFYPOSTPAINT,
-    CDRF_NOTIFYSUBITEMDRAW, CDRF_SKIPDEFAULT, HDI_TEXT, HDI_WIDTH, HDITEMW, HDM_GETITEMCOUNT,
-    HDM_GETITEMRECT, HDM_GETITEMW, HDN_DIVIDERDBLCLICKW, HDN_ENDTRACKW, I_IMAGENONE, LVIF_IMAGE,
-    LVIF_TEXT, LVIR_BOUNDS, LVIS_FOCUSED, LVIS_SELECTED, LVITEMW, LVM_GETCOLUMNWIDTH,
-    LVM_GETHEADER, LVM_GETITEMCOUNT, LVM_GETITEMRECT, LVM_GETITEMSTATE, LVM_GETSUBITEMRECT,
-    LVM_GETTOPINDEX, LVM_SCROLL, LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE,
-    LVM_SETIMAGELIST, LVM_SETITEMSTATE, LVN_GETINFOTIPW, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT,
-    LVS_EX_INFOTIP, LVS_EX_LABELTIP, LVSIL_SMALL, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, NMHEADERW,
-    NMLVCUSTOMDRAW, NMLVGETINFOTIPW, STATE_SYSTEM_INVISIBLE, STATE_SYSTEM_OFFSCREEN,
-    STATE_SYSTEM_PRESSED,
+    CDRF_NOTIFYSUBITEMDRAW, CDRF_SKIPDEFAULT, HDF_SORTDOWN, HDF_SORTUP, HDI_FORMAT, HDI_TEXT,
+    HDI_WIDTH, HDITEMW, HDM_GETITEMCOUNT, HDM_GETITEMRECT, HDM_GETITEMW, HDM_SETITEMW,
+    HDN_DIVIDERDBLCLICKW, HDN_ENDTRACKW, I_IMAGENONE, LVIF_IMAGE, LVIF_TEXT, LVIR_BOUNDS,
+    LVIS_FOCUSED, LVIS_SELECTED, LVITEMW, LVM_GETCOLUMNWIDTH, LVM_GETHEADER, LVM_GETITEMCOUNT,
+    LVM_GETITEMRECT, LVM_GETITEMSTATE, LVM_GETSUBITEMRECT, LVM_GETTOPINDEX, LVM_SCROLL,
+    LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETIMAGELIST, LVM_SETITEMSTATE,
+    LVN_GETINFOTIPW, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_EX_INFOTIP, LVS_EX_LABELTIP,
+    LVSIL_SMALL, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, NMHEADERW, NMLVCUSTOMDRAW, NMLVGETINFOTIPW,
+    STATE_SYSTEM_INVISIBLE, STATE_SYSTEM_OFFSCREEN, STATE_SYSTEM_PRESSED,
 };
 #[cfg(test)]
 use windows_sys::Win32::UI::Controls::{LVM_DELETEALLITEMS, LVM_INSERTITEMW, LVM_SETITEMTEXTW};
@@ -919,6 +919,48 @@ pub(super) fn handle_header_end_track(state: &mut AppState, lparam: LPARAM) -> b
     true
 }
 
+pub(super) fn set_list_sort_mode(state: &mut AppState, mode: Option<LegacySortMode>) {
+    // This records the applied ordering, not a cache of the native header.
+    // Recheck its flags even on a repeated sort so a missed update can recover.
+    state.sort_mode = mode;
+    if state.list_window.is_null() {
+        return;
+    }
+    // SAFETY: the live ListView returns its borrowed Header child.
+    let header = unsafe { SendMessageW(state.list_window, LVM_GETHEADER, 0, 0) } as HWND;
+    if header.is_null() {
+        return;
+    }
+    // SAFETY: the live header returns its item count without caller storage.
+    let count = usize::try_from(unsafe { SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) })
+        .unwrap_or_default();
+    let indicator = mode.and_then(crate::sort_column_indicator);
+    let _guard = ProgrammaticListUpdateGuard::begin();
+    for column in 0..count {
+        let mut item = HDITEMW {
+            mask: HDI_FORMAT,
+            ..HDITEMW::default()
+        };
+        // SAFETY: the index is in the live header and the item is writable
+        // for the synchronous format query.
+        if unsafe { SendMessageW(header, HDM_GETITEMW, column, (&raw mut item) as LPARAM) } == 0 {
+            continue;
+        }
+        let flags = match indicator {
+            Some((index, true)) if index == column => HDF_SORTUP,
+            Some((index, false)) if index == column => HDF_SORTDOWN,
+            _ => 0,
+        };
+        let format = (item.fmt & !(HDF_SORTUP | HDF_SORTDOWN)) | flags;
+        if item.fmt != format {
+            item.fmt = format;
+            // SAFETY: the same header and stack item remain live for this
+            // synchronous format update, whose notifications are guarded.
+            unsafe { SendMessageW(header, HDM_SETITEMW, column, (&raw mut item) as LPARAM) };
+        }
+    }
+}
+
 pub(super) fn handle_header_custom_draw(state: &AppState, lparam: LPARAM) -> Option<LRESULT> {
     let resources = state.appearance_resources.as_ref()?;
     let header = lparam as *const NMHDR;
@@ -1012,7 +1054,7 @@ pub(super) fn handle_header_custom_draw(state: &AppState, lparam: LPARAM) -> Opt
     let item = unsafe { (*custom).dwItemSpec };
     let mut label = vec![0_u16; 256];
     let mut header_item = HDITEMW {
-        mask: HDI_TEXT,
+        mask: HDI_FORMAT | HDI_TEXT,
         pszText: label.as_mut_ptr(),
         cchTextMax: i32::try_from(label.len()).unwrap_or(i32::MAX),
         ..HDITEMW::default()
@@ -1044,26 +1086,81 @@ pub(super) fn handle_header_custom_draw(state: &AppState, lparam: LPARAM) -> Opt
         resources.header_brush()
     };
     // SAFETY: the item rectangle is copied from the same live callback storage.
-    let mut rect = unsafe { (*custom).rc };
+    let rect = unsafe { (*custom).rc };
     // SAFETY: the callback DC and resource-owned brushes remain live for this draw.
     unsafe {
         FillRect((*custom).hdc, &rect, background);
         SetBkMode((*custom).hdc, TRANSPARENT as i32);
         SetTextColor((*custom).hdc, palette.text_primary);
     }
-    rect.left = rect.left.saturating_add(scale_dip(8, state.dpi));
-    rect.right = rect.right.saturating_sub(scale_dip(8, state.dpi));
+    let padding = scale_dip(8, state.dpi);
+    let mut text_rect = rect;
+    text_rect.left = text_rect.left.saturating_add(padding);
+    text_rect.right = text_rect.right.saturating_sub(padding);
+    let flags = header_item.fmt & (HDF_SORTUP | HDF_SORTDOWN);
+    let arrow_half_width = scale_dip(4, state.dpi).max(2);
+    let arrow_half_height = scale_dip(2, state.dpi).max(1);
+    let arrow_width = arrow_half_width.saturating_mul(2);
+    if flags != 0
+        && text_rect.right.saturating_sub(text_rect.left) >= arrow_width
+        && rect.bottom.saturating_sub(rect.top) > arrow_half_height.saturating_mul(2)
+    {
+        let x = text_rect.right.saturating_sub(arrow_half_width);
+        let y = rect
+            .top
+            .saturating_add(rect.bottom.saturating_sub(rect.top) / 2);
+        let (tip_y, base_y) = if flags & HDF_SORTUP != 0 {
+            (
+                y.saturating_sub(arrow_half_height),
+                y.saturating_add(arrow_half_height),
+            )
+        } else {
+            (
+                y.saturating_add(arrow_half_height),
+                y.saturating_sub(arrow_half_height),
+            )
+        };
+        let points = [
+            POINT { x, y: tip_y },
+            POINT {
+                x: x.saturating_sub(arrow_half_width),
+                y: base_y,
+            },
+            POINT {
+                x: x.saturating_add(arrow_half_width),
+                y: base_y,
+            },
+        ];
+        // SAFETY: the callback DC is live and its state is restored after
+        // temporarily selecting the stock pen and brush.
+        unsafe {
+            let dc = (*custom).hdc;
+            let saved = SaveDC(dc);
+            if saved != 0 {
+                SelectObject(dc, GetStockObject(DC_BRUSH));
+                SelectObject(dc, GetStockObject(NULL_PEN));
+                SetDCBrushColor(dc, palette.text_secondary);
+                Polygon(dc, points.as_ptr(), 3);
+                RestoreDC(dc, saved);
+            }
+        }
+        text_rect.right = text_rect
+            .right
+            .saturating_sub(arrow_width.saturating_add(scale_dip(4, state.dpi)));
+    }
     let alignment = if item == 4 { DT_RIGHT } else { DT_LEFT };
-    // SAFETY: label/rect/DC remain live for synchronous text drawing.
-    unsafe {
-        DrawTextW(
-            (*custom).hdc,
-            label.as_ptr(),
-            i32::try_from(length).unwrap_or(i32::MAX),
-            &mut rect,
-            alignment | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-        )
-    };
+    if text_rect.left < text_rect.right {
+        // SAFETY: label/text_rect/DC remain live for synchronous text drawing.
+        unsafe {
+            DrawTextW(
+                (*custom).hdc,
+                label.as_ptr(),
+                i32::try_from(length).unwrap_or(i32::MAX),
+                &mut text_rect,
+                alignment | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            )
+        };
+    }
     Some(CDRF_SKIPDEFAULT as LRESULT)
 }
 
