@@ -3641,6 +3641,13 @@ class VmRunnerTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, '7.4 or newer'):
                         vm.require_pwsh74()
 
+    def test_host_desktop_calls_hide_only_windows_powershell(self):
+        with mock.patch.object(vm.subprocess, 'run') as run:
+            vm.windows_host_command('Get-Date')
+        command = run.call_args.args[0]
+        self.assertEqual(command[:3], [str(vm.POWERSHELL), '-WindowStyle', 'Hidden'])
+        self.assertTrue(command[-1].endswith('Get-Date'))
+
     def test_windows_pwsh_checks_the_complete_engine_version(self):
         with mock.patch.object(vm.Path, 'is_file', return_value=True), \
              mock.patch.object(vm.subprocess, 'check_output') as output:
@@ -3649,6 +3656,7 @@ class VmRunnerTests(unittest.TestCase):
                     'version': version, 'edition': 'Core', 'effective_policy': 'RemoteSigned'})
                 with self.subTest(version=version):
                     self.assertEqual(vm.require_windows_pwsh74(), vm.WINDOWS_PWSH)
+                    self.assertEqual(output.call_args.args[0][1:3], ['-WindowStyle', 'Hidden'])
             for engine in (None, [], '7.4', {}, *(
                 {'version': version, 'edition': 'Core', 'effective_policy': 'RemoteSigned'}
                 for version in ('7.3.9', '8', '7.4.malformed', None, 7.4)
@@ -3686,11 +3694,11 @@ class VmRunnerTests(unittest.TestCase):
         self.assertEqual(run.call_count, 2)
         handoff_call, metadata_call = run.call_args_list
         for call in (handoff_call, metadata_call):
-            self.assertEqual(call.args[0][1:7], [
-                '-NoLogo', '-NoProfile', '-NonInteractive',
+            self.assertEqual(call.args[0][1:9], [
+                '-WindowStyle', 'Hidden', '-NoLogo', '-NoProfile', '-NonInteractive',
                 '-ExecutionPolicy', 'Bypass', '-File'])
             self.assertTrue(call.kwargs['check'])
-        self.assertEqual(handoff_call.args[0][7:11], [
+        self.assertEqual(handoff_call.args[0][9:13], [
             windows_paths[str(self.root / 'scripts' / 'validate-release-handoff.ps1')],
             '-SourceRoot', windows_paths[str(source)], '-HandoffRoot'])
         handoff_env = handoff_call.kwargs['env']
@@ -3732,6 +3740,8 @@ class VmRunnerTests(unittest.TestCase):
         ssh = vm.controller_invocation(root, ssh_args, pwsh='/usr/bin/pwsh')
         with mock.patch.object(vm, 'winpath', side_effect=lambda path: 'C:\\evidence\\' + Path(path).name):
             direct = vm.controller_invocation(root, direct_args, {'helper': 'C:\\helper.ps1'})
+        self.assertNotIn('-WindowStyle', ssh)
+        self.assertEqual(direct[1:3], ['-WindowStyle', 'Hidden'])
         self.assertIn('run-windows-vm-tests.ps1', ssh[5])
         self.assertIn('run-windows-vm-tests.ps1', direct[-1])
         self.assertIn('-SshHost', ssh)
