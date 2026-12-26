@@ -32,7 +32,7 @@ crate::i18n::catalog! {
         CurrentName = ("현재 이름", "Current name", "現在の名前");
         ProposedName = ("변경 후 이름", "Proposed name", "変更後の名前");
         CurrentPath = ("현재 전체 경로", "Current full path", "現在のフルパス");
-        FileSize = ("파일 크기", "File size", "ファイルサイズ");
+        FileSize = ("파일 크기", "File size", "サイズ");
         ModifiedTime = ("수정 시각", "Modified time", "更新日時");
         CreatedTime = ("생성 시각", "Created time", "作成日時");
         Status = ("상태", "Status", "状態");
