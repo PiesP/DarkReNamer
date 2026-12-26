@@ -737,6 +737,14 @@ No window message is sent under the callback's cache borrow. Failed registration
 returns the reference immediately. Final parent destruction frees the published
 reference after confirmed removal. Uncertain removal retains the reference.
 
+The report header owns a pointer-free subclass. For a left double-click it
+uses the native header hit test on signed client coordinates. Only a sortable
+item body receives an ordinary second button-down. Divider sizing and row
+activation keep their native messages. The subclass forwards once without
+borrowing application state. The ListView still owns release and cancellation,
+and sorting still requires a validated ListView notification and the existing
+command guards. The subclass detaches on header destruction.
+
 Full refresh verifies the published native count, reserves missing space
 fallibly and prepares one replacement row at a time. A shrink publishes the
 smaller count before removing rows. Growth populates the cache before

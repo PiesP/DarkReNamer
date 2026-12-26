@@ -2203,6 +2203,7 @@ mod tests {
                 };
                 assert_eq!(list_style & LVS_NOSORTHEADER, 0);
                 assert_ne!(header_style & HDS_BUTTONS, 0);
+                list_view::assert_header_click_routing(header);
                 let read_formats = || {
                     std::array::from_fn::<_, { crate::NATIVE_LIST_COLUMN_COUNT }, _>(|column| {
                         let mut item = HDITEMW {

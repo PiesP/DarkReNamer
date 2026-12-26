@@ -37,15 +37,16 @@ use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpeci
 use windows_sys::Win32::UI::Controls::{
     CDDS_ITEMPREPAINT, CDDS_POSTPAINT, CDDS_PREPAINT, CDDS_SUBITEM, CDIS_HOT, CDIS_SELECTED,
     CDRF_DODEFAULT, CDRF_NEWFONT, CDRF_NOTIFYITEMDRAW, CDRF_NOTIFYPOSTPAINT,
-    CDRF_NOTIFYSUBITEMDRAW, CDRF_SKIPDEFAULT, HDF_SORTDOWN, HDF_SORTUP, HDI_FORMAT, HDI_TEXT,
-    HDI_WIDTH, HDITEMW, HDM_GETITEMCOUNT, HDM_GETITEMRECT, HDM_GETITEMW, HDM_SETITEMW,
-    HDN_DIVIDERDBLCLICKW, HDN_ENDTRACKW, I_IMAGENONE, LVIF_IMAGE, LVIF_TEXT, LVIR_BOUNDS,
-    LVIS_FOCUSED, LVIS_SELECTED, LVITEMW, LVM_GETCOLUMNWIDTH, LVM_GETHEADER, LVM_GETITEMCOUNT,
-    LVM_GETITEMRECT, LVM_GETITEMSTATE, LVM_GETSUBITEMRECT, LVM_GETTOPINDEX, LVM_SCROLL,
-    LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETIMAGELIST, LVM_SETITEMSTATE,
-    LVN_GETINFOTIPW, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_EX_INFOTIP, LVS_EX_LABELTIP,
-    LVSIL_SMALL, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, NMHEADERW, NMLVCUSTOMDRAW, NMLVGETINFOTIPW,
-    STATE_SYSTEM_INVISIBLE, STATE_SYSTEM_OFFSCREEN, STATE_SYSTEM_PRESSED,
+    CDRF_NOTIFYSUBITEMDRAW, CDRF_SKIPDEFAULT, HDF_SORTDOWN, HDF_SORTUP, HDHITTESTINFO, HDI_FORMAT,
+    HDI_TEXT, HDI_WIDTH, HDITEMW, HDM_GETITEMCOUNT, HDM_GETITEMRECT, HDM_GETITEMW, HDM_HITTEST,
+    HDM_SETITEMW, HDN_DIVIDERDBLCLICKW, HDN_ENDTRACKW, HHT_ONHEADER, I_IMAGENONE, LVIF_IMAGE,
+    LVIF_TEXT, LVIR_BOUNDS, LVIS_FOCUSED, LVIS_SELECTED, LVITEMW, LVM_GETCOLUMNWIDTH,
+    LVM_GETHEADER, LVM_GETITEMCOUNT, LVM_GETITEMRECT, LVM_GETITEMSTATE, LVM_GETSUBITEMRECT,
+    LVM_GETTOPINDEX, LVM_SCROLL, LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE,
+    LVM_SETIMAGELIST, LVM_SETITEMSTATE, LVN_GETINFOTIPW, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT,
+    LVS_EX_INFOTIP, LVS_EX_LABELTIP, LVSIL_SMALL, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, NMHEADERW,
+    NMLVCUSTOMDRAW, NMLVGETINFOTIPW, STATE_SYSTEM_INVISIBLE, STATE_SYSTEM_OFFSCREEN,
+    STATE_SYSTEM_PRESSED,
 };
 #[cfg(test)]
 use windows_sys::Win32::UI::Controls::{LVM_DELETEALLITEMS, LVM_INSERTITEMW, LVM_SETITEMTEXTW};
@@ -56,9 +57,9 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWi
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetCursorPos, GetParent, GetScrollBarInfo, GetScrollInfo, GetWindowRect,
     IsWindow, KillTimer, OBJID_HSCROLL, OBJID_VSCROLL, PostMessageW, SB_HORZ, SCROLLBARINFO,
-    SCROLLINFO, SIF_POS, SendMessageW, SetTimer, WM_HSCROLL, WM_MOUSEMOVE, WM_NCDESTROY,
-    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_NOTIFY,
-    WM_PAINT, WM_SETREDRAW, WM_SIZE, WM_THEMECHANGED, WM_VSCROLL,
+    SCROLLINFO, SIF_POS, SendMessageW, SetTimer, WM_HSCROLL, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
+    WM_NCPAINT, WM_NOTIFY, WM_PAINT, WM_SETREDRAW, WM_SIZE, WM_THEMECHANGED, WM_VSCROLL,
 };
 
 #[cfg(test)]
@@ -81,6 +82,7 @@ use windows_sys::Win32::UI::Shell::{
 };
 
 const LIST_VIEW_NOTIFICATION_SUBCLASS_ID: usize = 1;
+const SORT_HEADER_SUBCLASS_ID: usize = 1;
 const STATUS_COLUMN_TEXT_PADDING_DIP: i32 = 24;
 pub(super) const LIST_VIEW_EXTENDED_STYLES: u32 =
     LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP | LVS_EX_INFOTIP;
@@ -252,6 +254,98 @@ fn publish_count(list: HWND, count: usize) -> bool {
     unsafe { SendMessageW(list, LVM_SETITEMCOUNT, count, LVSICF_NOSCROLL as isize) != 0 }
 }
 
+fn header_mouse_message(header: HWND, message: u32, lparam: LPARAM) -> u32 {
+    if message != WM_LBUTTONDBLCLK {
+        return message;
+    }
+    // Mouse coordinates are signed 16-bit values relative to the header.
+    let mut hit = HDHITTESTINFO {
+        pt: POINT {
+            x: i32::from(lparam as i16),
+            y: i32::from((lparam >> 16) as i16),
+        },
+        ..HDHITTESTINFO::default()
+    };
+    // SAFETY: the live header fills the stack hit test synchronously.
+    let column = unsafe { SendMessageW(header, HDM_HITTEST, 0, (&raw mut hit) as LPARAM) };
+    if hit.flags == HHT_ONHEADER
+        && let Ok(index) = usize::try_from(column)
+        && crate::sort_mode_for_column(None, index).is_some()
+    {
+        // A double-click replaces the second down. Let the native release
+        // generate the usual LVN_COLUMNCLICK, including normal cancellation.
+        WM_LBUTTONDOWN
+    } else {
+        message
+    }
+}
+
+unsafe extern "system" fn sort_header_subclass(
+    header: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _data: usize,
+) -> LRESULT {
+    if message == WM_NCDESTROY {
+        // SAFETY: this is the exact registration on the destroying header.
+        unsafe { RemoveWindowSubclass(header, Some(sort_header_subclass), id) };
+    }
+    let forwarded = header_mouse_message(header, message, lparam);
+    // SAFETY: forward once with the original parameters. Both mouse messages
+    // carry the same key flags and client coordinates. No state is borrowed.
+    unsafe { DefSubclassProc(header, forwarded, wparam, lparam) }
+}
+
+#[cfg(test)]
+pub(super) fn assert_header_click_routing(header: HWND) {
+    use windows_sys::Win32::UI::Shell::GetWindowSubclass;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_LBUTTONUP, WM_RBUTTONDBLCLK};
+
+    let mut data = usize::MAX;
+    // SAFETY: this production test owns the live header and writable output.
+    let installed = unsafe {
+        GetWindowSubclass(
+            header,
+            Some(sort_header_subclass),
+            SORT_HEADER_SUBCLASS_ID,
+            &raw mut data,
+        )
+    };
+    assert_ne!(installed, 0);
+    assert_eq!(data, 0);
+
+    let item = |column| {
+        let mut rect = RECT::default();
+        // SAFETY: the header fills the rectangle for this synchronous query.
+        let ok =
+            unsafe { SendMessageW(header, HDM_GETITEMRECT, column, (&raw mut rect) as LPARAM) };
+        assert_ne!(ok, 0);
+        assert!(rect.right > rect.left && rect.bottom > rect.top);
+        rect
+    };
+    let name = item(0);
+    let proposed = item(1);
+    let center = |rect: RECT| i32::midpoint(rect.left, rect.right);
+    let y = i32::midpoint(name.top, name.bottom);
+    let point = |x: i32| (x as u16 as LPARAM) | ((y as LPARAM) << 16);
+    let body = point(center(name));
+    assert_eq!(
+        header_mouse_message(header, WM_LBUTTONDBLCLK, body),
+        WM_LBUTTONDOWN
+    );
+    for message in [WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDBLCLK] {
+        assert_eq!(header_mouse_message(header, message, body), message);
+    }
+    for x in [-1, name.right - 1, center(proposed)] {
+        assert_eq!(
+            header_mouse_message(header, WM_LBUTTONDBLCLK, point(x)),
+            WM_LBUTTONDBLCLK
+        );
+    }
+}
+
 pub(super) fn install_list_view_notification_subclass(state: &AppState) -> io::Result<()> {
     // The child notification subclass retains only the copied owner HWND.
     // Its separate parent callback owns a reference to the display cache.
@@ -259,6 +353,24 @@ pub(super) fn install_list_view_notification_subclass(state: &AppState) -> io::R
     let owner_ref = unsafe { GetParent(state.list_window) } as usize;
     // SAFETY: The list is a live Unicode child. No pointer arguments.
     unsafe { SendMessageW(state.list_window, LVM_SETUNICODEFORMAT, 1, 0) };
+    // SAFETY: the report ListView owns this header on the same UI thread.
+    let header = unsafe { SendMessageW(state.list_window, LVM_GETHEADER, 0, 0) } as HWND;
+    if header.is_null() {
+        return Err(io::Error::other("file list header is missing"));
+    }
+    // SAFETY: the callback retains no pointers. Its lifetime ends with the
+    // header, including when a later step of window creation fails.
+    if unsafe {
+        SetWindowSubclass(
+            header,
+            Some(sort_header_subclass),
+            SORT_HEADER_SUBCLASS_ID,
+            0,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
     let display_ref =
         install_display_cache(owner_ref as HWND, state.list_window, &state.rendered_rows)?;
     // SAFETY: list_window is a live UI-thread ListView, the callback has the
