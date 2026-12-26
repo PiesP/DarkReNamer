@@ -865,16 +865,12 @@ pub enum CommandUiPolicy {
 
 #[must_use]
 pub fn command_ui_policy(command: CommandId) -> CommandUiPolicy {
-    command_ui_spec(command).map_or_else(
-        || {
-            if command == DELETE_SELECTED_COMMAND {
-                CommandUiPolicy::AllRows
-            } else {
-                CommandUiPolicy::NoRows
-            }
-        },
-        |spec| spec.display,
-    )
+    let fallback = if command == DELETE_SELECTED_COMMAND {
+        CommandUiPolicy::AllRows
+    } else {
+        CommandUiPolicy::NoRows
+    };
+    command_ui_spec(command).map_or(fallback, |spec| spec.display)
 }
 
 /// Command with its visible native rail-button text.

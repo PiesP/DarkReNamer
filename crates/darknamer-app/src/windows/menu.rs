@@ -1790,7 +1790,7 @@ impl MenuBuilder {
         };
         let item_data = owner_data
             .as_ref()
-            .map_or_else(|| label.as_ptr(), |data| (&raw const **data).cast::<u16>());
+            .map_or(label.as_ptr(), |data| (&raw const **data).cast::<u16>());
         // SAFETY: owner-draw mode copies a stable metadata pointer retained on
         // success. Standard mode copies the terminated label synchronously.
         if unsafe {
@@ -1844,7 +1844,7 @@ impl MenuBuilder {
         };
         let item_data = owner_data
             .as_ref()
-            .map_or_else(|| label.as_ptr(), |data| (&raw const **data).cast::<u16>());
+            .map_or(label.as_ptr(), |data| (&raw const **data).cast::<u16>());
         // SAFETY: both menus are live; owner-draw mode copies a stable metadata
         // pointer, standard mode copies the label, and success transfers popup
         // ownership.
