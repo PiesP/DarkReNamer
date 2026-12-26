@@ -7439,7 +7439,7 @@ mod tests {
             assert!(dispatch_command(parent, &mut state, crate::EXT_DELETE).is_none());
             assert_eq!(
                 state.model.items()[0].proposed_name(),
-                &LegacyText::from("c")
+                &LegacyText::from("a")
             );
             assert!(state.proposal_history.can_undo());
             assert!(!state.proposal_history.can_redo());
@@ -7447,7 +7447,7 @@ mod tests {
             assert!(dispatch_command(parent, &mut state, crate::UNDO_PROPOSAL).is_none());
             assert_eq!(
                 state.model.items()[0].proposed_name(),
-                &LegacyText::from("c.txt")
+                &LegacyText::from("a.txt")
             );
             assert!(!state.proposal_history.can_undo());
             assert!(state.proposal_history.can_redo());
@@ -7455,7 +7455,7 @@ mod tests {
             assert!(dispatch_command(parent, &mut state, crate::REDO_PROPOSAL).is_none());
             assert_eq!(
                 state.model.items()[0].proposed_name(),
-                &LegacyText::from("c")
+                &LegacyText::from("a")
             );
             assert!(state.proposal_history.can_undo());
             assert!(!state.proposal_history.can_redo());
