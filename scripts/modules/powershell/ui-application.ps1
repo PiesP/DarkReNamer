@@ -700,7 +700,7 @@ function Set-ObserverManualName {
     $rasterTarget = $null
     if (-not [string]::IsNullOrEmpty($CaptureRoot) -and -not [string]::IsNullOrEmpty($CaptureLeaf)) {
         if ($null -eq $Captures) { throw 'Editable prompt capture requires the capture ledger.' }
-        $rasterTarget = Get-ObserverNativeStaticRasterTarget -Window $prompt -Application $Application -SessionId $SessionId -ControlId 1002 -ExpectedText '으로' -Id 'prefix-input' -Image $CaptureLeaf
+        $rasterTarget = Get-ObserverNativeStaticRasterTarget -Window $prompt -Application $Application -SessionId $SessionId -ControlId 1002 -ExpectedText '새 이름' -Id 'prefix-input' -Image $CaptureLeaf
         [void]$Captures.Add((Save-WindowScreenshot -ForegroundObservations $script:acceptanceForegroundObservations -Window $prompt -Process $Application.process -ExpectedSession $SessionId -Root $CaptureRoot -Leaf $CaptureLeaf -Label "manual change row $Row prompt"))
     }
     Set-AutomationControlValue -Element $edit -Value $Name -Label "manual change row $Row edit"

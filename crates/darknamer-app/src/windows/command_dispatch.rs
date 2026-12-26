@@ -1097,7 +1097,7 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                 prompt_spec(
                     caption,
                     native_ui::prompt_manual_current(&current.to_string_lossy()),
-                    Text::PromptTo.get(),
+                    Text::PromptNewName.get(),
                     "",
                     current,
                     LegacyText::default(),
