@@ -931,7 +931,7 @@ fn remember_native_fit(owner: HWND, list: HWND, header: HWND, column: usize) {
         }
     }
     let mut fitted = state.column_states[column];
-    fitted.record_user_resize(width, state.dpi);
+    fitted.record_auto_fit(width, state.dpi);
     if (1..=crate::preferences::MAX_WIDTH_DIP).contains(&fitted.width_dip)
         && fitted != state.column_states[column]
     {
