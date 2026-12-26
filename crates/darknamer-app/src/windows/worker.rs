@@ -1091,6 +1091,7 @@ pub(super) fn handle_completed_execution(
             }
             state.commit_known_model_change(changed);
             if changed {
+                state.proposal_history.clear();
                 set_list_sort_mode(state, None);
             }
             refresh(state);
@@ -2200,6 +2201,7 @@ pub(super) fn handle_admission_completion(
                     Ok(appended) => {
                         state.commit_known_model_change(appended > 0);
                         if appended > 0 {
+                            state.proposal_history.clear();
                             set_list_sort_mode(state, None);
                         }
                         if let Some((session_id, model_revision)) = origin_import {

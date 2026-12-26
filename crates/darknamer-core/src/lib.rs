@@ -2033,6 +2033,144 @@ impl LegacyList {
         Ok(changed)
     }
 
+    /// Atomically applies sparse proposed-name updates in strictly ascending row order.
+    ///
+    /// Returns `Ok(None)` without mutating any row if any row index is out of bounds
+    /// or not strictly ascending. On any budget or allocation error, no rows change.
+    pub fn apply_proposed_name_deltas(
+        &mut self,
+        updates: &[(usize, &LegacyText)],
+    ) -> Result<Option<Box<[usize]>>, ProposalMutationError> {
+        let mut total_proposed = self.proposed_name_utf16_units;
+        let mut total_planned = self.planned_path_utf16_units;
+        let mut previous_row: Option<usize> = None;
+        let mut changed_count = 0_usize;
+
+        for &(row, next) in updates {
+            if previous_row.is_some_and(|prev| row <= prev) || row >= self.items.len() {
+                return Ok(None);
+            }
+            previous_row = Some(row);
+            validate_proposal_units(row, next.len())?;
+            let item = &self.items[row];
+            total_proposed = total_proposed
+                .checked_sub(item.proposed_name.len())
+                .and_then(|units| units.checked_add(next.len()))
+                .ok_or(ProposalMutationError::ArithmeticOverflow)?;
+            let old_planned = checked_planned_path_units(
+                item.destination_parent.units(),
+                item.proposed_name.len(),
+            )
+            .ok_or(ProposalMutationError::ArithmeticOverflow)?;
+            let new_planned =
+                checked_planned_path_units(item.destination_parent.units(), next.len())
+                    .ok_or(ProposalMutationError::ArithmeticOverflow)?;
+            total_planned = total_planned
+                .checked_sub(old_planned)
+                .and_then(|units| units.checked_add(new_planned))
+                .ok_or(ProposalMutationError::ArithmeticOverflow)?;
+            if item.proposed_name != *next {
+                changed_count += 1;
+            }
+        }
+        if total_proposed > MAX_TOTAL_PROPOSED_NAME_UTF16_UNITS {
+            return Err(ProposalMutationError::AggregateBudgetExceeded {
+                requested_units: total_proposed,
+                maximum_units: MAX_TOTAL_PROPOSED_NAME_UTF16_UNITS,
+            });
+        }
+        if total_planned > MAX_TOTAL_PLANNED_PATH_UTF16_UNITS {
+            return Err(ProposalMutationError::PlannedPathAggregateBudgetExceeded {
+                requested_units: total_planned,
+                maximum_units: MAX_TOTAL_PLANNED_PATH_UTF16_UNITS,
+            });
+        }
+
+        let mut staged = Vec::<(usize, LegacyText)>::new();
+        staged
+            .try_reserve_exact(changed_count)
+            .map_err(|_| ProposalMutationError::AllocationFailed)?;
+        let mut changed = Vec::<usize>::new();
+        changed
+            .try_reserve_exact(changed_count)
+            .map_err(|_| ProposalMutationError::AllocationFailed)?;
+        for &(row, next) in updates {
+            if self.items[row].proposed_name != *next {
+                staged.push((row, try_clone_text(next)?));
+                changed.push(row);
+            }
+        }
+        let changed = changed.into_boxed_slice();
+        for (row, value) in staged {
+            self.items[row].proposed_name = value;
+        }
+        self.proposed_name_utf16_units = total_proposed;
+        self.planned_path_utf16_units = total_planned;
+        Ok(Some(changed))
+    }
+
+    /// Atomically applies sparse destination-parent updates in strictly ascending row order.
+    ///
+    /// Returns `Ok(None)` without mutating any row if any row index is out of bounds
+    /// or not strictly ascending. On any budget or allocation error, no rows change.
+    pub fn apply_destination_parent_deltas(
+        &mut self,
+        updates: &[(usize, &Arc<LegacyText>)],
+    ) -> Result<Option<Box<[usize]>>, DestinationParentMutationError> {
+        let mut total_planned = self.planned_path_utf16_units;
+        let mut previous_row: Option<usize> = None;
+        let mut changed_count = 0_usize;
+
+        for &(row, next) in updates {
+            if previous_row.is_some_and(|prev| row <= prev) || row >= self.items.len() {
+                return Ok(None);
+            }
+            previous_row = Some(row);
+            validate_destination_parent_units(next.len())?;
+            let item = &self.items[row];
+            let old_planned = checked_planned_path_units(
+                item.destination_parent.units(),
+                item.proposed_name.len(),
+            )
+            .ok_or(DestinationParentMutationError::ArithmeticOverflow)?;
+            let new_planned = checked_planned_path_units(next.units(), item.proposed_name.len())
+                .ok_or(DestinationParentMutationError::ArithmeticOverflow)?;
+            total_planned = total_planned
+                .checked_sub(old_planned)
+                .and_then(|units| units.checked_add(new_planned))
+                .ok_or(DestinationParentMutationError::ArithmeticOverflow)?;
+            if !Arc::ptr_eq(&item.destination_parent, next)
+                && item.destination_parent.as_ref() != next.as_ref()
+            {
+                changed_count += 1;
+            }
+        }
+        if total_planned > MAX_TOTAL_PLANNED_PATH_UTF16_UNITS {
+            return Err(
+                DestinationParentMutationError::PlannedPathAggregateBudgetExceeded {
+                    requested_units: total_planned,
+                    maximum_units: MAX_TOTAL_PLANNED_PATH_UTF16_UNITS,
+                },
+            );
+        }
+
+        let mut changed = Vec::<usize>::new();
+        changed
+            .try_reserve_exact(changed_count)
+            .map_err(|_| DestinationParentMutationError::AllocationFailed)?;
+        for &(row, next) in updates {
+            let item = &mut self.items[row];
+            if !Arc::ptr_eq(&item.destination_parent, next)
+                && item.destination_parent.as_ref() != next.as_ref()
+            {
+                item.destination_parent = Arc::clone(next);
+                changed.push(row);
+            }
+        }
+        self.planned_path_utf16_units = total_planned;
+        Ok(Some(changed.into_boxed_slice()))
+    }
+
     /// Sorts using the deterministic fallback case-insensitive text order.
     pub fn sort(&mut self, mode: LegacySortMode) {
         self.sort_by(mode, LegacyText::case_insensitive_cmp);

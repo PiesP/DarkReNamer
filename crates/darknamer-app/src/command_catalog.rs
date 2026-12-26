@@ -98,6 +98,10 @@ pub const RESET_PATH: CommandId = 0x8025;
 pub const LAST_COMMAND: CommandId = RESET_PATH;
 pub(crate) const EXIT_COMMAND: CommandId = 2;
 pub(crate) const DELETE_SELECTED_COMMAND: CommandId = 0xFFFF;
+/// Undoes the last in-memory proposal edit (never modifies files on disk).
+pub(crate) const UNDO_PROPOSAL: CommandId = 0x9015;
+/// Redoes the last undone in-memory proposal edit (never modifies files on disk).
+pub(crate) const REDO_PROPOSAL: CommandId = 0x9016;
 
 /// Placement of one command in a command rail. `None` means menu-only.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -865,10 +869,9 @@ pub enum CommandUiPolicy {
 
 #[must_use]
 pub fn command_ui_policy(command: CommandId) -> CommandUiPolicy {
-    let fallback = if command == DELETE_SELECTED_COMMAND {
-        CommandUiPolicy::AllRows
-    } else {
-        CommandUiPolicy::NoRows
+    let fallback = match command {
+        DELETE_SELECTED_COMMAND | UNDO_PROPOSAL | REDO_PROPOSAL => CommandUiPolicy::AllRows,
+        _ => CommandUiPolicy::NoRows,
     };
     command_ui_spec(command).map_or(fallback, |spec| spec.display)
 }

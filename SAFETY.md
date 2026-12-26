@@ -231,6 +231,12 @@ journal recovery are described below.
 
 Manual edits and imported names use the same boundary as prefix, suffix,
 replacement, extension, parent-folder, digit-padding, and sequence commands.
+In-memory proposal Undo/Redo (`Ctrl+Z` / `Ctrl+Y`) stores bounded sparse row
+deltas under step, row-delta, and UTF-16 unit caps, replays them atomically
+through the same model budgets, and clears on structural list changes or
+completed Apply runs; it is proposal-only and never authorizes or reverses
+filesystem mutations. Live single-row modal previews evaluate pure one-item
+copies without mutating `AppState` or authorizing Apply.
 The canonical values and error variants live in
 `crates/darknamer-core/src/lib.rs`; Windows command error mapping lives in
 `proposal_mutation_error_message`.

@@ -21,6 +21,10 @@ use crate::calculate_prompt_layout;
 use crate::i18n::native_ui;
 use crate::i18n::native_ui::Text;
 use crate::prompt_custom_theme_enabled;
+use crate::prompt_preview::{
+    PromptPreviewConfig, PromptPreviewTone, evaluate_prompt_preview,
+    evaluate_prompt_preview_fitting,
+};
 use crate::rename::MAX_PATH_UNITS;
 use crate::scale_dip;
 use crate::semantic_palette;
@@ -48,6 +52,7 @@ use windows_sys::Win32::Foundation::WPARAM;
 use windows_sys::Win32::Graphics::Gdi::COLOR_WINDOW;
 use windows_sys::Win32::Graphics::Gdi::DT_CALCRECT;
 use windows_sys::Win32::Graphics::Gdi::DT_NOPREFIX;
+use windows_sys::Win32::Graphics::Gdi::DT_SINGLELINE;
 use windows_sys::Win32::Graphics::Gdi::DT_WORDBREAK;
 use windows_sys::Win32::Graphics::Gdi::DrawTextW;
 use windows_sys::Win32::Graphics::Gdi::FillRect;
@@ -55,6 +60,7 @@ use windows_sys::Win32::Graphics::Gdi::GetDC;
 use windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW;
 use windows_sys::Win32::Graphics::Gdi::HDC;
 use windows_sys::Win32::Graphics::Gdi::HFONT;
+use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
 use windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST;
 use windows_sys::Win32::Graphics::Gdi::MONITORINFO;
 use windows_sys::Win32::Graphics::Gdi::MonitorFromWindow;
@@ -107,6 +113,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::BS_DEFPUSHBUTTON;
 use windows_sys::Win32::UI::WindowsAndMessaging::CB_ADDSTRING;
 use windows_sys::Win32::UI::WindowsAndMessaging::CB_GETCURSEL;
 use windows_sys::Win32::UI::WindowsAndMessaging::CB_SETCURSEL;
+use windows_sys::Win32::UI::WindowsAndMessaging::CBN_SELCHANGE;
 use windows_sys::Win32::UI::WindowsAndMessaging::CBS_DROPDOWNLIST;
 use windows_sys::Win32::UI::WindowsAndMessaging::CREATESTRUCTW;
 use windows_sys::Win32::UI::WindowsAndMessaging::CS_HREDRAW;
@@ -116,6 +123,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::CreateWindowExW;
 use windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW;
 use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW;
+use windows_sys::Win32::UI::WindowsAndMessaging::EN_CHANGE;
 use windows_sys::Win32::UI::WindowsAndMessaging::ES_AUTOHSCROLL;
 #[cfg(test)]
 use windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE;
@@ -542,6 +550,14 @@ pub(super) struct PromptSpec {
     pub(super) value_one: LegacyText,
     pub(super) value_two: LegacyText,
     pub(super) choices: Option<PromptChoices>,
+    pub(super) preview: Option<PromptPreviewConfig>,
+}
+
+impl PromptSpec {
+    pub(super) fn with_preview(mut self, preview: Option<PromptPreviewConfig>) -> Self {
+        self.preview = preview;
+        self
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -571,6 +587,10 @@ pub(super) struct PromptState {
     pub(super) edit_two: HWND,
     pub(super) choice_label: HWND,
     pub(super) combo: HWND,
+    pub(super) preview: HWND,
+    pub(super) preview_tone: PromptPreviewTone,
+    pub(super) preview_text: String,
+    pub(super) preview_width: i32,
     pub(super) separator: HWND,
     pub(super) ok: HWND,
     pub(super) cancel: HWND,
@@ -825,6 +845,10 @@ fn create_prompt_window(
         edit_two: null_mut(),
         choice_label: null_mut(),
         combo: null_mut(),
+        preview: null_mut(),
+        preview_tone: PromptPreviewTone::Unchanged,
+        preview_text: String::new(),
+        preview_width: 0,
         separator: null_mut(),
         ok: null_mut(),
         cancel: null_mut(),
@@ -941,6 +965,7 @@ pub(super) fn text_details(
             value_one: value,
             value_two: LegacyText::default(),
             choices: None,
+            preview: None,
         },
         true,
     )?;
@@ -968,7 +993,7 @@ pub(super) fn prompt_input_or_report(
     }
 }
 
-fn prompt_controls(state: &PromptState) -> [HWND; 10] {
+fn prompt_controls(state: &PromptState) -> [HWND; 11] {
     [
         state.title,
         state.label_one,
@@ -977,6 +1002,7 @@ fn prompt_controls(state: &PromptState) -> [HWND; 10] {
         state.edit_one,
         state.edit_two,
         state.combo,
+        state.preview,
         state.separator,
         state.ok,
         state.cancel,
@@ -1054,6 +1080,25 @@ fn prompt_static_color(resources: &AppearanceResources, dc: HDC) -> LRESULT {
     // SAFETY: dc is live for the synchronous WM_CTLCOLORSTATIC callback.
     unsafe {
         SetTextColor(dc, palette.text_primary);
+        SetBkMode(dc, TRANSPARENT as i32);
+    }
+    resources.dialog_brush() as LRESULT
+}
+
+fn prompt_preview_color(
+    resources: &AppearanceResources,
+    tone: PromptPreviewTone,
+    dc: HDC,
+) -> LRESULT {
+    let palette = resources.palette();
+    let color = match tone {
+        PromptPreviewTone::Unchanged => palette.text_secondary,
+        PromptPreviewTone::Changed => palette.changed_standard,
+        PromptPreviewTone::Invalid => palette.collision,
+    };
+    // SAFETY: dc is live for the synchronous WM_CTLCOLORSTATIC callback.
+    unsafe {
+        SetTextColor(dc, color);
         SetBkMode(dc, TRANSPARENT as i32);
     }
     resources.dialog_brush() as LRESULT
@@ -1180,6 +1225,7 @@ fn calculate_read_only_prompt_layout(
             value_one: true,
             value_two: false,
             choice: false,
+            preview: false,
         },
         maximum_client,
     );
@@ -1354,11 +1400,12 @@ fn position_prompt(window: HWND, state: &PromptState, client: LayoutRect, center
     };
 }
 
-fn arrange_prompt(window: HWND, state: &PromptState, center_on_owner: bool) {
+fn arrange_prompt(window: HWND, state: &mut PromptState, center_on_owner: bool) {
     let fields = PromptFields {
         value_one: !state.spec.label_one.is_empty(),
         value_two: !state.spec.label_two.is_empty(),
         choice: state.spec.choices.is_some(),
+        preview: state.spec.preview.is_some(),
     };
     let anchor = if center_on_owner { state.owner } else { window };
     let maximum_client = maximum_prompt_client(state, anchor);
@@ -1386,6 +1433,13 @@ fn arrange_prompt(window: HWND, state: &PromptState, center_on_owner: bool) {
     }
     if let Some(rect) = layout.choice {
         move_prompt_control(state.combo, rect);
+    }
+    if let Some(rect) = layout.preview {
+        state.preview_width = rect.width;
+        move_prompt_control(state.preview, rect);
+        refresh_prompt_preview(window, state);
+    } else {
+        state.preview_width = 0;
     }
     move_prompt_control(state.separator, layout.separator);
     move_prompt_control(state.ok, layout.ok);
@@ -1453,6 +1507,11 @@ pub(super) fn create_prompt_children(window: HWND, state: &mut PromptState) -> i
             io::Error::other("combo box could not select the first prompt choice")
         })?;
         state.combo = combo;
+    }
+    if state.spec.preview.is_some() {
+        // Control ID 1007 is reserved for choice_label.
+        state.preview = child(window, "STATIC", "", 1008, SS_NOPREFIX)?;
+        refresh_prompt_preview(window, state);
     }
     state.ok = child(
         window,
@@ -1611,6 +1670,8 @@ pub(super) unsafe extern "system" fn prompt_proc(
                         || (state.read_only && lparam as HWND == state.edit_one)
                     {
                         prompt_input_color(resources, wparam as HDC)
+                    } else if !state.preview.is_null() && lparam as HWND == state.preview {
+                        prompt_preview_color(resources, state.preview_tone, wparam as HDC)
                     } else {
                         prompt_static_color(resources, wparam as HDC)
                     }
@@ -1668,6 +1729,14 @@ pub(super) unsafe extern "system" fn prompt_proc(
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as i32;
             let notification = ((wparam >> 16) & 0xFFFF) as u32;
+            if !lease.state().read_only
+                && !lease.state().preview.is_null()
+                && ((matches!(id, 1004 | 1005) && notification == EN_CHANGE)
+                    || (id == 1006 && notification == CBN_SELCHANGE))
+            {
+                refresh_prompt_preview(window, lease.state_mut());
+                return 0;
+            }
             match prompt_button_action(lease.state().read_only, id, notification) {
                 PromptButtonAction::CopyAll => {
                     let text = lease.state().spec.value_one.clone();
@@ -1830,6 +1899,84 @@ fn prompt_button_action(read_only: bool, id: i32, notification: u32) -> PromptBu
         IDOK => PromptButtonAction::Accept,
         IDCANCEL => PromptButtonAction::Close,
         _ => PromptButtonAction::None,
+    }
+}
+
+fn refresh_prompt_preview(window: HWND, state: &mut PromptState) {
+    if state.preview.is_null() {
+        return;
+    }
+    let Some(config) = state.spec.preview.as_ref() else {
+        return;
+    };
+    let output = match (
+        prompt_window_text(state.edit_one),
+        prompt_window_text(state.edit_two),
+    ) {
+        (Ok(value_one), Ok(value_two)) => {
+            let choice = if state.combo.is_null() {
+                0
+            } else {
+                // SAFETY: combo is live for this synchronous query.
+                usize::try_from(unsafe { SendMessageW(state.combo, CB_GETCURSEL, 0, 0) })
+                    .unwrap_or(0)
+            };
+            let max_width = state.preview_width;
+            let font = state.font.as_raw();
+            if max_width > 0 && !font.is_null() {
+                // Acquire DC and select font once across all binary-search width checks.
+                // SAFETY: window is live and ReleaseDC balances GetDC before return.
+                let dc = unsafe { GetDC(window) };
+                if !dc.is_null() {
+                    // SAFETY: dc is live and font is PromptState-owned for this call.
+                    let previous = unsafe { SelectObject(dc, font) };
+                    let result = evaluate_prompt_preview_fitting(
+                        config,
+                        &value_one,
+                        &value_two,
+                        choice,
+                        |line| {
+                            let mut value = wide(line);
+                            let mut rect = RECT::default();
+                            // SAFETY: value is mutable NUL-terminated UTF-16 and rect is writable.
+                            unsafe {
+                                DrawTextW(
+                                    dc,
+                                    value.as_mut_ptr(),
+                                    -1,
+                                    &mut rect,
+                                    DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+                                );
+                            }
+                            rect.right.saturating_sub(rect.left) <= max_width
+                        },
+                    );
+                    // SAFETY: restore original font and release the borrowed window DC.
+                    unsafe {
+                        SelectObject(dc, previous);
+                        ReleaseDC(window, dc);
+                    }
+                    result
+                } else {
+                    evaluate_prompt_preview(config, &value_one, &value_two, choice)
+                }
+            } else {
+                evaluate_prompt_preview(config, &value_one, &value_two, choice)
+            }
+        }
+        (Err(error), _) | (_, Err(error)) => crate::prompt_preview::PromptPreviewOutput {
+            text: native_ui::prompt_preview_invalid(&error),
+            tone: PromptPreviewTone::Invalid,
+        },
+    };
+    let tone_changed = state.preview_tone != output.tone;
+    state.preview_tone = output.tone;
+    if state.preview_text != output.text {
+        state.preview_text = output.text;
+        set_status(state.preview, &state.preview_text);
+    } else if tone_changed {
+        // SAFETY: preview is our live STATIC child; invalidating repaints its new tone.
+        unsafe { InvalidateRect(state.preview, null(), 1) };
     }
 }
 
@@ -3379,6 +3526,7 @@ mod tests {
                 label: "Choice",
                 items: vec!["First choice", "Second choice"],
             }),
+            preview: None,
         }
     }
 
@@ -4278,6 +4426,7 @@ mod tests {
                     value_one: maximum_value.clone(),
                     value_two: exact_second_value.clone(),
                     choices: None,
+                    preview: None,
                 },
                 read_only: false,
                 result: None,
@@ -4290,6 +4439,10 @@ mod tests {
                 edit_two: null_mut(),
                 choice_label: null_mut(),
                 combo: null_mut(),
+                preview: null_mut(),
+                preview_tone: PromptPreviewTone::Unchanged,
+                preview_text: String::new(),
+                preview_width: 0,
                 separator: null_mut(),
                 ok: null_mut(),
                 cancel: null_mut(),
@@ -4402,6 +4555,7 @@ mod tests {
                     value_one: details.clone(),
                     value_two: LegacyText::default(),
                     choices: None,
+                    preview: None,
                 },
                 read_only: true,
                 result: None,
@@ -4414,6 +4568,10 @@ mod tests {
                 edit_two: null_mut(),
                 choice_label: null_mut(),
                 combo: null_mut(),
+                preview: null_mut(),
+                preview_tone: PromptPreviewTone::Unchanged,
+                preview_text: String::new(),
+                preview_width: 0,
                 separator: null_mut(),
                 ok: null_mut(),
                 cancel: null_mut(),
@@ -4564,5 +4722,147 @@ mod tests {
             assert!(!pointer.is_null());
         }
         Ok(())
+    }
+
+    #[test]
+    fn prompt_live_preview_uses_id_1008_and_fits_two_lines_inside_narrow_width()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // SAFETY: system STATIC class and current module are process-global.
+        let parent = unsafe {
+            CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                640,
+                480,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null_mut(),
+            )
+        };
+        if parent.is_null() {
+            return Err(io::Error::last_os_error().into());
+        }
+        let result = (|| -> io::Result<()> {
+            let sample = darknamer_core::LegacyListItem::new(
+                r"C:\photos\아주긴파일이름_여행사진_img_7.jpg",
+                false,
+                128,
+                0,
+                0,
+            );
+            let mut state = PromptState {
+                spec: PromptSpec {
+                    caption: "자릿수 맞추기".to_owned(),
+                    title: "숫자 자릿수를 맞춥니다.".to_owned(),
+                    label_one: "자릿수".to_owned(),
+                    label_two: String::new(),
+                    value_one: LegacyText::default(),
+                    value_two: LegacyText::default(),
+                    choices: Some(PromptChoices {
+                        label: "대상 숫자",
+                        items: vec!["마지막 숫자 맞춤", "첫 번째 숫자 맞춤"],
+                    }),
+                    preview: Some(crate::prompt_preview::PromptPreviewConfig {
+                        kind: crate::prompt_preview::PromptPreviewKind::PadDigits,
+                        sample,
+                    }),
+                },
+                read_only: false,
+                result: None,
+                done: false,
+                owner: parent,
+                title: null_mut(),
+                label_one: null_mut(),
+                label_two: null_mut(),
+                edit_one: null_mut(),
+                edit_two: null_mut(),
+                choice_label: null_mut(),
+                combo: null_mut(),
+                preview: null_mut(),
+                preview_tone: PromptPreviewTone::Unchanged,
+                preview_text: String::new(),
+                preview_width: 0,
+                separator: null_mut(),
+                ok: null_mut(),
+                cancel: null_mut(),
+                font: OwnedFont::default(),
+                appearance: PromptAppearance {
+                    preference: UiAppearance::default(),
+                    forced_colors: ForcedColorsState::Inactive,
+                    system_theme: Some(ResolvedTheme::Light),
+                },
+                appearance_resources: None,
+                creation_error: None,
+                dpi: BASE_DPI,
+            };
+            create_prompt_children(parent, &mut state)?;
+            recreate_prompt_font(&mut state);
+            assert!(!state.choice_label.is_null());
+            assert!(!state.preview.is_null());
+            let choice_label_id =
+                // SAFETY: state.choice_label is a live child control owned by parent.
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::GetDlgCtrlID(state.choice_label)
+                };
+            let preview_id =
+                // SAFETY: state.preview is a live child control owned by parent.
+                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetDlgCtrlID(state.preview) };
+            assert_eq!(choice_label_id, 1007);
+            assert_eq!(preview_id, 1008);
+            assert_eq!(state.preview_tone, PromptPreviewTone::Unchanged);
+            let lines: Vec<&str> = state.preview_text.lines().collect();
+            assert_eq!(lines.len(), 2);
+            assert_eq!(lines[0], Text::PromptPreviewUnchangedHeader.get());
+            assert!(lines[1].contains("img_7.jpg"));
+
+            // Narrow width forces binary-search elision so each line fits.
+            state.preview_width = 180;
+            refresh_prompt_preview(parent, &mut state);
+            let narrow_lines: Vec<&str> = state.preview_text.lines().collect();
+            assert_eq!(narrow_lines.len(), 2);
+            assert_eq!(narrow_lines[0], Text::PromptPreviewUnchangedHeader.get());
+            assert!(narrow_lines[1].len() < "아주긴파일이름_여행사진_img_7.jpg".len());
+
+            // Update edit_one to "4" and trigger live preview refresh.
+            state.preview_width = 480;
+            let valid = wide("4");
+            let updated_valid =
+                // SAFETY: edit_one is live and valid is a terminated UTF-16 buffer.
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::SetWindowTextW(
+                        state.edit_one,
+                        valid.as_ptr(),
+                    )
+                };
+            assert_ne!(updated_valid, 0);
+            refresh_prompt_preview(parent, &mut state);
+            assert_eq!(state.preview_tone, PromptPreviewTone::Changed);
+            assert!(state.preview_text.contains("img_0007.jpg"));
+
+            // Update edit_one to "-1" and confirm safe invalid hint without panic.
+            let invalid = wide("-1");
+            let updated_invalid =
+                // SAFETY: edit_one is live and invalid is a terminated UTF-16 buffer.
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::SetWindowTextW(
+                        state.edit_one,
+                        invalid.as_ptr(),
+                    )
+                };
+            assert_ne!(updated_invalid, 0);
+            refresh_prompt_preview(parent, &mut state);
+            assert_eq!(state.preview_tone, PromptPreviewTone::Invalid);
+            assert!(!state.preview_text.is_empty());
+            Ok(())
+        })();
+
+        // SAFETY: parent is test-owned and destroys every prompt child.
+        unsafe { DestroyWindow(parent) };
+        result.map_err(Into::into)
     }
 }

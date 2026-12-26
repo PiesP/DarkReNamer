@@ -64,9 +64,12 @@ order before adding sequence numbers or importing proposed names.
 Blue emphasis identifies planned names, amber identifies warnings, and red
 identifies blocked names. Status text carries the same meaning without relying
 on color. Select one row and open **보기 > 선택 항목 진단...** (View > Selected
-item diagnostics) to read the complete explanation, source and proposed path,
-and corrective action. The diagnostic is a synchronized model preview; it does
-not check live filesystem occupancy or authorize Apply.
+item diagnostics), or right-click a row (or press `Shift+F10` / Apps key) to
+open the row context menu for manual rename, item diagnostics, move up/down,
+destination folder unification, and list removal. Name-transformation prompts
+also show a live single-row preview for the focused or first selected item
+before you confirm. The diagnostic is a synchronized model preview; it does not
+check live filesystem occupancy or authorize Apply.
 
 ## Save names or paths
 
@@ -112,8 +115,13 @@ Apply-readiness previews after choosing the folder.
 **편집 > 대상 폴더 > 대상 폴더 미리보기 초기화** resets destination parents to the
 original parents while keeping proposed names. **편집 > 제안 이름 초기화** and
 the **제안명 초기화** command-rail button reset proposed names while keeping
-destination parents. Both reset commands change the proposal only. Neither
-reverses a filesystem operation that has already completed.
+destination parents. **편집 > 변경안 실행 취소** (`Ctrl+Z`, Undo proposal) and
+**편집 > 변경안 다시 실행** (`Ctrl+Y`, Redo proposal) step backward and forward
+through bounded in-memory proposal edits (up to 12 steps); structural list
+changes (add, remove, clear, move, sort) and completed Apply runs clear that
+proposal history. These reset and proposal Undo/Redo commands change in-memory
+proposals only; none of them reverses a filesystem operation that has already
+completed.
 
 ## Apply a proposal
 

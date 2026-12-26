@@ -21,10 +21,10 @@ use super::{
     WM_APP_PLAN_COMPLETE, WM_APP_POPUP_MENU_UPDATE, WM_APP_PREFERENCES_WAKE, WM_APP_RESTORE_FOCUS,
     WM_APP_SHOW_DEFERRED_MESSAGE, WinRtGuard, active_appearance_dialog, app_callback_is_busy,
     app_state_slot, apply_command_states, apply_native_appearance_nonblocking, arrange,
-    cancel_appearance_dialog, confirm_startup_recovery, create_children,
-    destroy_cancelled_appearance_dialog, discard_deferred_messages, dispatch_command,
-    drain_deferred_messages_if_available, draw_owner_menu, draw_owner_rail_button,
-    erase_themed_background, finalize_admission_start, finish_appearance_dialog,
+    cancel_appearance_dialog, confirm_startup_recovery, context_menu_command_allowed,
+    create_children, destroy_cancelled_appearance_dialog, discard_deferred_messages,
+    dispatch_command, drain_deferred_messages_if_available, draw_owner_main_button,
+    draw_owner_menu, erase_themed_background, finalize_admission_start, finish_appearance_dialog,
     finish_apply_after_message_loop_failure, handle_admission_completion,
     handle_admission_progress, handle_appearance_preview, handle_apply_completion,
     handle_apply_progress, handle_focus_navigation, handle_header_end_track,
@@ -32,17 +32,17 @@ use super::{
     handle_plan_completion, handle_preferences_wake, has_deferred_messages, icon_worker,
     initialize_safe_runtime, int_resource, list_view, measure_owner_menu, menu_belongs_to_root,
     message, native_status_column_minimum_px, notify_appearance_dialog_accessibility,
-    paint_menu_bottom_edge, place_list_view_below_siblings, poll_icon_work, prepare_window_close,
-    programmatic_list_update_active, record_child_focus, record_import_feedback_after_layout,
-    refresh_forced_colors, refresh_installed_popup_menus, refresh_system_fonts,
-    refresh_system_theme, register_drop_targets, remove_list_view_notification_subclass,
-    request_active_worker_cancel, request_window_close,
-    request_worker_shutdown_after_message_loop_failure, resource_ids, restore_child_focus,
-    run_after_callback_state_release, run_prepared_command_action, run_prepared_worker_task_dialog,
-    schedule_deferred_message_wake, select_prepared_file_dialog, select_prepared_task_dialog,
-    selected_indices, set_drop_overlay_control, set_status, show_message_now,
-    start_preferences_writers, static_control_colors, try_app_state, try_finish_window_close,
-    update_controls, update_dpi_metrics, update_popup_menu, wide,
+    paint_menu_bottom_edge, place_list_view_below_siblings, poll_icon_work,
+    prepare_list_context_menu, prepare_window_close, programmatic_list_update_active,
+    record_child_focus, record_import_feedback_after_layout, refresh_forced_colors,
+    refresh_installed_popup_menus, refresh_system_fonts, refresh_system_theme,
+    register_drop_targets, remove_list_view_notification_subclass, request_active_worker_cancel,
+    request_window_close, request_worker_shutdown_after_message_loop_failure, resource_ids,
+    restore_child_focus, run_after_callback_state_release, run_prepared_command_action,
+    run_prepared_worker_task_dialog, schedule_deferred_message_wake, select_prepared_file_dialog,
+    select_prepared_task_dialog, selected_indices, set_drop_overlay_control, set_status,
+    show_message_now, start_preferences_writers, static_control_colors, try_app_state,
+    try_finish_window_close, update_controls, update_dpi_metrics, update_popup_menu, wide,
 };
 use crate::rename::process_is_elevated;
 use crate::{
@@ -80,10 +80,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsDialogMessageW, IsWindow, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, MF_POPUP,
     MINMAXINFO, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SW_SHOW, SWP_NOACTIVATE,
     SWP_NOZORDER, SendMessageW, SetMenu, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TranslateMessage, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORSTATIC, WM_DESTROY,
-    WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_FONTCHANGE, WM_GETMINMAXINFO, WM_INITMENUPOPUP,
-    WM_MEASUREITEM, WM_MENUCHAR, WM_MENUSELECT, WM_NCACTIVATE, WM_NCCREATE, WM_NCDESTROY,
-    WM_NCPAINT, WM_NOTIFY, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
+    TranslateMessage, WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CREATE, WM_CTLCOLORSTATIC,
+    WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_FONTCHANGE, WM_GETMINMAXINFO,
+    WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR, WM_MENUSELECT, WM_NCACTIVATE, WM_NCCREATE,
+    WM_NCDESTROY, WM_NCPAINT, WM_NOTIFY, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
     WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_MAXIMIZEBOX,
     WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW,
 };
@@ -1789,11 +1789,17 @@ unsafe extern "system" fn window_proc(
                         .as_ref()
                         .and_then(CommandRail::active_apply_readiness_button)
                 });
-            if draw_owner_rail_button(resources, apply_readiness_button, state.dpi, lparam)
-                || state
-                    .left_rail
-                    .as_ref()
-                    .is_some_and(|rail| rail.draw_separator(resources, lparam))
+            let primary_cta_button = (!state.empty_add.is_null()).then_some(state.empty_add);
+            if draw_owner_main_button(
+                resources,
+                apply_readiness_button,
+                primary_cta_button,
+                state.dpi,
+                lparam,
+            ) || state
+                .left_rail
+                .as_ref()
+                .is_some_and(|rail| rail.draw_separator(resources, lparam))
                 || state
                     .right_rail
                     .as_ref()
@@ -1874,6 +1880,60 @@ unsafe extern "system" fn window_proc(
             // SAFETY: unrecognized STATIC children retain the system default
             // color handling with the original message arguments.
             unsafe { DefWindowProcW(window, message, wparam, lparam) }
+        }
+        WM_CONTEXTMENU => {
+            if (wparam as HWND) != state_lease.state().list_window {
+                drop(state_lease);
+                // SAFETY: non-ListView context menu messages retain default handling.
+                return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+            }
+            let prepared = prepare_list_context_menu(state_lease.state(), lparam);
+            // Release AppState lease before entering TrackPopupMenuEx's modal
+            // loop so synchronous WM_MEASUREITEM/WM_DRAWITEM callbacks can lease.
+            drop(state_lease);
+            let Some(prepared) = prepared else {
+                return 0;
+            };
+            // SAFETY: prepared.menu is a live transient OwnedMenu owned for this
+            // synchronous modal call; window is the live top-level owner.
+            let selected = unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::TrackPopupMenuEx(
+                    prepared.menu.as_raw(),
+                    windows_sys::Win32::UI::WindowsAndMessaging::TPM_LEFTALIGN
+                        | windows_sys::Win32::UI::WindowsAndMessaging::TPM_TOPALIGN
+                        | windows_sys::Win32::UI::WindowsAndMessaging::TPM_RIGHTBUTTON
+                        | windows_sys::Win32::UI::WindowsAndMessaging::TPM_RETURNCMD
+                        | windows_sys::Win32::UI::WindowsAndMessaging::TPM_NONOTIFY,
+                    prepared.x,
+                    prepared.y,
+                    window,
+                    null_mut(),
+                )
+            };
+            // Destroy transient HMENU immediately before dispatching any action.
+            drop(prepared);
+            let Ok(command) = u16::try_from(selected) else {
+                return 0;
+            };
+            if command == 0 {
+                return 0;
+            }
+            let Some(mut state_lease) = try_app_state(window) else {
+                return 0;
+            };
+            if !context_menu_command_allowed(state_lease.state(), command) {
+                return 0;
+            }
+            let action = dispatch_command(window, state_lease.state_mut(), command);
+            run_prepared_command_action_after_state_release(
+                state_lease,
+                window,
+                action,
+                select_prepared_file_dialog,
+                select_main_window_prepared_task_dialog,
+                NativeAppearanceDialogPlatform,
+            );
+            0
         }
         WM_COMMAND => {
             let command = (wparam & 0xFFFF) as u16;
