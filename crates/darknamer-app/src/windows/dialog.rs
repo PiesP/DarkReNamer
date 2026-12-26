@@ -72,8 +72,8 @@ use windows_sys::Win32::Graphics::Gdi::UpdateWindow;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 
 use super::{
-    AppearanceResources, CallbackState, CallbackStateLease, OwnedFont, SeparatorSurface,
-    apply_auxiliary_dwm_title_frame, child, copy_clipboard, create_message_font,
+    ApartmentWindow, AppearanceResources, CallbackState, CallbackStateLease, OwnedFont,
+    SeparatorSurface, apply_auxiliary_dwm_title_frame, child, copy_clipboard, create_message_font,
     draw_custom_button, draw_owner_separator, message, move_window_dip, query_high_contrast_active,
     query_system_theme, show_message_now, try_app_state, wide,
 };
@@ -187,8 +187,9 @@ use ::windows::Win32::UI::Shell::{
     IShellItem2, IShellItemArray, SIGDN_FILESYSPATH,
 };
 use ::windows::core::{Error as WindowsError, GUID, Interface, PCWSTR, implement};
-use std::cell::RefCell;
+#[cfg(test)]
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::Globalization::lstrlenW;
 use windows_sys::Win32::System::LibraryLoader::{
@@ -2174,24 +2175,24 @@ fn configure_single_path_dialog(
     Ok(())
 }
 
-// The callbacks use UI-apartment HWND and Rc state. Disabling automatic
-// agility removes unsupported free-threaded calls; ordinary COM marshaling
-// still follows the caller's apartment rules.
+// COM can release the last reference from another thread. Share owned native
+// handles safely, and check the UI apartment before using the owner or selection.
 #[implement(IFileDialogEvents, Agile = false)]
 struct SecureRecoveryExportFolderEvents {
-    owner: HWND,
-    directory: Rc<RefCell<Option<PreparedRecoveryExportDirectory>>>,
+    owner: ApartmentWindow,
+    directory: Arc<Mutex<Option<PreparedRecoveryExportDirectory>>>,
 }
 
 impl IFileDialogEvents_Impl for SecureRecoveryExportFolderEvents_Impl {
     fn OnFileOk(&self, dialog: ::windows::core::Ref<IFileDialog>) -> ::windows::core::Result<()> {
-        *self.directory.borrow_mut() = None;
-        let mut error_owner = self.owner;
+        let owner = self.owner.get()?;
+        *lock_dialog_selection(&self.directory)? = None;
+        let mut error_owner = owner;
         let directory = dialog
             .ok()
             .map_err(shell_dialog_error)
             .and_then(|dialog| {
-                error_owner = file_dialog_message_owner(dialog, self.owner);
+                error_owner = file_dialog_message_owner(dialog, owner);
                 // SAFETY: IFileDialogEvents::OnFileOk is called just before
                 // the modal dialog returns and explicitly permits GetResult.
                 unsafe { dialog.GetResult() }.map_err(shell_dialog_error)
@@ -2222,7 +2223,7 @@ impl IFileDialogEvents_Impl for SecureRecoveryExportFolderEvents_Impl {
             });
         match directory {
             Ok(directory) => {
-                *self.directory.borrow_mut() = Some(directory);
+                *lock_dialog_selection(&self.directory)? = Some(directory);
                 Ok(())
             }
             Err(error) => {
@@ -2281,9 +2282,9 @@ impl IFileDialogEvents_Impl for SecureRecoveryExportFolderEvents_Impl {
 // The retained folder and target state belong to the modal UI apartment.
 #[implement(IFileDialogEvents, Agile = false)]
 struct SecureTextSaveDialogEvents {
-    owner: HWND,
-    target: Rc<RefCell<Option<crate::rename::windows_native::TextExportTarget>>>,
-    folder: Rc<RefCell<Option<SecureTextSaveFolder>>>,
+    owner: ApartmentWindow,
+    target: Arc<Mutex<Option<crate::rename::windows_native::TextExportTarget>>>,
+    folder: Arc<Mutex<Option<SecureTextSaveFolder>>>,
 }
 
 struct SecureTextSaveFolder {
@@ -2367,13 +2368,14 @@ fn require_matching_folder_identity(
 
 impl IFileDialogEvents_Impl for SecureTextSaveDialogEvents_Impl {
     fn OnFileOk(&self, dialog: ::windows::core::Ref<IFileDialog>) -> ::windows::core::Result<()> {
-        *self.target.borrow_mut() = None;
-        let mut error_owner = self.owner;
+        let owner = self.owner.get()?;
+        *lock_dialog_selection(&self.target)? = None;
+        let mut error_owner = owner;
         let target = dialog
             .ok()
             .map_err(shell_dialog_error)
             .and_then(|dialog| {
-                error_owner = file_dialog_message_owner(dialog, self.owner);
+                error_owner = file_dialog_message_owner(dialog, owner);
                 // SAFETY: IFileDialogEvents::OnFileOk is called just before
                 // the modal dialog returns and explicitly permits GetResult.
                 unsafe { dialog.GetResult() }.map_err(shell_dialog_error)
@@ -2395,26 +2397,28 @@ impl IFileDialogEvents_Impl for SecureTextSaveDialogEvents_Impl {
                         crate::i18n::runtime::Text::ExportMissingName.get(),
                     )
                 })?;
-                let folder = self.folder.borrow();
-                let folder = folder.as_ref().ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        crate::i18n::native_ui::Text::SaveFolderNotRetained.get(),
-                    )
-                })?;
-                require_matching_folder_identity(folder.identity, selected_parent_identity)?;
-                let target = folder.parent.target_for_leaf(
-                    leaf,
-                    selected_leaf_identity
-                        .map(|identity| (identity.volume_id, identity.file_reference_number)),
-                )?;
+                let target = {
+                    let folder = lock_dialog_selection(&self.folder)?;
+                    let folder = folder.as_ref().ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            crate::i18n::native_ui::Text::SaveFolderNotRetained.get(),
+                        )
+                    })?;
+                    require_matching_folder_identity(folder.identity, selected_parent_identity)?;
+                    folder.parent.target_for_leaf(
+                        leaf,
+                        selected_leaf_identity
+                            .map(|identity| (identity.volume_id, identity.file_reference_number)),
+                    )?
+                };
                 drop(selected_leaf_snapshot);
                 drop(selected_parent_store);
                 Ok(target)
             });
         match target {
             Ok(target) => {
-                *self.target.borrow_mut() = Some(target);
+                *lock_dialog_selection(&self.target)? = Some(target);
                 Ok(())
             }
             Err(error) => {
@@ -2436,6 +2440,7 @@ impl IFileDialogEvents_Impl for SecureTextSaveDialogEvents_Impl {
         &self,
         dialog: ::windows::core::Ref<IFileDialog>,
     ) -> ::windows::core::Result<()> {
+        self.owner.get()?;
         let folder = dialog
             .ok()
             .ok()
@@ -2470,7 +2475,7 @@ impl IFileDialogEvents_Impl for SecureTextSaveDialogEvents_Impl {
                     parent,
                 })
             });
-        *self.folder.borrow_mut() = folder;
+        *lock_dialog_selection(&self.folder)? = folder;
         Ok(())
     }
 
@@ -2555,11 +2560,11 @@ fn show_secure_text_save_dialog(
         dialog.SetFileTypeIndex(1)?;
     }
 
-    let target = Rc::new(RefCell::new(None));
-    let folder = Rc::new(RefCell::new(None));
+    let target = Arc::new(Mutex::new(None));
+    let folder = Arc::new(Mutex::new(None));
     let events: IFileDialogEvents = SecureTextSaveDialogEvents {
-        owner,
-        target: Rc::clone(&target),
+        owner: ApartmentWindow::new(owner),
+        target: Arc::clone(&target),
         folder,
     }
     .into();
@@ -2583,16 +2588,23 @@ fn show_secure_text_save_dialog(
     )
 }
 
+// No lock may survive a COM call or modal reporter. Reject a reentrant or
+// poisoned selection instead of blocking the apartment or promoting stale state.
+fn lock_dialog_selection<T>(state: &Mutex<T>) -> io::Result<MutexGuard<'_, T>> {
+    state
+        .try_lock()
+        .map_err(|_| io::Error::other("secure dialog selection unavailable"))
+}
+
 fn complete_secure_dialog<T>(
     shown: ::windows::core::Result<()>,
     unadvised: ::windows::core::Result<()>,
-    selected: &RefCell<Option<T>>,
+    selected: &Mutex<Option<T>>,
     missing_selection: &'static str,
 ) -> io::Result<Option<T>> {
     unadvised.map_err(shell_dialog_error)?;
     match shown {
-        Ok(()) => selected
-            .borrow_mut()
+        Ok(()) => lock_dialog_selection(selected)?
             .take()
             .map(Some)
             .ok_or_else(|| io::Error::other(missing_selection)),
@@ -2648,10 +2660,10 @@ fn show_secure_recovery_export_folder_dialog(
         dialog.SetTitle(PCWSTR(title.as_ptr()))?;
     }
 
-    let directory = Rc::new(RefCell::new(None));
+    let directory = Arc::new(Mutex::new(None));
     let events: IFileDialogEvents = SecureRecoveryExportFolderEvents {
-        owner,
-        directory: Rc::clone(&directory),
+        owner: ApartmentWindow::new(owner),
+        directory: Arc::clone(&directory),
     }
     .into();
     // SAFETY: dialog and event sink stay live through Show. Advise owns a sink
@@ -2898,8 +2910,7 @@ mod tests {
         let unknown = events.cast::<IUnknown>()?;
         let supported = unknown.cast::<IFileDialogEvents>()?;
         assert_eq!(supported.cast::<IUnknown>()?, unknown);
-        let inspectable = events.cast::<IInspectable>()?;
-        assert_eq!(inspectable.cast::<IUnknown>()?, unknown);
+        assert!(events.cast::<IInspectable>().is_err());
         assert!(events.cast::<windows_core::imp::IAgileObject>().is_err());
         assert!(events.cast::<windows_core::imp::IMarshal>().is_err());
         Ok(())
@@ -2907,35 +2918,35 @@ mod tests {
 
     #[test]
     fn secure_recovery_export_folder_events_are_apartment_bound() -> windows_core::Result<()> {
-        let directory = Rc::new(RefCell::new(None));
+        let directory = Arc::new(Mutex::new(None));
         let events: IFileDialogEvents = SecureRecoveryExportFolderEvents {
-            owner: null_mut(),
-            directory: Rc::clone(&directory),
+            owner: ApartmentWindow::new(null_mut()),
+            directory: Arc::clone(&directory),
         }
         .into();
-        assert_eq!(Rc::strong_count(&directory), 2);
+        assert_eq!(Arc::strong_count(&directory), 2);
         assert_file_dialog_event_sink_interfaces(&events)?;
         drop(events);
-        assert_eq!(Rc::strong_count(&directory), 1);
+        assert_eq!(Arc::strong_count(&directory), 1);
         Ok(())
     }
 
     #[test]
     fn secure_text_save_dialog_events_are_apartment_bound() -> windows_core::Result<()> {
-        let target = Rc::new(RefCell::new(None));
-        let folder = Rc::new(RefCell::new(None));
+        let target = Arc::new(Mutex::new(None));
+        let folder = Arc::new(Mutex::new(None));
         let events: IFileDialogEvents = SecureTextSaveDialogEvents {
-            owner: null_mut(),
-            target: Rc::clone(&target),
-            folder: Rc::clone(&folder),
+            owner: ApartmentWindow::new(null_mut()),
+            target: Arc::clone(&target),
+            folder: Arc::clone(&folder),
         }
         .into();
-        assert_eq!(Rc::strong_count(&target), 2);
-        assert_eq!(Rc::strong_count(&folder), 2);
+        assert_eq!(Arc::strong_count(&target), 2);
+        assert_eq!(Arc::strong_count(&folder), 2);
         assert_file_dialog_event_sink_interfaces(&events)?;
         drop(events);
-        assert_eq!(Rc::strong_count(&target), 1);
-        assert_eq!(Rc::strong_count(&folder), 1);
+        assert_eq!(Arc::strong_count(&target), 1);
+        assert_eq!(Arc::strong_count(&folder), 1);
         Ok(())
     }
 
@@ -2947,57 +2958,57 @@ mod tests {
         // and its event registration are released before the guard drops.
         let save: IFileSaveDialog =
             unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER) }?;
-        let target = Rc::new(RefCell::new(None));
-        let folder = Rc::new(RefCell::new(None));
+        let target = Arc::new(Mutex::new(None));
+        let folder = Arc::new(Mutex::new(None));
         let save_events: IFileDialogEvents = SecureTextSaveDialogEvents {
-            owner: null_mut(),
-            target: Rc::clone(&target),
-            folder: Rc::clone(&folder),
+            owner: ApartmentWindow::new(null_mut()),
+            target: Arc::clone(&target),
+            folder: Arc::clone(&folder),
         }
         .into();
         // SAFETY: the test keeps both apartment-bound COM objects alive until
         // their exact registration has been removed.
         let save_cookie = unsafe { save.Advise(&save_events) }?;
-        assert_eq!(Rc::strong_count(&target), 2);
-        assert_eq!(Rc::strong_count(&folder), 2);
+        assert_eq!(Arc::strong_count(&target), 2);
+        assert_eq!(Arc::strong_count(&folder), 2);
         drop(save_events);
-        assert_eq!(Rc::strong_count(&target), 2);
-        assert_eq!(Rc::strong_count(&folder), 2);
+        assert_eq!(Arc::strong_count(&target), 2);
+        assert_eq!(Arc::strong_count(&folder), 2);
         // SAFETY: save_cookie came from this save dialog's Advise call.
         unsafe { save.Unadvise(save_cookie) }?;
-        assert_eq!(Rc::strong_count(&target), 1);
-        assert_eq!(Rc::strong_count(&folder), 1);
+        assert_eq!(Arc::strong_count(&target), 1);
+        assert_eq!(Arc::strong_count(&folder), 1);
         drop(save);
 
         // SAFETY: the same initialized apartment owns this dialog and sink.
         let open: IFileOpenDialog =
             unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }?;
-        let directory = Rc::new(RefCell::new(None));
+        let directory = Arc::new(Mutex::new(None));
         let open_events: IFileDialogEvents = SecureRecoveryExportFolderEvents {
-            owner: null_mut(),
-            directory: Rc::clone(&directory),
+            owner: ApartmentWindow::new(null_mut()),
+            directory: Arc::clone(&directory),
         }
         .into();
         // SAFETY: both COM objects stay on this initialized test apartment.
         let open_cookie = unsafe { open.Advise(&open_events) }?;
-        assert_eq!(Rc::strong_count(&directory), 2);
+        assert_eq!(Arc::strong_count(&directory), 2);
         drop(open_events);
-        assert_eq!(Rc::strong_count(&directory), 2);
+        assert_eq!(Arc::strong_count(&directory), 2);
         // SAFETY: open_cookie came from this open dialog's Advise call.
         unsafe { open.Unadvise(open_cookie) }?;
-        assert_eq!(Rc::strong_count(&directory), 1);
+        assert_eq!(Arc::strong_count(&directory), 1);
         drop(open);
         Ok(())
     }
 
     #[test]
     fn secure_dialog_completion_handles_injected_show_outcomes() -> io::Result<()> {
-        let selected = RefCell::new(Some(7_u8));
+        let selected = Mutex::new(Some(7_u8));
         assert_eq!(
             complete_secure_dialog(Ok(()), Ok(()), &selected, "missing")?,
             Some(7)
         );
-        assert_eq!(*selected.borrow(), None);
+        assert_eq!(*lock_dialog_selection(&selected)?, None);
         assert!(complete_secure_dialog(Ok(()), Ok(()), &selected, "missing").is_err());
 
         let cancelled =
@@ -3010,11 +3021,13 @@ mod tests {
         assert!(complete_secure_dialog(Err(failed), Ok(()), &selected, "missing").is_err());
         let unadvise_failed =
             WindowsError::from_hresult(::windows::core::HRESULT(0x8000_4005_u32 as i32));
-        selected.replace(Some(9));
+        *lock_dialog_selection(&selected)? = Some(9);
         assert!(
             complete_secure_dialog(Ok(()), Err(unadvise_failed), &selected, "missing").is_err()
         );
-        assert_eq!(*selected.borrow(), Some(9));
+        let held = lock_dialog_selection(&selected)?;
+        assert!(complete_secure_dialog(Ok(()), Ok(()), &selected, "missing").is_err());
+        assert_eq!(*held, Some(9));
         Ok(())
     }
 
