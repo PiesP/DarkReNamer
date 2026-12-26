@@ -5176,6 +5176,26 @@ mod tests {
     }
 
     #[test]
+    fn auto_fit_preserves_the_measured_minimum_at_fractional_scales() {
+        let mut column = ColumnState::visible(150);
+        column.record_user_resize(419, 168);
+        assert_eq!(column.width_px(168), 418);
+        column.record_auto_fit(419, 168);
+        assert_eq!(column.width_px(168), 420);
+
+        for dpi in [96, 120, 144, 168, 192, 216, 240, 288] {
+            for measured in 1..=2048 {
+                column.record_auto_fit(measured, dpi);
+                let restored = column.width_px(dpi);
+                assert!(restored >= measured, "{dpi} DPI, {measured}px");
+                assert!(scale_dip(column.width_dip - 1, dpi) < measured);
+                column.record_auto_fit(restored, dpi);
+                assert_eq!(column.width_px(dpi), restored);
+            }
+        }
+    }
+
+    #[test]
     fn automatic_default_columns_preserve_the_fit_gutter_at_supported_dpis() {
         for dpi in [96, 120, 144, 192, 240, 288] {
             let client_width = scale_dip(600, dpi);

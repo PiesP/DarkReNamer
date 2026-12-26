@@ -1848,6 +1848,14 @@ impl ColumnState {
         self.user_resized = true;
     }
 
+    pub(crate) fn record_auto_fit(&mut self, width_px: i32, dpi: u32) {
+        self.record_user_resize(width_px, dpi);
+        // A native fit is a minimum. Losing even one pixel can trigger ellipsis.
+        if self.width_px(dpi) < width_px {
+            self.width_dip = self.width_dip.saturating_add(1);
+        }
+    }
+
     pub(crate) const fn width_px(self, dpi: u32) -> i32 {
         scale_dip(self.width_dip, dpi)
     }

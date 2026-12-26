@@ -2456,7 +2456,8 @@ mod tests {
                 try_app_state(window).ok_or_else(|| io::Error::other("missing state"))?;
             let state = lease.state_mut();
             let mut expected = original;
-            expected[0].record_user_resize(fitted, state.dpi);
+            expected[0].record_auto_fit(fitted, state.dpi);
+            assert!(expected[0].width_px(state.dpi) >= fitted);
             assert_eq!(state.column_states, expected);
             assert_eq!(state.model_revision, revision);
             assert_eq!(state.sort_mode, None);
