@@ -25,6 +25,7 @@ from darkrenamer_tooling.vm import host_tools
 
 TARGET = 'x86_64-pc-windows-msvc'
 POWERSHELL = Path('/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe')
+HOST_WINDOW_ARGS = ('-WindowStyle', 'Hidden')
 WINDOWS_PWSH = Path('/mnt/c/Program Files/PowerShell/7/pwsh.exe')
 HANDOFF_FILES = (
     'DarkReNamer-debug-symbols.zip',
@@ -223,7 +224,7 @@ def psquote(value):
 def windows_host_command(script, capture=True, timeout=120):
     prelude = '$ErrorActionPreference="Stop"; $env:PSModulePath="$PSHOME\\Modules;C:\\Program Files\\WindowsPowerShell\\Modules"; '
     return subprocess.run(
-        [str(POWERSHELL), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-Command', prelude + script],
+        [str(POWERSHELL), *HOST_WINDOW_ARGS, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-Command', prelude + script],
         cwd='/mnt/c', text=True, check=True, stdout=subprocess.PIPE if capture else None, timeout=timeout,
     ).stdout
 
@@ -765,7 +766,7 @@ def controller_invocation(root, args, defaults=None, pwsh=None, desktop_sid=None
     )
     prelude = '$ErrorActionPreference="Stop"; $env:PSModulePath="$PSHOME\\Modules;C:\\Program Files\\WindowsPowerShell\\Modules"; '
     return [
-        str(POWERSHELL), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
+        str(POWERSHELL), *HOST_WINDOW_ARGS, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
         '-Command', prelude + transport,
     ]
 
@@ -2203,7 +2204,7 @@ def require_windows_pwsh74():
     if not WINDOWS_PWSH.is_file():
         raise RuntimeError('Candidate handoff validation requires installed Windows PowerShell 7.4+ Core.')
     engine = json.loads(subprocess.check_output([
-        str(WINDOWS_PWSH), '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+        str(WINDOWS_PWSH), *HOST_WINDOW_ARGS, '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
         '[ordered]@{version=$PSVersionTable.PSVersion.ToString();edition=$PSVersionTable.PSEdition;'
         'effective_policy=(Get-ExecutionPolicy).ToString()} | ConvertTo-Json -Compress',
     ], text=True, timeout=30))
@@ -2234,7 +2235,7 @@ def run_candidate_validators(validator_root, source_root, handoff_root, run_meta
                         if entry and entry.split('/', 1)[0] not in git_config_names]
     handoff_env['WSLENV'] = ':'.join((*inherited_wslenv, *git_config_names))
     subprocess.run([
-        str(executable), '-NoLogo', '-NoProfile', '-NonInteractive',
+        str(executable), *HOST_WINDOW_ARGS, '-NoLogo', '-NoProfile', '-NonInteractive',
         '-ExecutionPolicy', 'Bypass', '-File',
         winpath(handoff_validator), '-SourceRoot', source_winpath,
         '-HandoffRoot', winpath(handoff_root),
@@ -2242,7 +2243,7 @@ def run_candidate_validators(validator_root, source_root, handoff_root, run_meta
     artifact_name = ('DarkReNamer-dry-run-' + args.candidate_workflow_run + '-'
                      + args.candidate_run_attempt + '-windows')
     subprocess.run([
-        str(executable), '-NoLogo', '-NoProfile', '-NonInteractive',
+        str(executable), *HOST_WINDOW_ARGS, '-NoLogo', '-NoProfile', '-NonInteractive',
         '-ExecutionPolicy', 'Bypass', '-File',
         winpath(metadata_validator), '-RunMetadataPath', winpath(run_metadata),
         '-ArtifactMetadataPath', winpath(artifact_metadata),
