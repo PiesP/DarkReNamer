@@ -2343,6 +2343,70 @@ mod tests {
     }
 
     #[test]
+    fn native_divider_fit_survives_the_next_layout() -> io::Result<()> {
+        use windows_sys::Win32::UI::Controls::{
+            HDN_DIVIDERDBLCLICKW, LVM_GETCOLUMNWIDTH, LVM_GETHEADER, NMHEADERW,
+        };
+        let dir = tempfile::tempdir()?;
+        with_production_test_window(dir.path(), false, false, |window| {
+            let (list, original, revision) = {
+                let mut lease =
+                    try_app_state(window).ok_or_else(|| io::Error::other("missing state"))?;
+                let state = lease.state_mut();
+                assert_eq!(
+                    state.model.append(LegacyListItem::new_with_actual_size(
+                        r"C:\fixture\A much longer example filename.txt",
+                        false,
+                        7,
+                        7,
+                        0,
+                        0,
+                    )),
+                    Ok(true)
+                );
+                state.commit_known_model_change(true);
+                state.column_states[0].record_user_resize(60, BASE_DPI);
+                list_view::refresh(state);
+                arrange(window, state);
+                (state.list_window, state.column_states, state.model_revision)
+            };
+            // SAFETY: the test owns the live list and borrows its header.
+            let header = unsafe { SendMessageW(list, LVM_GETHEADER, 0, 0) } as HWND;
+            assert!(!header.is_null());
+            let width = || {
+                // SAFETY: the live report list returns the width as a scalar.
+                unsafe { SendMessageW(list, LVM_GETCOLUMNWIDTH, 0, 0) as i32 }
+            };
+            let before = width();
+            let mut event = NMHEADERW {
+                hdr: NMHDR {
+                    hwndFrom: header,
+                    idFrom: 0,
+                    code: HDN_DIVIDERDBLCLICKW,
+                },
+                iItem: 0,
+                ..NMHEADERW::default()
+            };
+            // SAFETY: this synchronous notification borrows the stack event.
+            // No state lease spans the native ListView's content measurement.
+            unsafe { SendMessageW(list, WM_NOTIFY, 0, (&raw mut event) as LPARAM) };
+            let fitted = width();
+            assert!(fitted > before, "native fit {before} -> {fitted}");
+            let mut lease =
+                try_app_state(window).ok_or_else(|| io::Error::other("missing state"))?;
+            let state = lease.state_mut();
+            let mut expected = original;
+            expected[0].record_user_resize(fitted, state.dpi);
+            assert_eq!(state.column_states, expected);
+            assert_eq!(state.model_revision, revision);
+            assert_eq!(state.sort_mode, None);
+            arrange(window, state);
+            assert_eq!(width(), expected[0].width_px(state.dpi));
+            Ok(())
+        })
+    }
+
+    #[test]
     fn preference_read_failure_preserves_original_on_production_close()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::preferences::{

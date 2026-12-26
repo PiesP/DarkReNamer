@@ -745,6 +745,13 @@ borrowing application state. The ListView still owns release and cancellation,
 and sorting still requires a validated ListView notification and the existing
 command guards. The subclass detaches on header destruction.
 
+The ListView handles ordinary divider double-clicks with its native content
+measurement. The subclass retains only the column index and copied handles
+across default processing. It releases the state lease first, then rechecks
+window ownership, the attached header and column visibility before saving
+the measured width through the existing column preference writer. The status
+column keeps its separate, session-only reset to the measured minimum.
+
 Full refresh verifies the published native count, reserves missing space
 fallibly and prepares one replacement row at a time. A shrink publishes the
 smaller count before removing rows. Growth populates the cache before
