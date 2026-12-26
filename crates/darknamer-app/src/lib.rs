@@ -1608,7 +1608,7 @@ mod tests {
             (SUFFIX, "뒤에\n붙이기", 1, 2),
             (CLEAR_NAME, "이름 본체\n지우기", 2, 0),
             (DELETE_POSITION, "범위\n지우기", 2, 1),
-            (DELETE_DELIMITED, "사이\n지우기", 2, 2),
+            (DELETE_DELIMITED, "묶음\n지우기", 2, 2),
             (KEEP_DIGITS, "숫자만\n남기기", 3, 0),
             (PAD_DIGITS, "자릿수\n맞추기", 3, 1),
             (SEQUENCE, "일련번호\n붙이기", 3, 2),

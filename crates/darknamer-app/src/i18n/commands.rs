@@ -20,8 +20,8 @@ crate::i18n::catalog! {
         DeletePositionRail = ("범위\n지우기", "Delete\nrange", "範囲を\n削除");
         DeletePositionMenu = ("지정 위치 범위 지우기...", "Delete a character range...", "指定した文字位置の範囲を削除...");
         DeletePositionTooltip = ("파일 이름의 지정한 위치 범위를 지웁니다.", "Delete the specified character positions in file names.", "ファイル名の指定した文字位置の範囲を削除します。");
-        DeleteDelimitedRail = ("사이\n지우기", "Delete\nbetween", "間を\n削除");
-        DeleteDelimitedMenu = ("구분자 사이 지우기...", "Delete between delimiters...", "区切り文字の間を削除...");
+        DeleteDelimitedRail = ("묶음\n지우기", "Delete\nsegment", "囲みを\n削除");
+        DeleteDelimitedMenu = ("구분자와 사이 글자 지우기...", "Delete text including delimiters...", "区切り文字を含めて削除...");
         DeleteDelimitedTooltip = ("파일 이름에서 지정한 두 구분자와 그 사이를 지웁니다.", "Delete both specified delimiters and the text between them.", "ファイル名の指定した2つの区切り文字とその間の文字列を削除します。");
         KeepDigitsRail = ("숫자만\n남기기", "Keep\ndigits", "数字のみ\n残す");
         KeepDigitsMenu = ("이름 본체에 숫자만 남기기", "Keep only digits in base names", "名前本体に数字のみ残す");
