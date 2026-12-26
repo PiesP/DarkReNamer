@@ -62,7 +62,7 @@ crate::i18n::catalog! {
         NameInvalid = ("Windows 이름 규칙에 맞지 않음", "does not follow Windows naming rules", "Windowsの命名規則に従っていません");
         Utf16Explanation = ("[U+XXXX]는 원본 UTF-16 코드 단위의 표시이며 입력할 이름이 아닙니다. 대괄호와 원본 …도 코드로 표시합니다.", "[U+XXXX] represents an original UTF-16 code unit, not a name to enter. Brackets and literal … are also shown as codes.", "[U+XXXX]は元のUTF-16コード単位の表示であり、入力する名前ではありません。角括弧と元の…もコードで表示します。");
         End = ("끝", "end", "末尾");
-        InvalidWidth = ("자리수 입력이 잘못되었습니다.", "The digit width is invalid.", "桁数の入力が無効です。");
+        InvalidWidth = ("자릿수 입력이 잘못되었습니다.", "The digit width is invalid.", "桁数の入力が無効です。");
         InvalidInput = ("입력값이 올바르지 않아 목록을 변경하지 않았습니다.", "The input is invalid. The list was not changed.", "入力値が無効なため一覧は変更していません。");
         ProposalLimit = ("변경 결과가 안전 한도를 초과했습니다. 목록은 변경되지 않았습니다. 입력 내용을 줄여 다시 시도하세요.", "The proposed result exceeds the safety limit. The list was not changed. Reduce the input and try again.", "変更結果が安全上限を超えています。一覧は変更していません。入力を減らして再試行してください。");
         ProposalMemory = ("변경 결과를 준비할 메모리가 부족합니다. 목록은 변경되지 않았습니다. 다른 프로그램을 닫고 다시 시도하세요.", "Not enough memory to prepare the proposed result. The list was not changed. Close other programs and try again.", "変更結果を準備するメモリが不足しています。一覧は変更していません。他のプログラムを閉じて再試行してください。");

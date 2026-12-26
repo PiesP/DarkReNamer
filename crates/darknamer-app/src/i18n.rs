@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 pub(crate) mod commands;
 pub(crate) mod common;
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(crate) mod native_ui;
 pub(crate) mod runtime;
 
