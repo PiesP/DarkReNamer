@@ -105,7 +105,10 @@ pub(crate) struct SemanticPalette {
     pub(crate) warning: u32,
     pub(crate) collision: u32,
     pub(crate) preview_tint: u32,
-    pub(crate) apply_keyline: u32,
+    pub(crate) primary_normal: u32,
+    pub(crate) primary_hover: u32,
+    pub(crate) primary_pressed: u32,
+    pub(crate) primary_text: u32,
 }
 
 #[cfg(any(windows, test))]
@@ -137,7 +140,10 @@ pub(super) const PRECISION_LIGHT: SemanticPalette = SemanticPalette {
     warning: color_ref(142, 83, 0),
     collision: color_ref(169, 22, 33),
     preview_tint: color_ref(245, 248, 255),
-    apply_keyline: color_ref(35, 83, 151),
+    primary_normal: color_ref(35, 83, 151),
+    primary_hover: color_ref(26, 68, 130),
+    primary_pressed: color_ref(19, 53, 104),
+    primary_text: color_ref(255, 255, 255),
 };
 
 #[cfg(any(windows, test))]
@@ -164,7 +170,10 @@ pub(super) const GRAPHITE_DARK: SemanticPalette = SemanticPalette {
     warning: color_ref(255, 194, 92),
     collision: color_ref(255, 137, 145),
     preview_tint: color_ref(32, 40, 51),
-    apply_keyline: color_ref(133, 183, 255),
+    primary_normal: color_ref(42, 102, 194),
+    primary_hover: color_ref(50, 112, 206),
+    primary_pressed: color_ref(31, 82, 162),
+    primary_text: color_ref(255, 255, 255),
 };
 
 #[cfg(any(windows, test))]

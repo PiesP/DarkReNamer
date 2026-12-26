@@ -16,6 +16,10 @@ mod command_catalog;
 mod confirmation_display;
 #[cfg(any(windows, test))]
 mod focus_navigation;
+#[cfg(any(windows, test))]
+mod prompt_preview;
+#[cfg(any(windows, test))]
+mod proposal_history;
 mod ui_layout;
 
 pub use command_catalog::{
@@ -32,7 +36,9 @@ pub use command_catalog::{
     rail_tool_spec, rail_tool_specs,
 };
 #[allow(unused_imports, reason = "preserve pre-extraction crate-root paths")]
-pub(crate) use command_catalog::{DELETE_SELECTED_COMMAND, EXIT_COMMAND};
+pub(crate) use command_catalog::{
+    DELETE_SELECTED_COMMAND, EXIT_COMMAND, REDO_PROPOSAL, UNDO_PROPOSAL,
+};
 
 #[cfg(any(windows, test))]
 #[allow(unused_imports, reason = "preserve pre-extraction crate-root paths")]
@@ -43,13 +49,13 @@ pub(crate) use ui_layout::{
     NATIVE_LIST_COLUMN_COUNT, NATIVE_STATUS_COLUMN, NATIVE_STATUS_COLUMN_INDEX, PromptFields,
     PromptFontMetrics, RailMode, StatusLayoutInput, WorkspaceChromeGeometry,
     allocate_primary_column_widths, calculate_appearance_dialog_layout,
-    calculate_apply_readiness_indicator_rect, calculate_blank_list_body_rect,
-    calculate_button_paint_geometry, calculate_command_rail_separator_layout,
-    calculate_main_layout_with_safety, calculate_prompt_layout, calculate_scrollbar_parts,
-    clamp_appearance_dialog_scroll, decorative_separator_line, default_column_states,
-    empty_state_safety_copy, main_layout_window_count, minimum_main_client_height_with_safety,
-    minimum_main_client_width, recommended_main_client_height_with_safety,
-    scale_system_font_height, status_column_width_after_resize,
+    calculate_blank_list_body_rect, calculate_button_paint_geometry,
+    calculate_command_rail_separator_layout, calculate_main_layout_with_safety,
+    calculate_prompt_layout, calculate_scrollbar_parts, clamp_appearance_dialog_scroll,
+    decorative_separator_line, default_column_states, empty_state_safety_copy,
+    main_layout_window_count, minimum_main_client_height_with_safety, minimum_main_client_width,
+    recommended_main_client_height_with_safety, scale_system_font_height,
+    status_column_width_after_resize,
 };
 pub use ui_layout::{
     COLUMNS, ColumnSpec, CommandPlacement, LayoutError, RailDensity, RailDensityPreference,
@@ -1944,22 +1950,10 @@ mod tests {
             assert!(separator.height > 0);
         }
         let apply = placements[0];
-        let indicator = calculate_apply_readiness_indicator_rect(
-            LayoutRect {
-                x: apply.x,
-                y: apply.y,
-                width: apply.width,
-                height: apply.height,
-            },
-            96,
-        )
-        .unwrap_or_default();
-        assert!(indicator.x > apply.x);
-        assert!(indicator.x + indicator.width < apply.x + apply.width);
-        assert!(indicator.y > apply.y);
-        assert!(indicator.bottom() < apply.bottom());
-        assert!(indicator.width > 0);
-        assert!(indicator.height > 0);
+        assert_eq!(apply.command, APPLY);
+        assert_eq!(apply.x, 0);
+        assert_eq!(apply.width, metrics.rail_width);
+        assert!(apply.height > 0);
 
         let right = calculate_command_rail_layout(&RIGHT_RAIL, 348, metrics)?;
         for start in [1, 4, 7] {
@@ -2165,22 +2159,7 @@ mod tests {
                 placements.last().map(|placement| placement.bottom()),
                 Some(available - metrics.rail_bottom_padding)
             );
-
-            let indicator = calculate_apply_readiness_indicator_rect(
-                LayoutRect {
-                    x: apply.x,
-                    y: apply.y,
-                    width: apply.width,
-                    height: apply.height,
-                },
-                dpi,
-            );
-            assert!(indicator.is_some());
-            let indicator = indicator.unwrap_or_default();
-            assert!(indicator.x > apply.x);
-            assert!(indicator.y > apply.y);
-            assert!(indicator.x + indicator.width < apply.x + apply.width);
-            assert!(indicator.bottom() < apply.bottom());
+            assert!(apply.height > 0);
         }
         Ok(())
     }
@@ -2443,7 +2422,17 @@ mod tests {
                     assert!(contrast >= 4.5, "preview text contrast: {contrast}");
                 }
             }
-            assert_ne!(palette.apply_keyline, palette.collision);
+            for primary_surface in [
+                palette.primary_normal,
+                palette.primary_hover,
+                palette.primary_pressed,
+            ] {
+                assert_ne!(primary_surface, palette.collision);
+                let text = luminance(palette.primary_text);
+                let surface = luminance(primary_surface);
+                let contrast = (text.max(surface) + 0.05) / (text.min(surface) + 0.05);
+                assert!(contrast >= 4.5, "primary CTA text contrast: {contrast}");
+            }
         }
     }
 
@@ -4678,6 +4667,7 @@ mod tests {
                 value_one: false,
                 value_two: false,
                 choice: true,
+                preview: false,
             },
             LayoutRect {
                 x: 0,
@@ -4699,6 +4689,7 @@ mod tests {
                 value_one: true,
                 value_two: true,
                 choice: true,
+                preview: false,
             },
             LayoutRect {
                 x: 0,
@@ -4756,6 +4747,7 @@ mod tests {
                 value_one: true,
                 value_two: true,
                 choice: true,
+                preview: false,
             },
             bounds,
         );
@@ -4882,6 +4874,7 @@ mod tests {
                 value_one: mask & 1 != 0,
                 value_two: mask & 2 != 0,
                 choice: mask & 4 != 0,
+                preview: false,
             };
             let expected = PromptLayout {
                 client: rect(0, 0, 380, client_height),
@@ -4892,6 +4885,7 @@ mod tests {
                 label_two: field_ys[1].map(|y| rect(12, y, 70, 26)),
                 choice_label: field_ys[2].map(|y| rect(12, y, 70, 26)),
                 choice: field_ys[2].map(|y| rect(90, y, 278, 26)),
+                preview: None,
                 separator: rect(0, client_height - 54, 380, 2),
                 ok: rect(210, client_height - 44, 75, 32),
                 cancel: rect(293, client_height - 44, 75, 32),
@@ -4913,6 +4907,7 @@ mod tests {
                 label_two: small_fields[1].map(|(y, h)| rect(12, y, 70, h)),
                 choice_label: small_fields[2].map(|(y, h)| rect(12, y, 70, h)),
                 choice: small_fields[2].map(|(y, h)| rect(90, y, 278, h)),
+                preview: None,
                 separator: rect(0, separator_y, 380, 2),
                 ok: rect(210, button.0, 75, button.1),
                 cancel: rect(293, button.0, 75, button.1),
@@ -4930,6 +4925,7 @@ mod tests {
                 label_two: field_ys[1].map(|_| rect(0, 1, 1, 0)),
                 choice_label: field_ys[2].map(|_| rect(0, 1, 1, 0)),
                 choice: field_ys[2].map(|_| rect(1, 1, 0, 0)),
+                preview: None,
                 separator: rect(0, 1, 1, 0),
                 ok: rect(1, 1, 0, 0),
                 cancel: rect(1, 1, 0, 0),
@@ -4956,6 +4952,7 @@ mod tests {
             value_one: true,
             value_two: true,
             choice: true,
+            preview: false,
         };
         let rect = |x, y, width, height| LayoutRect {
             x,
@@ -4976,6 +4973,7 @@ mod tests {
                     label_two: Some(rect(15, 129, 106, 40)),
                     choice_label: Some(rect(15, 179, 106, 40)),
                     choice: Some(rect(131, 179, 404, 40)),
+                    preview: None,
                     separator: rect(0, 229, 550, 3),
                     ok: rect(337, 242, 94, 48),
                     cancel: rect(441, 242, 94, 48),
@@ -4993,6 +4991,7 @@ mod tests {
                     label_two: Some(rect(18, 138, 108, 42)),
                     choice_label: Some(rect(18, 192, 108, 42)),
                     choice: Some(rect(138, 192, 414, 42)),
+                    preview: None,
                     separator: rect(0, 246, 570, 3),
                     ok: rect(314, 261, 113, 51),
                     cancel: rect(439, 261, 113, 51),
@@ -5010,6 +5009,7 @@ mod tests {
                     label_two: Some(rect(24, 108, 98, 26)),
                     choice_label: Some(rect(24, 150, 98, 25)),
                     choice: Some(rect(138, 150, 198, 25)),
+                    preview: None,
                     separator: rect(0, 191, 360, 4),
                     ok: rect(24, 211, 148, 25),
                     cancel: rect(188, 211, 148, 25),
@@ -5056,11 +5056,47 @@ mod tests {
                 label_two: Some(rect(189, 41, 1, 1)),
                 choice_label: Some(rect(189, 42, 1, 1)),
                 choice: Some(rect(190, 42, 1, 1)),
+                preview: None,
                 separator: rect(0, 43, 380, 1),
                 ok: rect(189, 44, 1, 1),
                 cancel: rect(190, 44, 1, 1),
             }
         );
+    }
+
+    #[test]
+    fn prompt_layout_reserves_non_overlapping_preview_slot_across_dpis() -> Result<(), &'static str>
+    {
+        let measured = PromptFontMetrics {
+            title_width: 240,
+            title_height: 22,
+            label_width: 64,
+            label_height: 20,
+            line_height: 20,
+        };
+        let fields = PromptFields {
+            value_one: true,
+            value_two: true,
+            choice: true,
+            preview: true,
+        };
+        let bounds = LayoutRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        for dpi in [96, 120, 144, 192] {
+            let layout = calculate_prompt_layout(dpi, measured, fields, bounds);
+            let preview = layout.preview.ok_or("preview rect missing")?;
+            let choice = layout.choice.ok_or("choice rect missing")?;
+            assert!(preview.y > choice.bottom());
+            assert!(preview.bottom() < layout.separator.y);
+            assert_eq!(preview.width, layout.title.width);
+            assert!(preview.height >= measured.line_height * 2 + scale_dip(4, dpi));
+            assert!(layout.ok.bottom() <= layout.client.height);
+        }
+        Ok(())
     }
 
     #[test]
@@ -5584,7 +5620,7 @@ mod tests {
     fn native_empty_state_and_menu_copy_are_exact() {
         assert_eq!(
             EMPTY_LIST_STATUS,
-            "파일이나 폴더를 끌어 놓거나 Ctrl+O로 추가하세요."
+            "Ctrl+O 파일 추가 · F2 이름 변경 · Ctrl+S 적용"
         );
         assert_eq!(
             command_ui_spec(VERSION).map(|spec| spec.menu_label),

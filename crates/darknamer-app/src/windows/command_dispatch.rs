@@ -26,6 +26,7 @@ use crate::PARENT_PREFIX;
 use crate::PARENT_SUFFIX;
 use crate::PREFIX;
 use crate::PREVIEW_DETAILS;
+use crate::REDO_PROPOSAL;
 use crate::REPLACE;
 use crate::RESET;
 use crate::RESET_PATH;
@@ -41,6 +42,7 @@ use crate::SUFFIX;
 use crate::THEME_DARK;
 use crate::THEME_LIGHT;
 use crate::THEME_SYSTEM;
+use crate::UNDO_PROPOSAL;
 use crate::UNIFY_PATH;
 use crate::UiEffect;
 use crate::VERSION;
@@ -60,6 +62,11 @@ use crate::i18n::native_ui;
 use crate::i18n::native_ui::Text;
 use crate::legacy_command_shortcuts;
 use crate::preview_item_details;
+use crate::prompt_preview::{PromptPreviewConfig, PromptPreviewKind, parse_legacy_atoi};
+use crate::proposal_history::{
+    HistoryApplyError, HistoryStepOutcome, snapshot_destination_parents_for_history,
+    snapshot_proposed_names_for_history,
+};
 use crate::rename::ModelRevision;
 use crate::rename::WindowsRenameBackend;
 use darknamer_core::LegacyInputError;
@@ -203,7 +210,7 @@ impl Drop for AcceleratorTable {
 }
 
 fn native_accelerator_entries() -> Vec<ACCEL> {
-    legacy_command_shortcuts()
+    let mut entries = legacy_command_shortcuts()
         .map(|spec| ACCEL {
             fVirt: FVIRTKEY
                 | match spec.shortcut.modifiers {
@@ -224,7 +231,18 @@ fn native_accelerator_entries() -> Vec<ACCEL> {
             },
             cmd: spec.command,
         })
-        .collect()
+        .collect::<Vec<_>>();
+    entries.push(ACCEL {
+        fVirt: FVIRTKEY | FCONTROL,
+        key: u16::from(b'Z'),
+        cmd: UNDO_PROPOSAL,
+    });
+    entries.push(ACCEL {
+        fVirt: FVIRTKEY | FCONTROL,
+        key: u16::from(b'Y'),
+        cmd: REDO_PROPOSAL,
+    });
+    entries
 }
 
 #[cfg(test)]
@@ -234,7 +252,7 @@ mod accelerator_tests {
     #[test]
     fn native_accelerators_keep_only_the_explicit_remaining_bindings() {
         let entries = native_accelerator_entries();
-        assert_eq!(entries.len(), legacy_command_shortcuts().count());
+        assert_eq!(entries.len(), legacy_command_shortcuts().count() + 2);
         let exact = |command| entries.iter().find(|entry| entry.cmd == command).copied();
         assert!(exact(SORT).is_none());
         assert!(exact(COPY_NAMES).is_none());
@@ -242,6 +260,14 @@ mod accelerator_tests {
         assert!(exact(IMPORT_NAMES).is_none());
         assert!(exact(RESET).is_none());
         assert!(exact(EXIT_COMMAND).is_none());
+        assert_eq!(
+            exact(UNDO_PROPOSAL).map(|entry| (entry.fVirt, entry.key)),
+            Some((FVIRTKEY | FCONTROL, u16::from(b'Z')))
+        );
+        assert_eq!(
+            exact(REDO_PROPOSAL).map(|entry| (entry.fVirt, entry.key)),
+            Some((FVIRTKEY | FCONTROL, u16::from(b'Y')))
+        );
         assert_eq!(
             exact(DELETE_SELECTED_COMMAND).map(|entry| (entry.fVirt, entry.key)),
             Some((FVIRTKEY, VK_DELETE))
@@ -786,22 +812,42 @@ pub(super) fn dispatch_command(
             apply_changes(window, state);
             CommandOutcome::ui(UiEffect::None)
         }
+        UNDO_PROPOSAL => apply_proposal_history_step(state, false),
+        REDO_PROPOSAL => apply_proposal_history_step(state, true),
         RESET => proposal_mutation(state, LegacyList::reset_proposals_changed),
-        RESET_PATH => match state.model.reset_destination_parents() {
-            Ok(changed) => model_outcome(state, !changed.is_empty(), UiEffect::AllRowsChanged),
-            Err(error) => {
-                state.set_transient_status(destination_parent_mutation_error_message(error));
-                CommandOutcome::ui(UiEffect::None)
+        RESET_PATH => {
+            let before = snapshot_destination_parents_for_history(&state.model);
+            match state.model.reset_destination_parents() {
+                Ok(changed) => {
+                    if !changed.is_empty() {
+                        state.proposal_history.record_changed_destinations(
+                            before,
+                            &state.model,
+                            &changed,
+                        );
+                    }
+                    model_outcome(state, !changed.is_empty(), UiEffect::AllRowsChanged)
+                }
+                Err(error) => {
+                    state.set_transient_status(destination_parent_mutation_error_message(error));
+                    CommandOutcome::ui(UiEffect::None)
+                }
             }
-        },
+        }
         CLEAR_LIST => {
             let changed = state.model.clear();
+            if changed {
+                state.proposal_history.clear();
+            }
             set_list_sort_mode(state, None);
             model_outcome(state, changed, UiEffect::AllRowsChanged)
         }
         DELETE_SELECTED_COMMAND => {
             let mut selection = SelectionRestore::capture(state);
             let changed = state.model.remove_rows(&selection.rows) != 0;
+            if changed {
+                state.proposal_history.clear();
+            }
             if state.model.is_empty() {
                 set_list_sort_mode(state, None);
             }
@@ -821,6 +867,7 @@ pub(super) fn dispatch_command(
             };
             let changed = movement.changed();
             if changed {
+                state.proposal_history.clear();
                 set_list_sort_mode(state, None);
             }
             let moved = movement.into_rows();
@@ -933,10 +980,62 @@ fn proposal_mutation(
     state: &mut AppState,
     mutation: impl FnOnce(&mut LegacyList) -> Result<Box<[usize]>, ProposalMutationError>,
 ) -> CommandOutcome {
+    let before = snapshot_proposed_names_for_history(&state.model);
     match mutation(&mut state.model) {
-        Ok(changed) => proposal_outcome(state, changed),
+        Ok(changed) => {
+            if !changed.is_empty() {
+                state
+                    .proposal_history
+                    .record_changed_names(before, &state.model, &changed);
+            }
+            proposal_outcome(state, changed)
+        }
         Err(error) => {
             state.set_transient_status(proposal_mutation_error_message(error));
+            CommandOutcome::ui(UiEffect::None)
+        }
+    }
+}
+
+fn apply_proposal_history_step(state: &mut AppState, redo: bool) -> CommandOutcome {
+    let outcome = if redo {
+        state.proposal_history.redo(&mut state.model)
+    } else {
+        state.proposal_history.undo(&mut state.model)
+    };
+    let status = if redo {
+        Text::DispatchProposalRedone.get()
+    } else {
+        Text::DispatchProposalUndone.get()
+    };
+    match outcome {
+        HistoryStepOutcome::Empty => CommandOutcome::ui(UiEffect::None),
+        HistoryStepOutcome::AppliedNames(changed) => {
+            let did_change = !changed.is_empty();
+            state.commit_known_model_change(did_change);
+            if did_change {
+                state.set_transient_status(status);
+            }
+            CommandOutcome::model(did_change, UiEffect::ProposalRowsChanged(changed))
+        }
+        HistoryStepOutcome::AppliedDestinations(changed) => {
+            let did_change = !changed.is_empty();
+            state.commit_known_model_change(did_change);
+            if did_change {
+                state.set_transient_status(status);
+            }
+            CommandOutcome::model(did_change, UiEffect::AllRowsChanged)
+        }
+        HistoryStepOutcome::Rejected(HistoryApplyError::Proposal(error)) => {
+            state.set_transient_status(proposal_mutation_error_message(error));
+            CommandOutcome::ui(UiEffect::None)
+        }
+        HistoryStepOutcome::Rejected(HistoryApplyError::Destination(error)) => {
+            state.set_transient_status(destination_parent_mutation_error_message(error));
+            CommandOutcome::ui(UiEffect::None)
+        }
+        HistoryStepOutcome::Rejected(HistoryApplyError::Stale) => {
+            update_controls(state);
             CommandOutcome::ui(UiEffect::None)
         }
     }
@@ -1046,7 +1145,19 @@ pub(super) fn prompt_spec(
         value_one,
         value_two,
         choices,
+        preview: None,
     }
+}
+
+fn sample_preview_item(state: &AppState) -> Option<LegacyListItem> {
+    let index = focused_index(state.list_window)
+        .or_else(|| selected_indices(state.list_window).first().copied())
+        .or_else(|| (!state.model.is_empty()).then_some(0))?;
+    state.model.items().get(index).cloned()
+}
+
+fn sample_preview(state: &AppState, kind: PromptPreviewKind) -> Option<PromptPreviewConfig> {
+    sample_preview_item(state).map(|sample| PromptPreviewConfig { kind, sample })
 }
 
 fn prompt_caption(command: u16) -> Option<String> {
@@ -1060,39 +1171,7 @@ fn prompt_caption(command: u16) -> Option<String> {
 }
 
 pub(super) fn legacy_atoi(text: &LegacyText) -> i32 {
-    let value = text.to_string_lossy();
-    let mut characters = value.trim_start().chars().peekable();
-    let sign = match characters.peek().copied() {
-        Some('-') => {
-            characters.next();
-            -1_i64
-        }
-        Some('+') => {
-            characters.next();
-            1_i64
-        }
-        _ => 1_i64,
-    };
-    let mut found = false;
-    let mut number = 0_i64;
-    while let Some(character) = characters.peek().copied() {
-        if !character.is_ascii_digit() {
-            break;
-        }
-        let digit = u32::from(character as u8 - b'0');
-        found = true;
-        characters.next();
-        number = number.saturating_mul(10).saturating_add(i64::from(digit));
-    }
-    if !found {
-        0
-    } else {
-        i32::try_from(number.saturating_mul(sign)).unwrap_or(if sign < 0 {
-            i32::MIN
-        } else {
-            i32::MAX
-        })
-    }
+    parse_legacy_atoi(text)
 }
 
 fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<PreparedPrompt> {
@@ -1100,7 +1179,8 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
     let (spec, continuation) = match command {
         MANUAL_CHANGE => {
             let row = selected_indices(state.list_window).first().copied()?;
-            let current = state.model.items().get(row)?.proposed_name().clone();
+            let sample = state.model.items().get(row)?.clone();
+            let current = sample.proposed_name().clone();
             (
                 prompt_spec(
                     caption,
@@ -1110,7 +1190,11 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                     current,
                     LegacyText::default(),
                     None,
-                ),
+                )
+                .with_preview(Some(PromptPreviewConfig {
+                    kind: PromptPreviewKind::ManualChange,
+                    sample,
+                })),
                 PromptContinuation::ManualChange { row },
             )
         }
@@ -1123,7 +1207,8 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                 LegacyText::default(),
                 LegacyText::default(),
                 None,
-            ),
+            )
+            .with_preview(sample_preview(state, PromptPreviewKind::Replace)),
             PromptContinuation::Replace,
         ),
         PREFIX => (
@@ -1135,7 +1220,8 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                 LegacyText::default(),
                 LegacyText::default(),
                 None,
-            ),
+            )
+            .with_preview(sample_preview(state, PromptPreviewKind::Prefix)),
             PromptContinuation::Prefix,
         ),
         SUFFIX => (
@@ -1147,7 +1233,8 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                 LegacyText::default(),
                 LegacyText::default(),
                 None,
-            ),
+            )
+            .with_preview(sample_preview(state, PromptPreviewKind::Suffix)),
             PromptContinuation::Suffix,
         ),
         EXT_ADD => (
@@ -1159,7 +1246,8 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                 LegacyText::default(),
                 LegacyText::default(),
                 None,
-            ),
+            )
+            .with_preview(sample_preview(state, PromptPreviewKind::ExtensionAdd)),
             PromptContinuation::ExtensionAdd,
         ),
         EXT_REPLACE => (
@@ -1171,7 +1259,8 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                 LegacyText::default(),
                 LegacyText::default(),
                 None,
-            ),
+            )
+            .with_preview(sample_preview(state, PromptPreviewKind::ExtensionReplace)),
             PromptContinuation::ExtensionReplace,
         ),
         PAD_DIGITS => (
@@ -1186,7 +1275,8 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                     label: Text::PromptPadTarget.get(),
                     items: vec![Text::PromptPadLast.get(), Text::PromptPadFirst.get()],
                 }),
-            ),
+            )
+            .with_preview(sample_preview(state, PromptPreviewKind::PadDigits)),
             PromptContinuation::PadDigits,
         ),
         SEQUENCE => (
@@ -1206,7 +1296,8 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                         Text::PromptSequenceFolderPrefix.get(),
                     ],
                 }),
-            ),
+            )
+            .with_preview(sample_preview(state, PromptPreviewKind::Sequence)),
             PromptContinuation::Sequence,
         ),
         DELETE_POSITION => (
@@ -1224,7 +1315,8 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                         Text::PromptDeleteFromEnd.get(),
                     ],
                 }),
-            ),
+            )
+            .with_preview(sample_preview(state, PromptPreviewKind::DeletePosition)),
             PromptContinuation::DeletePosition,
         ),
         DELETE_DELIMITED => (
@@ -1236,7 +1328,8 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                 LegacyText::default(),
                 LegacyText::default(),
                 None,
-            ),
+            )
+            .with_preview(sample_preview(state, PromptPreviewKind::DeleteDelimited)),
             PromptContinuation::DeleteDelimited,
         ),
         SORT => (
@@ -1463,10 +1556,18 @@ pub(super) fn run_prepared_file_dialog_with_destination_validation(
                 session,
                 FileDialogCompletion::Accept,
                 |state| {
+                    let before = snapshot_destination_parents_for_history(&state.model);
                     state
                         .model
                         .unify_destination_parent_changed(&destination_parent)
                         .map(|changed| {
+                            if !changed.is_empty() {
+                                state.proposal_history.record_changed_destinations(
+                                    before,
+                                    &state.model,
+                                    &changed,
+                                );
+                            }
                             let outcome =
                                 model_outcome(state, !changed.is_empty(), UiEffect::AllRowsChanged);
                             apply_command_outcome(window, state, outcome, None);
@@ -1629,17 +1730,25 @@ pub(super) fn finish_import_worker_result(
         );
     }
     match kind {
-        ImportKind::Names => match state.model.import_names_changed(&text) {
-            Ok(changed) => {
-                let outcome = proposal_outcome(state, changed);
-                apply_command_outcome(window, state, outcome, None);
+        ImportKind::Names => {
+            let before = snapshot_proposed_names_for_history(&state.model);
+            match state.model.import_names_changed(&text) {
+                Ok(changed) => {
+                    if !changed.is_empty() {
+                        state
+                            .proposal_history
+                            .record_changed_names(before, &state.model, &changed);
+                    }
+                    let outcome = proposal_outcome(state, changed);
+                    apply_command_outcome(window, state, outcome, None);
+                }
+                Err(error) => message(
+                    window,
+                    proposal_mutation_error_message(error),
+                    Text::DispatchImportNamesTitle.get(),
+                ),
             }
-            Err(error) => message(
-                window,
-                proposal_mutation_error_message(error),
-                Text::DispatchImportNamesTitle.get(),
-            ),
-        },
+        }
         ImportKind::Paths => {
             let remaining = MAX_ADMITTED_SOURCES.saturating_sub(state.model.len());
             let (lines, truncated) = bounded_import_lines(&text, remaining.saturating_add(1));
@@ -1843,12 +1952,31 @@ fn finish_prompt_command(
 ) -> (CommandOutcome, Option<SelectionRestore>) {
     let outcome = match continuation {
         PromptContinuation::ManualChange { row } => {
+            let previous = state
+                .model
+                .items()
+                .get(row)
+                .map(|item| item.proposed_name().clone());
             match state.model.manual_change_changed(row, result.value_one) {
-                Ok(changed) => model_outcome(
-                    state,
-                    changed,
-                    UiEffect::ProposalRowsChanged(vec![row].into_boxed_slice()),
-                ),
+                Ok(changed) => {
+                    if changed
+                        && let Some(before) = previous
+                        && let Some(after) = state
+                            .model
+                            .items()
+                            .get(row)
+                            .map(|item| item.proposed_name().clone())
+                    {
+                        state
+                            .proposal_history
+                            .record_single_name_change(row, before, after);
+                    }
+                    model_outcome(
+                        state,
+                        changed,
+                        UiEffect::ProposalRowsChanged(vec![row].into_boxed_slice()),
+                    )
+                }
                 Err(error) => {
                     state.set_transient_status(proposal_mutation_error_message(error));
                     CommandOutcome::ui(UiEffect::None)
@@ -1947,6 +2075,7 @@ fn finish_delete_position_command(
         state.set_transient_status(Text::DispatchDeleteFromEnd.get());
         return CommandOutcome::ui(UiEffect::None);
     }
+    let before = snapshot_proposed_names_for_history(&state.model);
     let changed = {
         if result.choice == 0 {
             state
@@ -1957,6 +2086,11 @@ fn finish_delete_position_command(
             state.model.delete_last_changed(end as usize)
         }
     };
+    if !changed.is_empty() {
+        state
+            .proposal_history
+            .record_changed_names(before, &state.model, &changed);
+    }
     proposal_outcome(state, changed)
 }
 
@@ -1965,6 +2099,7 @@ fn finish_delete_delimited_command(
     state: &mut AppState,
     result: &PromptResult,
 ) -> CommandOutcome {
+    let before = snapshot_proposed_names_for_history(&state.model);
     let changed = match state
         .model
         .delete_first_delimited_changed(&result.value_one, &result.value_two)
@@ -1976,6 +2111,11 @@ fn finish_delete_delimited_command(
         }
         Err(_) => Box::default(),
     };
+    if !changed.is_empty() {
+        state
+            .proposal_history
+            .record_changed_names(before, &state.model, &changed);
+    }
     proposal_outcome(state, changed)
 }
 
@@ -2037,6 +2177,7 @@ fn sort_rows(
         set_list_sort_mode(state, Some(mode));
     }
     if changed {
+        state.proposal_history.clear();
         (
             model_outcome(state, true, UiEffect::AllRowsChanged),
             Some(selection),

@@ -19,6 +19,8 @@ crate::i18n::catalog! {
         MenuFolderName = ("폴더명 사용(&F)", "Use &folder name", "フォルダー名を使用(&F)");
         MenuRecovery = ("복구(&R)", "&Recovery", "復旧(&R)");
         MenuExit = ("종료(&Q)\tAlt+F4", "E&xit\tAlt+F4", "終了(&Q)\tAlt+F4");
+        MenuUndoProposal = ("변경안 실행 취소(&U)\tCtrl+Z", "&Undo proposal\tCtrl+Z", "変更案を元に戻す(&U)\tCtrl+Z");
+        MenuRedoProposal = ("변경안 다시 실행(&R)\tCtrl+Y", "&Redo proposal\tCtrl+Y", "変更案をやり直す(&R)\tCtrl+Y");
         MenuRemoveSelected = ("선택 항목을 목록에서 제거\tDelete", "Remove selected from list\tDelete", "選択項目を一覧から削除\tDelete");
         MenuThemeSystem = ("시스템 설정(&S)", "&System", "システム設定(&S)");
         MenuThemeLight = ("밝게(&L)", "&Light", "ライト(&L)");
@@ -139,6 +141,9 @@ crate::i18n::catalog! {
         DispatchDeleteFromEnd = ("뒤에서부터 삭제하려면 시작 위치를 비우거나 0을 입력하세요.", "To delete from the end, leave the start blank or enter 0.", "末尾から削除するには、開始位置を空欄にするか 0 を入力してください。");
         DispatchInvalidDelimiters = ("시작/끝 문자가 정확하게 지정되지 않았습니다.", "Start and end delimiters were not specified correctly.", "開始文字と終了文字が正しく指定されていません。");
         DispatchPreviewOnly = ("미리보기 · ‘변경 적용’ 전에는 파일을 수정하지 않습니다.", "Preview · Files are unchanged until Apply changes.", "プレビュー · 「変更を適用」までファイルは変更されません。");
+        DispatchProposalUndone = ("변경안을 실행 취소했습니다. 파일은 변경되지 않았습니다.", "Undid the last proposal edit. Files are unchanged.", "変更案を元に戻しました。ファイルは変更されていません。");
+        DispatchProposalRedone = ("변경안을 다시 실행했습니다. 파일은 변경되지 않았습니다.", "Redid the proposal edit. Files are unchanged.", "変更案をやり直しました。ファイルは変更されていません。");
+        PromptPreviewUnchangedHeader = ("미리보기 (변경 없음)", "Preview (unchanged)", "プレビュー (変更なし)");
         DispatchReadOnlyGuidance = ("복구 잠금 상태에서는 목록과 변경안을 편집할 수 없습니다. 복구 메뉴에서 상태와 가능한 작업을 확인하세요. 모양·언어 설정, 정보 보기와 종료는 계속 사용할 수 있습니다.", "While recovery is locked, the list and proposals cannot be edited. Use the Recovery menu to view the status and available actions. Appearance/language settings, About and Exit remain available.", "復旧がロックされている間は、一覧や変更案を編集できません。復旧メニューで状態と実行可能な操作を確認してください。外観・言語設定、情報表示、終了は引き続き使用できます。");
         DispatchMutationGuidance = ("파일 변경이 끝날 때까지 목록과 변경안을 편집할 수 없습니다. 테마·언어 설정, 정보 보기와 종료 요청은 계속 사용할 수 있습니다.", "The list and proposals cannot be edited until file changes finish. Theme/language settings, About and requests to exit remain available.", "ファイルの変更が終わるまでは、一覧や変更案を編集できません。テーマ・言語設定、情報表示、終了の要求は引き続き使用できます。");
         DispatchTargetFilesOnly = ("대상 폴더 지정은 일반 파일만 있는 목록에서 사용할 수 있습니다. 폴더 항목을 목록에서 제거한 뒤 다시 시도하세요.", "Destination folder selection requires a list of regular files only. Remove folder items from the list and try again.", "移動先フォルダーの指定は通常のファイルだけの一覧で使用できます。フォルダー項目を一覧から削除して再試行してください。");
@@ -156,6 +161,9 @@ crate::i18n::catalog! {
     }
     messages {
         prompt_manual_current(current: &dyn std::fmt::Display) = ("현재 이름: {current}", "Current name: {current}", "現在の名前: {current}");
+        prompt_preview_before_line(before: &dyn std::fmt::Display) = ("미리보기: {before}", "Preview: {before}", "プレビュー: {before}");
+        prompt_preview_after_line(after: &dyn std::fmt::Display) = ("→ {after}", "→ {after}", "→ {after}");
+        prompt_preview_invalid(reason: &dyn std::fmt::Display) = ("미리보기 오류: {reason}", "Preview error: {reason}", "プレビューエラー: {reason}");
         dialog_prompt_failure(detail: &dyn std::fmt::Display) = ("입력창을 처리하지 못했습니다. {detail}", "The input dialog could not be processed. {detail}", "入力ダイアログを処理できませんでした。{detail}");
         dialog_copy_failure(error: &dyn std::fmt::Display) = ("클립보드에 복사하지 못했습니다: {error}", "Could not copy to the clipboard: {error}", "クリップボードにコピーできませんでした: {error}");
         dialog_copy_failure_retry(error: &dyn std::fmt::Display) = ("클립보드에 복사하지 못했습니다: {error}\n다시 시도할 수 있습니다.", "Could not copy to the clipboard: {error}\nYou can try again.", "クリップボードにコピーできませんでした: {error}\n再試行できます。");

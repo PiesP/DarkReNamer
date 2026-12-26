@@ -1070,32 +1070,6 @@ pub(crate) fn calculate_blank_list_body_rect(
     })
 }
 
-/// Derives the decorative readiness indicator inside an Apply button.
-#[cfg(any(windows, test))]
-#[must_use]
-pub(crate) fn calculate_apply_readiness_indicator_rect(
-    button: LayoutRect,
-    dpi: u32,
-) -> Option<LayoutRect> {
-    let horizontal_inset = scale_dip(4, dpi).max(0).min(button.width.saturating_div(2));
-    let available_width = button
-        .width
-        .saturating_sub(horizontal_inset.saturating_mul(2));
-    let width = scale_dip(2, dpi).max(0).min(available_width);
-    let vertical_inset = scale_dip(6, dpi)
-        .max(0)
-        .min(button.height.saturating_div(2));
-    let height = button
-        .height
-        .saturating_sub(vertical_inset.saturating_mul(2));
-    (width > 0 && height > 0).then_some(LayoutRect {
-        x: button.x.saturating_add(horizontal_inset),
-        y: button.y.saturating_add(vertical_inset),
-        width,
-        height,
-    })
-}
-
 /// Message-font measurements used by the native prompt layout.
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -1114,6 +1088,7 @@ pub(crate) struct PromptFields {
     pub(crate) value_one: bool,
     pub(crate) value_two: bool,
     pub(crate) choice: bool,
+    pub(crate) preview: bool,
 }
 
 /// Complete prompt client geometry calculated without Win32 dependencies.
@@ -1128,6 +1103,7 @@ pub(crate) struct PromptLayout {
     pub(crate) label_two: Option<LayoutRect>,
     pub(crate) choice_label: Option<LayoutRect>,
     pub(crate) choice: Option<LayoutRect>,
+    pub(crate) preview: Option<LayoutRect>,
     pub(crate) separator: LayoutRect,
     pub(crate) ok: LayoutRect,
     pub(crate) cancel: LayoutRect,
@@ -1179,16 +1155,20 @@ pub(crate) fn calculate_prompt_layout(
         .saturating_add(scale_dip(8, dpi))
         .max(measured.label_height.max(0));
     let desired_button_height = line_height.saturating_add(scale_dip(14, dpi));
+    let desired_preview_height = line_height
+        .saturating_mul(2)
+        .saturating_add(scale_dip(4, dpi));
     let desired_separator_height = scale_dip(2, dpi).max(1);
     let sections = [
         Some(desired_title_height),
         fields.value_one.then_some(desired_field_height),
         fields.value_two.then_some(desired_field_height),
         fields.choice.then_some(desired_field_height),
+        fields.preview.then_some(desired_preview_height),
         Some(desired_separator_height),
         Some(desired_button_height),
     ];
-    // The same six-slot array defines capacity and enumeration, so every active
+    // The same seven-slot array defines capacity and enumeration, so every active
     // section fits. Only the compacted active range participates in geometry.
     let section_count = sections.iter().flatten().count();
     let mut desired_heights = sections.map(|_| 0);
@@ -1263,6 +1243,17 @@ pub(crate) fn calculate_prompt_layout(
     let (edit_one, label_one) = field(fields.value_one).unzip();
     let (edit_two, label_two) = field(fields.value_two).unzip();
     let (choice, choice_label) = field(fields.choice).unzip();
+    let preview = fields.preview.then(|| {
+        let height = next_height();
+        let rect = LayoutRect {
+            x: horizontal_padding,
+            y,
+            width: content_width,
+            height,
+        };
+        y = y.saturating_add(height).saturating_add(vertical_gap);
+        rect
+    });
     let separator = LayoutRect {
         x: 0,
         y,
@@ -1305,6 +1296,7 @@ pub(crate) fn calculate_prompt_layout(
         label_two,
         choice_label,
         choice,
+        preview,
         separator,
         ok,
         cancel,

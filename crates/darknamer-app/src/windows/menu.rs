@@ -29,6 +29,7 @@ use crate::NATIVE_STATUS_COLUMN_WIDTH_DIP;
 use crate::PARENT_PREFIX;
 use crate::PARENT_SUFFIX;
 use crate::PREVIEW_DETAILS;
+use crate::REDO_PROPOSAL;
 use crate::RESET;
 use crate::RESET_PATH;
 use crate::RIGHT_RAIL;
@@ -43,6 +44,7 @@ use crate::StatusLayoutInput;
 use crate::THEME_DARK;
 use crate::THEME_LIGHT;
 use crate::THEME_SYSTEM;
+use crate::UNDO_PROPOSAL;
 use crate::UNIFY_PATH;
 use crate::VERSION;
 use crate::advanced_appearance_available;
@@ -77,15 +79,17 @@ use super::{
     EMPTY_INSTRUCTION_ID, EMPTY_SAFETY_ID, EXPORT_RECOVERY_JOURNAL, LIST_ID,
     LIST_VIEW_EXTENDED_STYLES, SHOW_RECOVERY_STATUS, STATUS_COUNT_ID, STATUS_MESSAGE_ID,
     WM_APP_EMPTY_SAFETY_COPY, WM_APP_LAYOUT, WM_APP_MENU_REDRAW, WM_APP_RESTORE_FOCUS,
-    apply_native_appearance_nonblocking, install_list_view_notification_subclass,
+    apply_native_appearance_nonblocking, focused_index, install_list_view_notification_subclass,
     native_list_header_height_px, query_system_text_scale_factor, refresh, refresh_system_theme,
     selected_indices, set_status, update_dpi_metrics, update_primary_column_widths, wide,
 };
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::LPARAM;
 use windows_sys::Win32::Foundation::LRESULT;
+use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Foundation::WPARAM;
+use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::Graphics::Gdi::CreateFontIndirectW;
 use windows_sys::Win32::Graphics::Gdi::DT_CALCRECT;
 use windows_sys::Win32::Graphics::Gdi::DT_NOPREFIX;
@@ -116,6 +120,8 @@ use windows_sys::Win32::UI::Controls::LVCF_WIDTH;
 use windows_sys::Win32::UI::Controls::LVCFMT_LEFT;
 use windows_sys::Win32::UI::Controls::LVCFMT_RIGHT;
 use windows_sys::Win32::UI::Controls::LVCOLUMNW;
+use windows_sys::Win32::UI::Controls::LVIR_BOUNDS;
+use windows_sys::Win32::UI::Controls::LVM_GETITEMRECT;
 use windows_sys::Win32::UI::Controls::LVM_INSERTCOLUMNW;
 use windows_sys::Win32::UI::Controls::LVM_SETEXTENDEDLISTVIEWSTYLE;
 use windows_sys::Win32::UI::Controls::LVS_REPORT;
@@ -1376,12 +1382,34 @@ pub(super) fn apply_command_states(state: &AppState) {
         )
     };
     let activity = state.worker_activity();
-    let advanced_enabled = advanced_appearance_available(
-        activity.admission || activity.import || activity.plan || activity.apply,
-        state.confirmation_pending,
-    );
+    let worker_active = activity.admission || activity.import || activity.plan || activity.apply;
+    let history_unlocked = !state.read_only_locked()
+        && !state.mutation_locked
+        && !state.close_pending
+        && !worker_active;
+    let advanced_enabled = advanced_appearance_available(worker_active, state.confirmation_pending);
     // SAFETY: these are application-owned auxiliary menu items on the live menu.
     unsafe {
+        EnableMenuItem(
+            state.menu,
+            u32::from(UNDO_PROPOSAL),
+            MF_BYCOMMAND
+                | if history_unlocked && state.proposal_history.can_undo() {
+                    MF_ENABLED
+                } else {
+                    MF_GRAYED
+                },
+        );
+        EnableMenuItem(
+            state.menu,
+            u32::from(REDO_PROPOSAL),
+            MF_BYCOMMAND
+                | if history_unlocked && state.proposal_history.can_redo() {
+                    MF_ENABLED
+                } else {
+                    MF_GRAYED
+                },
+        );
         EnableMenuItem(
             state.menu,
             u32::from(APPEARANCE_ADVANCED),
@@ -1687,6 +1715,8 @@ fn owner_menu_label_for_tag(data: usize) -> Option<String> {
     }
     match id {
         EXIT_COMMAND => Some(Text::MenuExit.get().to_owned()),
+        UNDO_PROPOSAL => Some(Text::MenuUndoProposal.get().to_owned()),
+        REDO_PROPOSAL => Some(Text::MenuRedoProposal.get().to_owned()),
         DELETE_SELECTED_COMMAND => Some(Text::MenuRemoveSelected.get().to_owned()),
         THEME_SYSTEM => Some(Text::MenuThemeSystem.get().to_owned()),
         THEME_LIGHT => Some(Text::MenuThemeLight.get().to_owned()),
@@ -1902,6 +1932,148 @@ pub(super) fn create_owner_draw_menu_for_test() -> io::Result<OwnedMenu> {
     create_menu_for_mode(true)
 }
 
+pub(super) struct PreparedContextMenu {
+    pub(super) menu: OwnedMenu,
+    pub(super) x: i32,
+    pub(super) y: i32,
+}
+
+pub(super) fn context_menu_command_allowed(state: &AppState, command: u16) -> bool {
+    if state.active_prompt.is_some()
+        || state.appearance_dialog.is_some()
+        || state.close_pending
+        || state.read_only_locked()
+        || state.mutation_locked
+    {
+        return false;
+    }
+    match command {
+        MANUAL_CHANGE | MOVE_UP | MOVE_DOWN | UNIFY_PATH | DELETE_SELECTED_COMMAND => {
+            command_state(state, command)
+        }
+        PREVIEW_DETAILS => {
+            state.preview_details_available(selected_indices(state.list_window).len())
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn prepare_list_context_menu(
+    state: &AppState,
+    lparam: LPARAM,
+) -> Option<PreparedContextMenu> {
+    if state.active_prompt.is_some()
+        || state.appearance_dialog.is_some()
+        || state.close_pending
+        || state.model.is_empty()
+        || state.list_window.is_null()
+    {
+        return None;
+    }
+    let selected = selected_indices(state.list_window);
+    let selected_count = selected.len();
+    let raw_x = (lparam & 0xFFFF) as u16 as i16 as i32;
+    let raw_y = ((lparam >> 16) & 0xFFFF) as u16 as i16 as i32;
+    let (x, y) = if raw_x == -1 && raw_y == -1 {
+        let anchor_row = focused_index(state.list_window)
+            .or_else(|| selected.first().copied())
+            .filter(|&row| row < state.model.len());
+        let mut point = POINT {
+            x: scale_dip(16, state.dpi),
+            y: scale_dip(24, state.dpi),
+        };
+        if let Some(row) = anchor_row {
+            let mut rect = RECT {
+                left: LVIR_BOUNDS as i32,
+                ..RECT::default()
+            };
+            // SAFETY: list_window is live, row < model.len(), and rect is writable.
+            if unsafe {
+                SendMessageW(
+                    state.list_window,
+                    LVM_GETITEMRECT,
+                    row,
+                    (&mut rect as *mut RECT) as LPARAM,
+                )
+            } != 0
+            {
+                point.x = rect.left.saturating_add(scale_dip(24, state.dpi));
+                point.y = rect
+                    .top
+                    .saturating_add(rect.bottom.saturating_sub(rect.top) / 2);
+            }
+        }
+        // SAFETY: list_window is live and point is writable stack storage.
+        if unsafe { ClientToScreen(state.list_window, &mut point) } == 0 {
+            return None;
+        }
+        (point.x, point.y)
+    } else {
+        (raw_x, raw_y)
+    };
+    let mut popup = MenuBuilder::popup(state.owner_draw_menu).ok()?;
+    let manual_label = catalog_menu_label(MANUAL_CHANGE).ok()?;
+    let move_up_label = catalog_menu_label(MOVE_UP).ok()?;
+    let move_down_label = catalog_menu_label(MOVE_DOWN).ok()?;
+    let unify_label = catalog_menu_label(UNIFY_PATH).ok()?;
+    popup.item(MANUAL_CHANGE, &manual_label).ok()?;
+    popup
+        .item(PREVIEW_DETAILS, Text::MenuPreviewDetails.get())
+        .ok()?;
+    popup.separator().ok()?;
+    popup.item(MOVE_UP, &move_up_label).ok()?;
+    popup.item(MOVE_DOWN, &move_down_label).ok()?;
+    popup.separator().ok()?;
+    popup.item(UNIFY_PATH, &unify_label).ok()?;
+    popup
+        .item(
+            DELETE_SELECTED_COMMAND,
+            &command_menu_label(&DELETE_SELECTED_UI_SPEC),
+        )
+        .ok()?;
+    let menu = popup.finish();
+    let entries = [
+        (MANUAL_CHANGE, command_state(state, MANUAL_CHANGE)),
+        (
+            PREVIEW_DETAILS,
+            state.preview_details_available(selected_count),
+        ),
+        (MOVE_UP, command_state(state, MOVE_UP)),
+        (MOVE_DOWN, command_state(state, MOVE_DOWN)),
+        (UNIFY_PATH, command_state(state, UNIFY_PATH)),
+        (
+            DELETE_SELECTED_COMMAND,
+            command_state(state, DELETE_SELECTED_COMMAND),
+        ),
+    ];
+    for (id, enabled) in entries {
+        // SAFETY: menu is our live transient HMENU just built above.
+        unsafe {
+            EnableMenuItem(
+                menu.as_raw(),
+                u32::from(id),
+                MF_BYCOMMAND | if enabled { MF_ENABLED } else { MF_GRAYED },
+            );
+        }
+    }
+    if state.owner_draw_menu
+        && let Some(resources) = state.appearance_resources.as_ref()
+    {
+        let info = windows_sys::Win32::UI::WindowsAndMessaging::MENUINFO {
+            cbSize: size_of::<windows_sys::Win32::UI::WindowsAndMessaging::MENUINFO>() as u32,
+            fMask: windows_sys::Win32::UI::WindowsAndMessaging::MIM_BACKGROUND,
+            hbrBack: resources.window_brush(),
+            ..windows_sys::Win32::UI::WindowsAndMessaging::MENUINFO::default()
+        };
+        // SAFETY: menu is live and window_brush remains owned by AppState while
+        // the transient context menu tracks on this UI thread.
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::SetMenuInfo(menu.as_raw(), &info);
+        }
+    }
+    Some(PreparedContextMenu { menu, x, y })
+}
+
 fn create_menu_for_mode(owner_draw: bool) -> io::Result<OwnedMenu> {
     let mut menu = MenuBuilder::bar(owner_draw)?;
     append_file_popup(&mut menu)?;
@@ -1956,6 +2128,9 @@ fn append_file_popup(menu: &mut MenuBuilder) -> io::Result<()> {
 
 fn append_edit_popup(menu: &mut MenuBuilder) -> io::Result<()> {
     let mut edit = MenuBuilder::popup(menu.owner_draw)?;
+    edit.item(UNDO_PROPOSAL, Text::MenuUndoProposal.get())?;
+    edit.item(REDO_PROPOSAL, Text::MenuRedoProposal.get())?;
+    edit.separator()?;
     edit.item(MANUAL_CHANGE, &catalog_menu_label(MANUAL_CHANGE)?)?;
     edit.item(
         DELETE_SELECTED_COMMAND,

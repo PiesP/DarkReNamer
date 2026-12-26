@@ -6,7 +6,7 @@ crate::i18n::catalog! {
         LanguageSaving = ("다음 정상 실행에 사용할 UI 언어를 저장 중입니다. 현재 작업은 유지됩니다.", "Saving UI language for the next normal startup. Current work is preserved.", "次回の通常起動で使用するUI言語を保存中です。現在の作業は保持されます。");
         LanguageSaved = ("UI 언어를 저장했습니다. 다음 정상 실행 때 적용하며 현재 작업은 유지됩니다.", "UI language saved for the next normal startup. Current work is preserved.", "UI言語を保存しました。次回の通常起動時に適用され、現在の作業は保持されます。");
         LanguageWriterStopped = ("UI 언어 저장 처리가 비정상 종료되었습니다. 다시 시작하면 선택이 유지되지 않을 수 있습니다.", "UI language writer stopped unexpectedly; the selection may not survive restart.", "UI言語の保存処理が異常終了しました。再起動後に選択が保持されない可能性があります。");
-        EmptyList = ("파일이나 폴더를 끌어 놓거나 Ctrl+O로 추가하세요.", "Drop files or folders here, or add them with Ctrl+O.", "ファイルやフォルダーをドロップするか、Ctrl+Oで追加してください。");
+        EmptyList = ("Ctrl+O 파일 추가 · F2 이름 변경 · Ctrl+S 적용", "Ctrl+O Add files · F2 Rename · Ctrl+S Apply", "Ctrl+O ファイル追加 · F2 名前変更 · Ctrl+S 適用");
         PreviewRenderBlocked = ("미리보기를 표시하지 못해 적용을 잠갔습니다. 목록 작업을 다시 시도하거나 앱을 다시 시작하세요.", "Apply is locked because the preview could not be displayed. Retry the list operation or restart the app.", "プレビューを表示できないため適用をロックしました。一覧の操作を再試行するか、アプリを再起動してください。");
         PreviewSyncBlocked = ("미리보기 표시가 동기화되지 않아 적용할 수 없습니다. 목록 작업을 다시 시도하거나 앱을 다시 시작하세요.", "Apply is unavailable because the preview is out of sync. Retry the list operation or restart the app.", "プレビュー表示が同期していないため適用できません。一覧の操作を再試行するか、アプリを再起動してください。");
         EmptyInstruction = ("파일이나 폴더를 여기에 끌어오세요", "Drop files or folders here", "ファイルやフォルダーをここにドロップ");

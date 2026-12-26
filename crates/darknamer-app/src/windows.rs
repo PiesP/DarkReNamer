@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 
 use crate::icon_cache::IconCacheKey;
+use crate::proposal_history::ProposalHistory;
 
 use crate::preferences::lifecycle::PreferencePersistence;
 #[cfg(test)]
@@ -156,6 +157,8 @@ use dialog::{PromptState, create_prompt_children, modal_native_dialog};
 use dialog::{prepare_recovery_export_directory_for_test, window_text};
 use drag_drop::{DropTargetRegistrations, register_drop_targets};
 
+#[cfg(test)]
+use appearance::draw_owner_rail_button;
 use list_view::{
     LIST_VIEW_EXTENDED_STYLES, RenderedRow, handle_header_end_track, handle_list_custom_draw,
     handle_list_infotip, install_list_view_notification_subclass, native_list_header_height_px,
@@ -167,12 +170,13 @@ use list_view::{
 use menu::create_drop_overlay;
 use menu::{
     OwnedFont, OwnedMenu, OwnerMenuDataStore, OwnerMenuKind, apply_cancel_control_state,
-    apply_command_states, arrange, child, create_children, create_message_font,
-    handle_focus_navigation, handle_owner_menu_char, measure_text, move_window_dip,
-    owner_menu_has_submenu, owner_menu_is_separator, owner_menu_kind, owner_menu_label,
-    owner_menu_uses_radio, place_list_view_below_siblings, prepare_menu_appearance,
-    query_high_contrast_active, record_child_focus, refresh_forced_colors, refresh_system_fonts,
-    restore_child_focus, schedule_focus_target, set_drop_overlay_control, update_controls,
+    apply_command_states, arrange, child, context_menu_command_allowed, create_children,
+    create_message_font, handle_focus_navigation, handle_owner_menu_char, measure_text,
+    move_window_dip, owner_menu_has_submenu, owner_menu_is_separator, owner_menu_kind,
+    owner_menu_label, owner_menu_uses_radio, place_list_view_below_siblings,
+    prepare_list_context_menu, prepare_menu_appearance, query_high_contrast_active,
+    record_child_focus, refresh_forced_colors, refresh_system_fonts, restore_child_focus,
+    schedule_focus_target, set_drop_overlay_control, update_controls,
 };
 #[cfg(test)]
 use menu::{
@@ -258,7 +262,7 @@ use windows_sys::Win32::UI::Controls::{
 };
 #[cfg(test)]
 use windows_sys::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_DEFAULT, ODS_FOCUS, ODT_BUTTON, ODT_MENU,
+    DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_DEFAULT, ODS_FOCUS, ODS_SELECTED, ODT_BUTTON, ODT_MENU,
     STATE_SYSTEM_UNAVAILABLE, TTM_GETTIPBKCOLOR, TTM_GETTIPTEXTCOLOR,
 };
 
@@ -313,7 +317,7 @@ use appearance::apply_tooltip_appearance;
 use appearance::{
     AppearanceResources, SeparatorSurface, StaticControlColors, WinRtGuard,
     apply_auxiliary_dwm_title_frame, apply_native_appearance_nonblocking, draw_custom_button,
-    draw_owner_button, draw_owner_menu, draw_owner_rail_button, draw_owner_separator,
+    draw_owner_button, draw_owner_main_button, draw_owner_menu, draw_owner_separator,
     erase_themed_background, measure_owner_menu, paint_menu_bottom_edge,
     query_system_text_scale_factor, query_system_theme, refresh_system_theme,
     static_control_colors,
@@ -347,8 +351,8 @@ use crate::{
     EmptyStatePresentation, GRAPHITE_DARK, IMPORT_PATHS, INITIAL_HEIGHT, INITIAL_WIDTH, LEFT_RAIL,
     PreviewEmphasis, REPLACE, RESET, RIGHT_RAIL, RailDensity, RailDensityPreference, RailMode,
     SHOW_FULL_PATH, STATUS_CANCEL_LABEL, THEME_DARK, THEME_LIGHT, THEME_SYSTEM, UNIFY_PATH,
-    VERSION, calculate_apply_readiness_indicator_rect, calculate_command_rail_layout,
-    command_menu_label, command_ui_spec, empty_state_safety_copy, rail_tool_spec, semantic_palette,
+    VERSION, calculate_command_rail_layout, command_menu_label, command_ui_spec,
+    empty_state_safety_copy, rail_tool_spec, semantic_palette,
 };
 
 const LIST_ID: usize = 1000;
@@ -898,6 +902,7 @@ struct AppState {
     append_index: LegacyAppendIndex<fn(&LegacyText, &LegacyText) -> std::cmp::Ordering>,
     shown_columns: [bool; 4],
     sort_mode: Option<LegacySortMode>,
+    proposal_history: ProposalHistory,
     column_states: [ColumnState; 7],
     status_column_width_dip: i32,
     appearance: UiAppearance,
@@ -1063,6 +1068,7 @@ impl AppState {
             ),
             shown_columns: shown_columns(&column_states),
             sort_mode: None,
+            proposal_history: ProposalHistory::default(),
             column_states,
             status_column_width_dip: NATIVE_STATUS_COLUMN_WIDTH_DIP,
             appearance,
@@ -4763,18 +4769,8 @@ mod tests {
             let surface = MemoryPaintSurface::create(apply, width, height)?;
             let dc = surface.dc();
             let paint_result = (|| -> io::Result<()> {
-                let indicator = calculate_apply_readiness_indicator_rect(
-                    LayoutRect {
-                        x: rect.left,
-                        y: rect.top,
-                        width: rect.right.saturating_sub(rect.left),
-                        height: rect.bottom.saturating_sub(rect.top),
-                    },
-                    dpi,
-                )
-                .ok_or_else(|| io::Error::other("Apply readiness indicator is missing"))?;
-                let sample_x = indicator.x.saturating_add(indicator.width / 2);
-                let sample_y = indicator.y.saturating_add(indicator.height / 2);
+                let sample_x = rect.left.saturating_add(4);
+                let sample_y = rect.top.saturating_add(height / 2);
                 let resources = AppearanceResources::create(GRAPHITE_DARK)?;
                 let mut draw = DRAWITEMSTRUCT {
                     CtlType: ODT_BUTTON,
@@ -4810,9 +4806,20 @@ mod tests {
                     dpi,
                     (&raw mut draw) as LPARAM,
                 ));
-                let indicator_pixel = checked_pixel(dc, sample_x, sample_y);
-                assert_eq!(indicator_pixel, GRAPHITE_DARK.apply_keyline);
+                let primary_pixel = checked_pixel(dc, sample_x, sample_y);
+                assert_eq!(primary_pixel, GRAPHITE_DARK.primary_normal);
 
+                draw.itemState = ODS_DEFAULT | ODS_FOCUS | ODS_SELECTED;
+                assert!(draw_owner_rail_button(
+                    Some(&resources),
+                    Some(apply),
+                    dpi,
+                    (&raw mut draw) as LPARAM,
+                ));
+                let pressed_pixel = checked_pixel(dc, sample_x, sample_y);
+                assert_eq!(pressed_pixel, GRAPHITE_DARK.primary_pressed);
+
+                draw.itemState = ODS_DEFAULT | ODS_FOCUS;
                 assert!(draw_owner_rail_button(
                     Some(&resources),
                     None,
@@ -6611,6 +6618,10 @@ mod tests {
                 edit_two: null_mut(),
                 choice_label: null_mut(),
                 combo: null_mut(),
+                preview: null_mut(),
+                preview_tone: crate::prompt_preview::PromptPreviewTone::Unchanged,
+                preview_text: String::new(),
+                preview_width: 0,
                 separator: null_mut(),
                 ok: null_mut(),
                 cancel: null_mut(),
@@ -7319,5 +7330,144 @@ mod tests {
         );
         assert!(target_directory.is_dir());
         Ok(())
+    }
+
+    #[test]
+    fn context_menu_handles_do_not_leak_and_sparse_undo_redo_updates_proposals()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // SAFETY: the system STATIC class and current module are process-global.
+        let parent = unsafe {
+            CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                640,
+                480,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null_mut(),
+            )
+        };
+        if parent.is_null() {
+            return Err(io::Error::last_os_error().into());
+        }
+        let directory = tempfile::tempdir()?;
+        let result = (|| -> io::Result<()> {
+            let mut state = AppState::new(initialize_safe_runtime_at(directory.path())?);
+            create_children(parent, &mut state)?;
+            let menu = create_owner_draw_menu_for_test()?;
+            let attached = menu.attach(parent)?;
+            state.menu = attached.handle;
+            state.menu_owner_data = attached.owner_data;
+            state.owner_draw_menu = attached.owner_draw;
+
+            let rows = vec![
+                LegacyListItem::new_with_actual_size(r"C:\items\c.txt", false, 300, 300, 10, 20),
+                LegacyListItem::new_with_actual_size(r"C:\items\a.txt", false, 100, 100, 30, 40),
+                LegacyListItem::new_with_actual_size(r"C:\items\b.txt", false, 200, 200, 20, 10),
+            ];
+            assert_eq!(state.model.append_batch(rows), Ok(3));
+            refresh(&mut state);
+            select_rows(state.list_window, &[0]);
+            update_controls(&mut state);
+
+            // 1. Transient context menu builds, honors guards, and leaks zero handles.
+            let mouse_lparam = ((120_u32 as usize) | ((180_u32 as usize) << 16)) as LPARAM;
+            let prepared_mouse = prepare_list_context_menu(&state, mouse_lparam)
+                .ok_or_else(|| io::Error::other("mouse context menu was not prepared"))?;
+            assert_eq!((prepared_mouse.x, prepared_mouse.y), (120, 180));
+            drop(prepared_mouse);
+            let keyboard_lparam =
+                (-1_i16 as u16 as usize | ((-1_i16 as u16 as usize) << 16)) as LPARAM;
+            let prepared_kb = prepare_list_context_menu(&state, keyboard_lparam)
+                .ok_or_else(|| io::Error::other("keyboard context menu was not prepared"))?;
+            drop(prepared_kb);
+            assert!(context_menu_command_allowed(&state, crate::MANUAL_CHANGE));
+            assert!(context_menu_command_allowed(
+                &state,
+                crate::DELETE_SELECTED_COMMAND
+            ));
+            state.mutation_locked = true;
+            assert!(!context_menu_command_allowed(&state, crate::MANUAL_CHANGE));
+            state.mutation_locked = false;
+
+            let current_process =
+                // SAFETY: GetCurrentProcess returns a pseudo-handle requiring no close.
+                unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
+            // SAFETY: current_process is the live process pseudo-handle.
+            let gdi_before = unsafe {
+                windows_sys::Win32::System::Threading::GetGuiResources(
+                    current_process,
+                    windows_sys::Win32::System::Threading::GR_GDIOBJECTS,
+                )
+            };
+            // SAFETY: current_process is the live process pseudo-handle.
+            let user_before = unsafe {
+                windows_sys::Win32::System::Threading::GetGuiResources(
+                    current_process,
+                    windows_sys::Win32::System::Threading::GR_USEROBJECTS,
+                )
+            };
+            for _ in 0..40 {
+                let transient = prepare_list_context_menu(&state, mouse_lparam)
+                    .ok_or_else(|| io::Error::other("transient context menu failed"))?;
+                drop(transient);
+            }
+            // SAFETY: current_process is the live process pseudo-handle.
+            let gdi_after = unsafe {
+                windows_sys::Win32::System::Threading::GetGuiResources(
+                    current_process,
+                    windows_sys::Win32::System::Threading::GR_GDIOBJECTS,
+                )
+            };
+            // SAFETY: current_process is the live process pseudo-handle.
+            let user_after = unsafe {
+                windows_sys::Win32::System::Threading::GetGuiResources(
+                    current_process,
+                    windows_sys::Win32::System::Threading::GR_USEROBJECTS,
+                )
+            };
+            assert_eq!(gdi_before, gdi_after);
+            assert_eq!(user_before, user_after);
+
+            // 2. Sparse-diff Proposal Undo & Redo via dispatch_command.
+            assert!(!state.proposal_history.can_undo());
+            assert!(dispatch_command(parent, &mut state, crate::EXT_DELETE).is_none());
+            assert_eq!(
+                state.model.items()[0].proposed_name(),
+                &LegacyText::from("c")
+            );
+            assert!(state.proposal_history.can_undo());
+            assert!(!state.proposal_history.can_redo());
+
+            assert!(dispatch_command(parent, &mut state, crate::UNDO_PROPOSAL).is_none());
+            assert_eq!(
+                state.model.items()[0].proposed_name(),
+                &LegacyText::from("c.txt")
+            );
+            assert!(!state.proposal_history.can_undo());
+            assert!(state.proposal_history.can_redo());
+
+            assert!(dispatch_command(parent, &mut state, crate::REDO_PROPOSAL).is_none());
+            assert_eq!(
+                state.model.items()[0].proposed_name(),
+                &LegacyText::from("c")
+            );
+            assert!(state.proposal_history.can_undo());
+            assert!(!state.proposal_history.can_redo());
+
+            // Structural edit clears proposal history.
+            assert!(dispatch_command(parent, &mut state, crate::CLEAR_LIST).is_none());
+            assert!(!state.proposal_history.can_undo());
+            assert!(!state.proposal_history.can_redo());
+            Ok(())
+        })();
+        // SAFETY: parent is the hidden test window created above.
+        unsafe { DestroyWindow(parent) };
+        result.map_err(Into::into)
     }
 }

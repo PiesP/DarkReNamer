@@ -40,7 +40,6 @@ use crate::ResolvedTheme;
 use crate::SemanticPalette;
 use crate::StatusChromeGeometry;
 use crate::WorkspaceChromeGeometry;
-use crate::calculate_apply_readiness_indicator_rect;
 use crate::calculate_button_paint_geometry;
 use crate::calculate_menu_bottom_edge;
 use crate::command_ui_spec;
@@ -197,7 +196,9 @@ pub(super) struct AppearanceResources {
     control_hover: OwnedSolidBrush,
     control_pressed: OwnedSolidBrush,
     control_disabled: OwnedSolidBrush,
-    apply_readiness: OwnedSolidBrush,
+    primary_normal: OwnedSolidBrush,
+    primary_hover: OwnedSolidBrush,
+    primary_pressed: OwnedSolidBrush,
     control_outline: OwnedSolidBrush,
     divider_subtle: OwnedSolidBrush,
     palette: SemanticPalette,
@@ -216,7 +217,9 @@ impl AppearanceResources {
             control_hover: OwnedSolidBrush::create(palette.control_hover)?,
             control_pressed: OwnedSolidBrush::create(palette.control_pressed)?,
             control_disabled: OwnedSolidBrush::create(palette.control_disabled)?,
-            apply_readiness: OwnedSolidBrush::create(palette.apply_keyline)?,
+            primary_normal: OwnedSolidBrush::create(palette.primary_normal)?,
+            primary_hover: OwnedSolidBrush::create(palette.primary_hover)?,
+            primary_pressed: OwnedSolidBrush::create(palette.primary_pressed)?,
             control_outline: OwnedSolidBrush::create(palette.control_outline)?,
             divider_subtle: OwnedSolidBrush::create(palette.divider_subtle)?,
             palette,
@@ -256,6 +259,16 @@ impl AppearanceResources {
             self.control_hover.as_raw()
         } else {
             self.control_normal.as_raw()
+        }
+    }
+
+    pub(super) const fn primary_brush(&self, pressed: bool, hot: bool) -> HBRUSH {
+        if pressed {
+            self.primary_pressed.as_raw()
+        } else if hot {
+            self.primary_hover.as_raw()
+        } else {
+            self.primary_normal.as_raw()
         }
     }
 
@@ -433,21 +446,40 @@ pub(super) fn draw_owner_button(
     dpi: u32,
     lparam: LPARAM,
 ) -> bool {
-    draw_owner_button_with_readiness(resources, None, dpi, false, lparam)
+    draw_owner_button_with_emphasis(resources, None, None, dpi, false, lparam)
 }
 
+#[cfg(test)]
 pub(super) fn draw_owner_rail_button(
     resources: Option<&AppearanceResources>,
     apply_readiness_button: Option<HWND>,
     dpi: u32,
     lparam: LPARAM,
 ) -> bool {
-    draw_owner_button_with_readiness(resources, apply_readiness_button, dpi, true, lparam)
+    draw_owner_button_with_emphasis(resources, apply_readiness_button, None, dpi, true, lparam)
 }
 
-fn draw_owner_button_with_readiness(
+pub(super) fn draw_owner_main_button(
     resources: Option<&AppearanceResources>,
     apply_readiness_button: Option<HWND>,
+    primary_cta_button: Option<HWND>,
+    dpi: u32,
+    lparam: LPARAM,
+) -> bool {
+    draw_owner_button_with_emphasis(
+        resources,
+        apply_readiness_button,
+        primary_cta_button,
+        dpi,
+        true,
+        lparam,
+    )
+}
+
+fn draw_owner_button_with_emphasis(
+    resources: Option<&AppearanceResources>,
+    apply_readiness_button: Option<HWND>,
+    primary_cta_button: Option<HWND>,
     dpi: u32,
     rail_button: bool,
     lparam: LPARAM,
@@ -465,6 +497,8 @@ fn draw_owner_button_with_readiness(
         .ok()
         .and_then(command_ui_spec)
         .filter(|spec| rail_button && spec.rail.is_some());
+    let primary_emphasis =
+        apply_readiness_button == Some(draw.hwndItem) || primary_cta_button == Some(draw.hwndItem);
     paint_button(
         resources,
         draw.hwndItem,
@@ -476,7 +510,7 @@ fn draw_owner_button_with_readiness(
             shares_top_edge: rail_spec
                 .and_then(|spec| spec.rail)
                 .is_some_and(|rail| rail.order > 0),
-            apply_readiness: apply_readiness_button == Some(draw.hwndItem),
+            primary_emphasis,
         },
         ButtonDrawState {
             disabled: draw.itemState & (ODS_DISABLED | ODS_GRAYED) != 0,
@@ -585,7 +619,7 @@ pub(super) fn draw_custom_button(
         ButtonPaintContext {
             dpi,
             shares_top_edge: false,
-            apply_readiness: false,
+            primary_emphasis: false,
         },
         ButtonDrawState {
             disabled: state & CDIS_DISABLED != 0,
@@ -626,7 +660,7 @@ struct ButtonDrawState {
 struct ButtonPaintContext {
     dpi: u32,
     shares_top_edge: bool,
-    apply_readiness: bool,
+    primary_emphasis: bool,
 }
 
 fn paint_button(
@@ -672,16 +706,24 @@ fn paint_button(
     } = state;
     let (background, border, text) = if let Some(resources) = resources {
         let palette = resources.palette;
-        let background = resources.control_brush(pressed, hot, disabled);
-        (
-            background,
-            resources.control_outline.as_raw(),
-            if disabled {
-                palette.text_disabled
-            } else {
-                palette.text_primary
-            },
-        )
+        if context.primary_emphasis && !disabled {
+            (
+                resources.primary_brush(pressed, hot),
+                resources.primary_pressed.as_raw(),
+                palette.primary_text,
+            )
+        } else {
+            let background = resources.control_brush(pressed, hot, disabled);
+            (
+                background,
+                resources.control_outline.as_raw(),
+                if disabled {
+                    palette.text_disabled
+                } else {
+                    palette.text_primary
+                },
+            )
+        }
     } else {
         // SAFETY: system color/brush queries return cached process-global values.
         unsafe {
@@ -715,116 +757,123 @@ fn paint_button(
         // SAFETY: pure geometry bounds this one-pixel default cue inside rect.
         unsafe { FrameRect(dc, &to_rect(inner), border) };
     }
-    if let (Some(resources), Some(dpi)) =
-        (resources, context.apply_readiness.then_some(context.dpi))
-        && let Some(indicator) = calculate_apply_readiness_indicator_rect(
-            LayoutRect {
-                x: rect.left,
-                y: rect.top,
-                width: rect.right.saturating_sub(rect.left),
-                height: rect.bottom.saturating_sub(rect.top),
-            },
-            dpi,
-        )
-    {
-        let indicator = windows_sys::Win32::Foundation::RECT {
-            left: indicator.x,
-            top: indicator.y,
-            right: indicator.x.saturating_add(indicator.width),
-            bottom: indicator.y.saturating_add(indicator.height),
+    // Avoid heap allocation per paint for typical short button labels.
+    const STACK_LABEL_CAPACITY: usize = 65;
+    let mut stack_label = [0_u16; STACK_LABEL_CAPACITY];
+    let mut heap_label: Vec<u16>;
+    let visible_units: &[u16] = if let Some(label) = visible_label {
+        let mut len = 0_usize;
+        let mut overflow = false;
+        for unit in label.encode_utf16() {
+            if len < STACK_LABEL_CAPACITY {
+                stack_label[len] = unit;
+                len += 1;
+            } else {
+                overflow = true;
+                break;
+            }
+        }
+        if overflow {
+            heap_label = label.encode_utf16().collect();
+            &heap_label
+        } else {
+            &stack_label[..len]
+        }
+    } else {
+        // SAFETY: button is the live native BUTTON being drawn.
+        let length = unsafe { GetWindowTextLengthW(button) };
+        if length <= 0 {
+            &[]
+        } else {
+            let capacity = usize::try_from(length)
+                .unwrap_or_default()
+                .saturating_add(1);
+            if capacity <= STACK_LABEL_CAPACITY {
+                // SAFETY: stack_label has at least length+1 writable units.
+                let copied =
+                    unsafe { GetWindowTextW(button, stack_label.as_mut_ptr(), length + 1) };
+                let copied_len = usize::try_from(copied).unwrap_or_default();
+                stack_label.get(..copied_len).unwrap_or_default()
+            } else {
+                heap_label = vec![0_u16; capacity];
+                // SAFETY: heap_label has length+1 writable units and button remains live.
+                let copied = unsafe { GetWindowTextW(button, heap_label.as_mut_ptr(), length + 1) };
+                let copied_len = usize::try_from(copied).unwrap_or_default();
+                heap_label.get(..copied_len).unwrap_or_default()
+            }
+        }
+    };
+    if !visible_units.is_empty() {
+        let copied = i32::try_from(visible_units.len()).unwrap_or(i32::MAX);
+        // SAFETY: WM_GETFONT returns the borrowed font installed on button.
+        let font = unsafe { SendMessageW(button, WM_GETFONT, 0, 0) } as HFONT;
+        let previous = if font.is_null() {
+            null_mut()
+        } else {
+            // SAFETY: font remains control-owned through this callback.
+            unsafe { SelectObject(dc, font) }
         };
-        // SAFETY: the callback DC and readiness brush are live, and the pure
-        // rectangle is strictly bounded inside the owner-draw button.
-        unsafe { FillRect(dc, &indicator, resources.apply_readiness.as_raw()) };
-    }
-    // SAFETY: button is the live native BUTTON being drawn.
-    let length = visible_label.map_or_else(
-        || unsafe { GetWindowTextLengthW(button) },
-        |label| i32::try_from(label.encode_utf16().count()).unwrap_or(i32::MAX),
-    );
-    if length > 0 {
-        let capacity = usize::try_from(length)
-            .unwrap_or_default()
-            .saturating_add(1);
-        let mut label = visible_label.map_or_else(|| vec![0_u16; capacity], wide);
-        // SAFETY: label has length+1 writable units and button remains live.
-        let copied = visible_label.map_or_else(
-            || unsafe { GetWindowTextW(button, label.as_mut_ptr(), length + 1) },
-            |_| length,
-        );
-        if copied > 0 {
-            // SAFETY: WM_GETFONT returns the borrowed font installed on button.
-            let font = unsafe { SendMessageW(button, WM_GETFONT, 0, 0) } as HFONT;
-            let previous = if font.is_null() {
-                null_mut()
-            } else {
-                // SAFETY: font remains control-owned through this callback.
-                unsafe { SelectObject(dc, font) }
+        let mut text_rect = rect;
+        if pressed {
+            text_rect.left = text_rect.left.saturating_add(geometry.pressed_offset);
+            text_rect.top = text_rect.top.saturating_add(geometry.pressed_offset);
+            text_rect.right = text_rect.right.saturating_add(geometry.pressed_offset);
+            text_rect.bottom = text_rect.bottom.saturating_add(geometry.pressed_offset);
+        }
+        let multiline = visible_units.contains(&u16::from(b'\n'));
+        let prefix = match button_mnemonic_rendering(visible_units, show_keyboard_cues) {
+            ButtonMnemonicRendering::Literal => DT_NOPREFIX,
+            ButtonMnemonicRendering::HiddenCue => DT_HIDEPREFIX,
+            ButtonMnemonicRendering::ShownCue => 0,
+        };
+        if multiline {
+            let mut measured = windows_sys::Win32::Foundation::RECT {
+                left: text_rect.left,
+                top: 0,
+                right: text_rect.right,
+                bottom: 0,
             };
-            let mut text_rect = rect;
-            if pressed {
-                text_rect.left = text_rect.left.saturating_add(geometry.pressed_offset);
-                text_rect.top = text_rect.top.saturating_add(geometry.pressed_offset);
-                text_rect.right = text_rect.right.saturating_add(geometry.pressed_offset);
-                text_rect.bottom = text_rect.bottom.saturating_add(geometry.pressed_offset);
-            }
-            let copied_len = usize::try_from(copied).unwrap_or_default();
-            let visible_units = label.get(..copied_len).unwrap_or_default();
-            let multiline = visible_units.contains(&u16::from(b'\n'));
-            let prefix = match button_mnemonic_rendering(visible_units, show_keyboard_cues) {
-                ButtonMnemonicRendering::Literal => DT_NOPREFIX,
-                ButtonMnemonicRendering::HiddenCue => DT_HIDEPREFIX,
-                ButtonMnemonicRendering::ShownCue => 0,
+            // SAFETY: visible_units/DC/measurement rect remain live and writable.
+            unsafe {
+                DrawTextW(
+                    dc,
+                    visible_units.as_ptr(),
+                    copied,
+                    &mut measured,
+                    DT_CALCRECT | DT_CENTER | DT_WORDBREAK | prefix,
+                )
             };
-            if multiline {
-                let mut measured = windows_sys::Win32::Foundation::RECT {
-                    left: text_rect.left,
-                    top: 0,
-                    right: text_rect.right,
-                    bottom: 0,
-                };
-                // SAFETY: label/DC/measurement rect remain live and writable.
-                unsafe {
-                    DrawTextW(
-                        dc,
-                        label.as_ptr(),
-                        copied,
-                        &mut measured,
-                        DT_CALCRECT | DT_CENTER | DT_WORDBREAK | prefix,
-                    )
-                };
-                let available = (text_rect.bottom - text_rect.top).max(0);
-                let block = (measured.bottom - measured.top).max(0).min(available);
-                text_rect.top = text_rect
-                    .top
-                    .saturating_add(available.saturating_sub(block) / 2);
-                text_rect.bottom = text_rect.top.saturating_add(block);
-                // SAFETY: same live resources and vertically centered rect.
-                unsafe {
-                    DrawTextW(
-                        dc,
-                        label.as_ptr(),
-                        copied,
-                        &mut text_rect,
-                        DT_CENTER | DT_WORDBREAK | prefix,
-                    )
-                };
-            } else {
-                // SAFETY: same live resources and single-line text rectangle.
-                unsafe {
-                    DrawTextW(
-                        dc,
-                        label.as_ptr(),
-                        copied,
-                        &mut text_rect,
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | prefix,
-                    )
-                };
-            }
-            if !previous.is_null() {
-                // SAFETY: restore the exact object returned by SelectObject.
-                unsafe { SelectObject(dc, previous) };
-            }
+            let available = (text_rect.bottom - text_rect.top).max(0);
+            let block = (measured.bottom - measured.top).max(0).min(available);
+            text_rect.top = text_rect
+                .top
+                .saturating_add(available.saturating_sub(block) / 2);
+            text_rect.bottom = text_rect.top.saturating_add(block);
+            // SAFETY: same live resources and vertically centered rect.
+            unsafe {
+                DrawTextW(
+                    dc,
+                    visible_units.as_ptr(),
+                    copied,
+                    &mut text_rect,
+                    DT_CENTER | DT_WORDBREAK | prefix,
+                )
+            };
+        } else {
+            // SAFETY: same live resources and single-line text rectangle.
+            unsafe {
+                DrawTextW(
+                    dc,
+                    visible_units.as_ptr(),
+                    copied,
+                    &mut text_rect,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | prefix,
+                )
+            };
+        }
+        if !previous.is_null() {
+            // SAFETY: restore the exact object returned by SelectObject.
+            unsafe { SelectObject(dc, previous) };
         }
     }
     if focused && let Some(focus) = geometry.focus {
