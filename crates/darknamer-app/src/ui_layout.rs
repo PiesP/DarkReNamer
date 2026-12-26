@@ -1126,6 +1126,7 @@ pub(crate) struct PromptLayout {
     pub(crate) label_one: Option<LayoutRect>,
     pub(crate) edit_two: Option<LayoutRect>,
     pub(crate) label_two: Option<LayoutRect>,
+    pub(crate) choice_label: Option<LayoutRect>,
     pub(crate) choice: Option<LayoutRect>,
     pub(crate) separator: LayoutRect,
     pub(crate) ok: LayoutRect,
@@ -1261,17 +1262,7 @@ pub(crate) fn calculate_prompt_layout(
     };
     let (edit_one, label_one) = field(fields.value_one).unzip();
     let (edit_two, label_two) = field(fields.value_two).unzip();
-    let choice = fields.choice.then(|| {
-        let height = next_height();
-        let rect = LayoutRect {
-            x: horizontal_padding,
-            y,
-            width: scale_dip(185, dpi).min(content_width),
-            height,
-        };
-        y = y.saturating_add(height).saturating_add(vertical_gap);
-        rect
-    });
+    let (choice, choice_label) = field(fields.choice).unzip();
     let separator = LayoutRect {
         x: 0,
         y,
@@ -1312,6 +1303,7 @@ pub(crate) fn calculate_prompt_layout(
         label_one,
         edit_two,
         label_two,
+        choice_label,
         choice,
         separator,
         ok,

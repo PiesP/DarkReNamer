@@ -101,10 +101,12 @@ crate::i18n::catalog! {
         PromptReplacementExtension = ("바꿀 확장자", "New extension", "新しい拡張子");
         PromptPadDigitsExplanation = ("숫자부분의 자리수를 맞춰 0을 붙입니다.", "Pad number groups with zeros to the chosen width.", "数字部分を指定した桁数までゼロで埋めます。");
         PromptDigits = ("자리수", "Digits", "桁数");
+        PromptPadTarget = ("대상 숫자", "Number to pad", "対象の数字");
         PromptPadLast = ("제일 뒷번호 맞춤", "Pad last number", "最後の数字を揃える");
         PromptPadFirst = ("제일 앞번호 맞춤", "Pad first number", "最初の数字を揃える");
         PromptSequenceExplanation = ("붙일 숫자의 자리수와 시작값을 지정합니다.", "Choose the width and starting value for appended numbers.", "追加する連番の桁数と開始値を指定します。");
         PromptStartValue = ("시작값", "Starting value", "開始値");
+        PromptSequenceMode = ("번호 붙이는 방식", "Numbering mode", "連番の付け方");
         PromptSequenceSuffix = ("이름뒤에 번호붙임", "Append number to name", "名前の末尾に番号を追加");
         PromptSequencePrefix = ("이름앞에 번호붙임", "Prepend number to name", "名前の先頭に番号を追加");
         PromptSequenceFolderSuffix = ("폴더별로 뒤 번호붙임", "Append number per folder", "フォルダーごとに末尾へ番号を追加");
@@ -112,12 +114,14 @@ crate::i18n::catalog! {
         PromptDeletePositionExplanation = ("앞에서부터: 위치는 1부터 셉니다.\n뒤에서부터: 시작 위치를 비우거나 0을 입력하고, 둘째 칸에 삭제할 UTF-16 코드 단위 수를 입력하세요.", "From start: Positions start at 1.\nFrom end: Leave the start blank or enter 0. Enter the number of UTF-16 code units to delete in the second field.", "先頭から: 位置は 1 から数えます。\n末尾から: 開始位置を空欄にするか 0 を入力し、2 番目の欄に削除する UTF-16 コード単位数を入力してください。");
         PromptFromPosition = ("시작 위치", "Start position", "開始位置");
         PromptToPosition = ("끝 위치 / 삭제 개수", "End position / count", "終了位置／削除数");
+        PromptDeleteDirection = ("삭제 방향", "Delete direction", "削除方向");
         PromptDeleteFromStart = ("앞에서부터 삭제", "Delete from start", "先頭から削除");
         PromptDeleteFromEnd = ("제일 뒤부터 삭제", "Delete from end", "末尾から削除");
         PromptDeleteDelimitedExplanation = ("처음 나오는 구분자 쌍과 그 사이의 글자를 지웁니다.", "Delete the first pair of delimiters and the text between them.", "最初に見つかった区切り文字の組と、その間の文字列を削除します。");
         PromptStartDelimiter = ("시작 구분자", "Start delimiter", "開始区切り文字");
         PromptEndDelimiter = ("끝 구분자", "End delimiter", "終了区切り文字");
         PromptSortExplanation = ("정렬 기준 설정", "Choose sort order", "並べ替え基準を選択");
+        PromptSortOrder = ("정렬 순서", "Sort order", "並べ替え順");
         PromptSortNameAsc = ("파일 이름에 따라 오름차순", "File name ascending", "ファイル名の昇順");
         PromptSortNameDesc = ("파일 이름에 따라 내림차순", "File name descending", "ファイル名の降順");
         PromptSortPathAsc = ("현재 전체 경로에 따라 오름차순", "Current full path ascending", "現在のフルパスの昇順");
