@@ -531,7 +531,7 @@ class Fixture:
             samples = []
             targets = []
             for sample_id in ("prefix-input", "full-details"):
-                control = ({"control_id": 1002, "text": "으로"}
+                control = ({"control_id": 1002, "text": "새 이름"}
                            if sample_id == "prefix-input" else
                            {"control_id": 1001, "text": "전체 이름과 경로"})
                 control = {"observation": "native-static-v1",

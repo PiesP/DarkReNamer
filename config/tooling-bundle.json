@@ -446,7 +446,7 @@
       "bundle": "tooling-evidence-gui.py",
       "kind": "python",
       "module": "darkrenamer_tooling.evidence.gui",
-      "sha256": "d53ec152037339125cc0d519d4d3537cfa5f1df28ad8615cffe380e4e6212e4c",
+      "sha256": "4d3ba63f3f8471a8d1431a9e02cd1c592379c91126bf7a3d3ed6c8f043059a46",
       "dependencies": [
         "tooling-loader",
         "package-root",
@@ -629,7 +629,7 @@
       "bundle": "ui-application.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "5982049e1bbd430f167aed22a5184df95f743e155a761b9b1939974ba2c3d5a9",
+      "sha256": "75299db42a2a930d030b6066b0b0a89e6f88780a3206182259887e6f56e804e3",
       "dependencies": []
     },
     {

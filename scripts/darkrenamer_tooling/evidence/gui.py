@@ -1956,7 +1956,7 @@ def validate_observed_text_targets(run_root: Path, collection_files: dict[str, d
         require(image in collection_files and image.endswith(".png"),
                 "Text raster target image is not a receipt-covered PNG.")
         expected_controls = {
-            "prefix-input": {"control_id": 1002, "text": "으로"},
+            "prefix-input": {"control_id": 1002, "text": "새 이름"},
             "full-details": {"control_id": 1001, "text": "전체 이름과 경로"},
         }
         control = exact_keys(row["control"], {"observation", "hwnd", "process_id", "control_id", "class_name", "text"},

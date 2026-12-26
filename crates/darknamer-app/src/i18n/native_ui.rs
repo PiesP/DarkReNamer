@@ -89,9 +89,10 @@ crate::i18n::catalog! {
         DispatchAboutTitle = ("DarkReNamer 정보", "About DarkReNamer", "DarkReNamer について");
         DispatchImportLimitTitle = ("DarkReNamer - 가져오기 한도", "DarkReNamer - Import limit", "DarkReNamer - 読み込み制限");
         DispatchImportNamesTitle = ("DarkReNamer - 이름 가져오기", "DarkReNamer - Import names", "DarkReNamer - ファイル名を読み込む");
-        PromptReplaceExplanation = ("이름에 들어있는 문자열을 바꿉니다.", "Replace text in each name.", "名前に含まれる文字列を置換します。");
-        PromptFrom = ("를", "Find", "検索");
-        PromptTo = ("으로", "Replace with", "置換後");
+        PromptReplaceExplanation = ("이름에 들어 있는 문자열을 찾아 바꿉니다.", "Replace text in each name.", "名前に含まれる文字列を置換します。");
+        PromptFrom = ("찾을 문자열", "Find", "検索");
+        PromptTo = ("바꿀 문자열", "Replace with", "置換後");
+        PromptNewName = ("새 이름", "New name", "新しい名前");
         PromptPrefixExplanation = ("이름의 앞에 지정한 문자열을 붙여줍니다.", "Add the specified text before each name.", "指定した文字列を名前の先頭に追加します。");
         PromptSuffixExplanation = ("이름의 뒤에 지정한 문자열을 붙여줍니다.", "Add the specified text after each name.", "指定した文字列を名前の末尾に追加します。");
         PromptTextToAdd = ("붙일 문자열", "Text to add", "追加する文字列");
@@ -154,7 +155,7 @@ crate::i18n::catalog! {
         ImportFileTooLarge = ("가져오기 파일이 2 MiB 한도를 초과합니다", "The import file exceeds the 2 MiB limit", "読み込みファイルが 2 MiB の上限を超えています");
     }
     messages {
-        prompt_manual_current(current: &dyn std::fmt::Display) = ("{current} 를", "Rename {current} to", "{current} を次の名前に変更");
+        prompt_manual_current(current: &dyn std::fmt::Display) = ("현재 이름: {current}", "Current name: {current}", "現在の名前: {current}");
         dialog_prompt_failure(detail: &dyn std::fmt::Display) = ("입력창을 처리하지 못했습니다. {detail}", "The input dialog could not be processed. {detail}", "入力ダイアログを処理できませんでした。{detail}");
         dialog_copy_failure(error: &dyn std::fmt::Display) = ("클립보드에 복사하지 못했습니다: {error}", "Could not copy to the clipboard: {error}", "クリップボードにコピーできませんでした: {error}");
         dialog_copy_failure_retry(error: &dyn std::fmt::Display) = ("클립보드에 복사하지 못했습니다: {error}\n다시 시도할 수 있습니다.", "Could not copy to the clipboard: {error}\nYou can try again.", "クリップボードにコピーできませんでした: {error}\n再試行できます。");
@@ -182,6 +183,40 @@ crate::i18n::catalog! {
 mod tests {
     use super::*;
     use crate::i18n::{Language, with_language};
+
+    #[test]
+    fn manual_name_and_replacement_fields_have_distinct_localized_labels() {
+        for (language, current, new_name, find, replace) in [
+            (
+                Language::Korean,
+                "현재 이름: A & {B}.txt",
+                "새 이름",
+                "찾을 문자열",
+                "바꿀 문자열",
+            ),
+            (
+                Language::English,
+                "Current name: A & {B}.txt",
+                "New name",
+                "Find",
+                "Replace with",
+            ),
+            (
+                Language::Japanese,
+                "現在の名前: A & {B}.txt",
+                "新しい名前",
+                "検索",
+                "置換後",
+            ),
+        ] {
+            with_language(language, || {
+                assert_eq!(prompt_manual_current(&"A & {B}.txt"), current);
+                assert_eq!(Text::PromptNewName.get(), new_name);
+                assert_eq!(Text::PromptFrom.get(), find);
+                assert_eq!(Text::PromptTo.get(), replace);
+            });
+        }
+    }
 
     #[test]
     fn visible_language_control_and_safety_messages_follow_the_active_ui_language() {
