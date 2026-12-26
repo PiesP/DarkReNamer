@@ -7335,6 +7335,24 @@ mod tests {
     #[test]
     fn context_menu_handles_do_not_leak_and_sparse_undo_redo_updates_proposals()
     -> Result<(), Box<dyn std::error::Error>> {
+        if env::var("DARKRENAMER_TEST_ISOLATED_GUI_RESOURCES").as_deref() != Ok("1") {
+            let output = Command::new(env::current_exe()?)
+                .arg("--exact")
+                .arg("windows::tests::context_menu_handles_do_not_leak_and_sparse_undo_redo_updates_proposals")
+                .arg("--test-threads=1")
+                .env("DARKRENAMER_TEST_ISOLATED_GUI_RESOURCES", "1")
+                .output()?;
+            if !output.status.success() {
+                return Err(io::Error::other(format!(
+                    "isolated GUI resource test failed ({}): stdout={} stderr={}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr),
+                ))
+                .into());
+            }
+            return Ok(());
+        }
         // SAFETY: the system STATIC class and current module are process-global.
         let parent = unsafe {
             CreateWindowExW(
