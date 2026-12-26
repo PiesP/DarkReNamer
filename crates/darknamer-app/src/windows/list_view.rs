@@ -84,6 +84,9 @@ use windows_sys::Win32::UI::Shell::{
 const LIST_VIEW_NOTIFICATION_SUBCLASS_ID: usize = 1;
 const SORT_HEADER_SUBCLASS_ID: usize = 1;
 const STATUS_COLUMN_TEXT_PADDING_DIP: i32 = 24;
+const HEADER_PADDING_DIP: i32 = 8;
+const SORT_ARROW_HALF_WIDTH_DIP: i32 = 4;
+const SORT_ARROW_GAP_DIP: i32 = 4;
 pub(super) const LIST_VIEW_EXTENDED_STYLES: u32 =
     LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP | LVS_EX_INFOTIP;
 
@@ -433,6 +436,7 @@ unsafe extern "system" fn list_view_notification_subclass(
         // subclass has stopped retaining AppState refdata.
         return unsafe { DefSubclassProc(window, message, wparam, lparam) };
     }
+    let mut pending_fit = None;
     if message == WM_NOTIFY && owner_ref != 0 && !programmatic_list_update_active() {
         let notification = lparam as *const NMHDR;
         // Validate the pointer-free native routing boundary before borrowing
@@ -449,16 +453,26 @@ unsafe extern "system" fn list_view_notification_subclass(
                 return unsafe { DefSubclassProc(window, message, wparam, lparam) };
             };
             let state = state_lease.state_mut();
-            if let Some(result) = handle_status_header_double_click(
-                state.list_window,
-                header,
-                state.font.as_raw(),
-                state.dpi,
-                lparam,
-            ) {
-                state.status_column_width_dip = NATIVE_STATUS_COLUMN_WIDTH_DIP;
-                update_primary_column_widths(state);
-                return result;
+            if state.list_window == window {
+                match handle_header_double_click(
+                    window,
+                    header,
+                    state.font.as_raw(),
+                    state.dpi,
+                    lparam,
+                ) {
+                    Some(DividerAction::StatusReset) => {
+                        state.status_column_width_dip = NATIVE_STATUS_COLUMN_WIDTH_DIP;
+                        update_primary_column_widths(state);
+                        return 1;
+                    }
+                    Some(DividerAction::NativeFit(column))
+                        if state.column_states[column].visible =>
+                    {
+                        pending_fit = Some((header, column));
+                    }
+                    _ => {}
+                }
             }
             // SAFETY: WM_NOTIFY supplies a readable NMHDR prefix synchronously.
             let is_header_draw = !header.is_null()
@@ -470,9 +484,12 @@ unsafe extern "system" fn list_view_notification_subclass(
             }
         }
     }
-    // SAFETY: every notification not owned by the header painter is forwarded
-    // unchanged through the common-controls subclass chain exactly once.
+    // SAFETY: forward exactly once with no AppState lease held. The native
+    // ListView calculates its content width while processing this notification.
     let result = unsafe { DefSubclassProc(window, message, wparam, lparam) };
+    if let Some((header, column)) = pending_fit {
+        remember_native_fit(owner_ref as HWND, window, header, column);
+    }
     if owner_ref != 0
         && matches!(
             message,
@@ -819,13 +836,19 @@ fn reset_native_status_column_width(state: &mut AppState) {
     update_primary_column_widths(state);
 }
 
-fn handle_status_header_double_click(
+#[derive(Debug, Eq, PartialEq)]
+enum DividerAction {
+    StatusReset,
+    NativeFit(usize),
+}
+
+fn handle_header_double_click(
     list_window: HWND,
     header_window: HWND,
     font: HFONT,
     dpi: u32,
     lparam: LPARAM,
-) -> Option<LRESULT> {
+) -> Option<DividerAction> {
     let header = lparam as *const NMHDR;
     if header.is_null() || header_window.is_null() {
         return None;
@@ -841,7 +864,7 @@ fn handle_status_header_double_click(
         return None;
     };
     if column != NATIVE_STATUS_COLUMN_INDEX {
-        return None;
+        return (column < crate::COLUMNS.len()).then_some(DividerAction::NativeFit(column));
     }
     let _list_update = ProgrammaticListUpdateGuard::begin();
     set_native_status_column_width_for(
@@ -850,7 +873,71 @@ fn handle_status_header_double_click(
     );
     // Returning nonzero to the Header control's direct parent replaces default
     // auto-sizing with the measured minimum for this native-only column.
-    Some(1)
+    Some(DividerAction::StatusReset)
+}
+
+fn fitted_header_minimum(state: &AppState, column: usize) -> i32 {
+    let dpi = state.dpi;
+    let label = crate::COLUMNS[column].localized_label();
+    let Some((text, _)) = measure_text(state.list_window, state.font.as_raw(), label, true) else {
+        return 0;
+    };
+    let mut minimum = text.saturating_add(scale_dip(HEADER_PADDING_DIP, dpi).saturating_mul(2));
+    // Reserve the arrow even when another column is currently sorted.
+    if crate::sort_mode_for_column(None, column).is_some() {
+        minimum = minimum
+            .saturating_add(
+                scale_dip(SORT_ARROW_HALF_WIDTH_DIP, dpi)
+                    .max(2)
+                    .saturating_mul(2),
+            )
+            .saturating_add(scale_dip(SORT_ARROW_GAP_DIP, dpi));
+    }
+    minimum
+}
+
+fn remember_native_fit(owner: HWND, list: HWND, header: HWND, column: usize) {
+    // SAFETY: default processing can re-enter or destroy the controls.
+    // Only copied handles and the column index survived the call.
+    let attached = unsafe {
+        IsWindow(owner) != 0
+            && IsWindow(list) != 0
+            && GetParent(list) == owner
+            && IsWindow(header) != 0
+            && SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND == header
+    };
+    if !attached {
+        return;
+    }
+    let Some(mut lease) = try_app_state(owner) else {
+        return;
+    };
+    let state = lease.state_mut();
+    if state.list_window != list || !state.column_states[column].visible || state.dpi == 0 {
+        return;
+    }
+    let mut width = list_column_width(list, column);
+    if width <= 0 {
+        return;
+    }
+    let minimum = fitted_header_minimum(state, column);
+    if width < minimum {
+        let _guard = ProgrammaticListUpdateGuard::begin();
+        // SAFETY: the verified list takes a bounded index and scalar width.
+        unsafe { SendMessageW(list, LVM_SETCOLUMNWIDTH, column, minimum as LPARAM) };
+        width = list_column_width(list, column);
+        if width < minimum {
+            return;
+        }
+    }
+    let mut fitted = state.column_states[column];
+    fitted.record_user_resize(width, state.dpi);
+    if (1..=crate::preferences::MAX_WIDTH_DIP).contains(&fitted.width_dip)
+        && fitted != state.column_states[column]
+    {
+        state.column_states[column] = fitted;
+        state.persist_column_preferences();
+    }
 }
 
 fn list_column_width(list_window: HWND, column: usize) -> i32 {
@@ -1205,12 +1292,12 @@ pub(super) fn handle_header_custom_draw(state: &AppState, lparam: LPARAM) -> Opt
         SetBkMode((*custom).hdc, TRANSPARENT as i32);
         SetTextColor((*custom).hdc, palette.text_primary);
     }
-    let padding = scale_dip(8, state.dpi);
+    let padding = scale_dip(HEADER_PADDING_DIP, state.dpi);
     let mut text_rect = rect;
     text_rect.left = text_rect.left.saturating_add(padding);
     text_rect.right = text_rect.right.saturating_sub(padding);
     let flags = header_item.fmt & (HDF_SORTUP | HDF_SORTDOWN);
-    let arrow_half_width = scale_dip(4, state.dpi).max(2);
+    let arrow_half_width = scale_dip(SORT_ARROW_HALF_WIDTH_DIP, state.dpi).max(2);
     let arrow_half_height = scale_dip(2, state.dpi).max(1);
     let arrow_width = arrow_half_width.saturating_mul(2);
     if flags != 0
@@ -1258,7 +1345,7 @@ pub(super) fn handle_header_custom_draw(state: &AppState, lparam: LPARAM) -> Opt
         }
         text_rect.right = text_rect
             .right
-            .saturating_sub(arrow_width.saturating_add(scale_dip(4, state.dpi)));
+            .saturating_sub(arrow_width.saturating_add(scale_dip(SORT_ARROW_GAP_DIP, state.dpi)));
     }
     let alignment = if item == 4 { DT_RIGHT } else { DT_LEFT };
     if text_rect.left < text_rect.right {
@@ -8122,6 +8209,50 @@ mod native_tests {
     }
 
     #[test]
+    fn auto_fit_requires_the_live_headers_own_divider_notification() {
+        let header = 1_usize as HWND;
+        let list = 2_usize as HWND;
+        for (source, code, column, expected) in [
+            (
+                header,
+                HDN_DIVIDERDBLCLICKW,
+                0,
+                Some(DividerAction::NativeFit(0)),
+            ),
+            (
+                header,
+                HDN_DIVIDERDBLCLICKW,
+                6,
+                Some(DividerAction::NativeFit(6)),
+            ),
+            (header, HDN_ENDTRACKW, 0, None),
+            (list, HDN_DIVIDERDBLCLICKW, 0, None),
+            (header, HDN_DIVIDERDBLCLICKW, -1, None),
+            (header, HDN_DIVIDERDBLCLICKW, 8, None),
+        ] {
+            let event = NMHEADERW {
+                hdr: NMHDR {
+                    hwndFrom: source,
+                    idFrom: 0,
+                    code,
+                },
+                iItem: column,
+                ..NMHEADERW::default()
+            };
+            assert_eq!(
+                handle_header_double_click(
+                    list,
+                    header,
+                    null_mut(),
+                    96,
+                    (&raw const event) as LPARAM
+                ),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn header_notification_type_is_narrowed_before_extended_fields_are_read()
     -> Result<(), Box<dyn std::error::Error>> {
         const CHILD_MODE: &str = "DARKRENAMER_TEST_NMHDR_BOUNDARY_CHILD";
@@ -8369,14 +8500,14 @@ mod native_tests {
                 ..NMHEADERW::default()
             };
             assert_eq!(
-                handle_status_header_double_click(
+                handle_header_double_click(
                     list,
                     header,
                     null_mut(),
                     192,
                     (&raw mut double_click) as LPARAM,
                 ),
-                Some(1)
+                Some(DividerAction::StatusReset)
             );
             // SAFETY: list is live and the message returns one integral width.
             let restored_width =
