@@ -353,7 +353,7 @@ pub fn process_is_elevated() -> io::Result<bool> {
 }
 
 pub(crate) fn mark_file_delete(file: &File) -> io::Result<()> {
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     let size = u32::try_from(size_of::<FILE_DISPOSITION_INFO>())
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     // SAFETY: file is a retained handle opened with DELETE access and
@@ -901,7 +901,7 @@ pub(crate) fn write_text_export(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 pub(crate) fn file_is_single_linked(file: &File) -> io::Result<bool> {
     let info = file_standard_info(file)?;
-    Ok(!info.Directory && !info.DeletePending && info.NumberOfLinks == 1)
+    Ok(info.Directory == 0 && info.DeletePending == 0 && info.NumberOfLinks == 1)
 }
 
 fn file_standard_info(file: &File) -> io::Result<FILE_STANDARD_INFO> {
@@ -1323,9 +1323,9 @@ pub(crate) fn query_directory_entries_cancellable(
                 batch_storage.as_mut_ptr().cast(),
                 buffer_size,
                 FileIdBothDirectoryInformation,
-                false,
+                0,
                 ptr::null(),
-                restart,
+                u8::from(restart),
             )
         };
         if cancellation_requested() {

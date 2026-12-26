@@ -22,7 +22,6 @@ use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-#[cfg(test)]
 use std::thread;
 
 use crate::icon_cache::IconCacheKey;
@@ -706,6 +705,28 @@ fn run_after_callback_state_release<T, R, O>(
 }
 
 type AppStateSlot = CallbackState<AppState, DropTargetRegistrations>;
+
+/// Carries an HWND through COM storage without authorizing access outside its UI apartment.
+struct ApartmentWindow {
+    address: usize,
+    thread: thread::ThreadId,
+}
+
+impl ApartmentWindow {
+    fn new(window: HWND) -> Self {
+        Self {
+            address: window.expose_provenance(),
+            thread: thread::current().id(),
+        }
+    }
+
+    fn get(&self) -> ::windows::core::Result<HWND> {
+        if thread::current().id() != self.thread {
+            return Err(::windows::Win32::Foundation::RPC_E_WRONG_THREAD.into());
+        }
+        Ok(std::ptr::with_exposed_provenance_mut(self.address))
+    }
+}
 
 fn app_state_slot(window: HWND) -> *mut AppStateSlot {
     if window.is_null() {
@@ -2162,6 +2183,17 @@ mod tests {
             ),
             "변경 결과가 안전 한도를 초과했습니다. 목록은 변경되지 않았습니다. 입력 내용을 줄여 다시 시도하세요."
         );
+    }
+
+    #[test]
+    fn apartment_window_rejects_other_threads() -> Result<(), Box<dyn std::error::Error>> {
+        let window = ApartmentWindow::new(null_mut());
+        assert!(window.get()?.is_null());
+        let code = thread::spawn(move || window.get().err().map(|error| error.code()))
+            .join()
+            .map_err(|_| io::Error::other("window apartment check thread panicked"))?;
+        assert_eq!(code, Some(::windows::Win32::Foundation::RPC_E_WRONG_THREAD));
+        Ok(())
     }
 
     struct CallbackDropProbe(Rc<Cell<usize>>);
@@ -5228,8 +5260,11 @@ mod tests {
                     let role = accessible.get_accRole(&child)?;
                     let state = accessible.get_accState(&child)?;
                     items.push(AccessibleMenuItemSnapshot {
-                        name: accessible.get_accName(&child)?.to_string(),
-                        shortcut: accessible.get_accKeyboardShortcut(&child)?.to_string(),
+                        name: accessible.get_accName(&child)?.display().to_string(),
+                        shortcut: accessible
+                            .get_accKeyboardShortcut(&child)?
+                            .display()
+                            .to_string(),
                         role: role.Anonymous.Anonymous.Anonymous.lVal,
                         state: state.Anonymous.Anonymous.Anonymous.lVal,
                     });
@@ -5454,7 +5489,7 @@ mod tests {
                     let Ok(name) = accessible.get_accName(&child) else {
                         continue;
                     };
-                    let name = name.to_string();
+                    let name = name.display().to_string();
                     exposed_names.push(name.clone());
                     if name != expected_leaf_name {
                         continue;
@@ -5487,7 +5522,11 @@ mod tests {
                         .map_err(io::Error::other)?;
                 let snapshot_element = |element: &IUIAutomationElement| -> io::Result<_> {
                     Ok(UiAutomationElementSnapshot {
-                        name: element.CurrentName().map_err(io::Error::other)?.to_string(),
+                        name: element
+                            .CurrentName()
+                            .map_err(io::Error::other)?
+                            .display()
+                            .to_string(),
                         control_type: element.CurrentControlType().map_err(io::Error::other)?.0,
                         is_enabled: element
                             .CurrentIsEnabled()

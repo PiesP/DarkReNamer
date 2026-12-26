@@ -66,8 +66,9 @@ use super::{
     wide,
 };
 use super::{
-    AppState, AppStateSlot, CallbackState, CallbackStateLease, WM_APP_ADMISSION_STARTED,
-    admit_paths, message, report_admission_start_error, set_drop_overlay_control, try_app_state,
+    ApartmentWindow, AppState, AppStateSlot, CallbackState, CallbackStateLease,
+    WM_APP_ADMISSION_STARTED, admit_paths, message, report_admission_start_error,
+    set_drop_overlay_control, try_app_state,
 };
 use ::windows::Win32::Foundation::{HWND as ComHwnd, POINTL as ComPoint};
 use ::windows::Win32::System::Com::{
@@ -143,7 +144,7 @@ struct DataObjectVTable {
 // marshaling, which this target cannot support.
 #[::windows::core::implement(IDropTarget, Agile = false)]
 struct DropTarget {
-    state_owner: HWND,
+    state_owner: ApartmentWindow,
     format_supported: AtomicBool,
     #[cfg(test)]
     drop_observer: Option<Arc<AtomicUsize>>,
@@ -164,7 +165,7 @@ impl DropTarget {
         #[cfg(test)] drop_observer: Option<Arc<AtomicUsize>>,
     ) -> ComObject<Self> {
         ComObject::new(Self {
-            state_owner,
+            state_owner: ApartmentWindow::new(state_owner),
             format_supported: AtomicBool::new(false),
             #[cfg(test)]
             drop_observer,
@@ -384,10 +385,10 @@ impl IDropTarget_Impl for DropTarget_Impl {
         // Keep the generated COM identity alive if provider calls reenter
         // window teardown and revoke this registration.
         let _self_reference = self.to_interface::<IDropTarget>();
-        com_result(drop_callback(effect, || {
+        com_result(drop_callback(effect, &self.state_owner, |state_owner| {
             let Some(data) = data.as_ref() else {
                 self.format_supported.store(false, Ordering::Release);
-                set_overlay_for_owner(self.state_owner, DropPresentation::Unsupported);
+                set_overlay_for_owner(state_owner, DropPresentation::Unsupported);
                 // SAFETY: drop_callback validated effect before entering.
                 unsafe { *effect = DROPEFFECT(DROP_EFFECT_NONE) };
                 return Some(E_POINTER);
@@ -396,8 +397,8 @@ impl IDropTarget_Impl for DropTarget_Impl {
             self.format_supported.store(supported, Ordering::Release);
             // SAFETY: drop_callback validated effect and it remains live.
             let source_effects = unsafe { (*effect).0 };
-            let negotiation = negotiate_for_owner(self.state_owner, supported, source_effects);
-            set_overlay_for_owner(self.state_owner, negotiation.presentation);
+            let negotiation = negotiate_for_owner(state_owner, supported, source_effects);
+            set_overlay_for_owner(state_owner, negotiation.presentation);
             // SAFETY: same validated output pointer.
             unsafe { *effect = DROPEFFECT(negotiation.effect) };
             Some(S_OK)
@@ -411,12 +412,12 @@ impl IDropTarget_Impl for DropTarget_Impl {
         effect: *mut DROPEFFECT,
     ) -> ::windows::core::Result<()> {
         let _self_reference = self.to_interface::<IDropTarget>();
-        com_result(drop_callback(effect, || {
+        com_result(drop_callback(effect, &self.state_owner, |state_owner| {
             let supported = self.format_supported.load(Ordering::Acquire);
             // SAFETY: drop_callback validated effect and it remains live.
             let source_effects = unsafe { (*effect).0 };
-            let negotiation = negotiate_for_owner(self.state_owner, supported, source_effects);
-            set_overlay_for_owner(self.state_owner, negotiation.presentation);
+            let negotiation = negotiate_for_owner(state_owner, supported, source_effects);
+            set_overlay_for_owner(state_owner, negotiation.presentation);
             // SAFETY: same validated output pointer.
             unsafe { *effect = DROPEFFECT(negotiation.effect) };
             Some(S_OK)
@@ -424,10 +425,11 @@ impl IDropTarget_Impl for DropTarget_Impl {
     }
 
     fn DragLeave(&self) -> ::windows::core::Result<()> {
+        let state_owner = self.state_owner.get()?;
         let _self_reference = self.to_interface::<IDropTarget>();
         let result = catch_unwind(AssertUnwindSafe(|| {
             self.format_supported.store(false, Ordering::Release);
-            set_overlay_for_owner(self.state_owner, DropPresentation::Inactive);
+            set_overlay_for_owner(state_owner, DropPresentation::Inactive);
         }));
         com_result(if result.is_ok() { S_OK } else { E_FAIL })
     }
@@ -440,20 +442,20 @@ impl IDropTarget_Impl for DropTarget_Impl {
         effect: *mut DROPEFFECT,
     ) -> ::windows::core::Result<()> {
         let _self_reference = self.to_interface::<IDropTarget>();
-        com_result(drop_callback(effect, || {
+        com_result(drop_callback(effect, &self.state_owner, |state_owner| {
             let format_supported = self.format_supported.swap(false, Ordering::AcqRel);
             // SAFETY: drop_callback validated effect and it remains live.
             let source_effects = unsafe { (*effect).0 };
             // SAFETY: same validated output pointer.
             unsafe { *effect = DROPEFFECT(DROP_EFFECT_NONE) };
-            set_overlay_for_owner(self.state_owner, DropPresentation::Inactive);
+            set_overlay_for_owner(state_owner, DropPresentation::Inactive);
             if !format_supported
                 || source_effects & DROPEFFECT_COPY == 0
-                || drop_locked(self.state_owner) != Some(false)
+                || drop_locked(state_owner) != Some(false)
             {
                 return Some(S_OK);
             }
-            if remaining_capacity(self.state_owner).is_none_or(|remaining| remaining == 0) {
+            if remaining_capacity(state_owner).is_none_or(|remaining| remaining == 0) {
                 return Some(S_OK);
             }
             let Some(data) = data.as_ref() else {
@@ -470,7 +472,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
                 drop(medium);
                 return Some(S_OK);
             };
-            let Some(limits) = remaining_admission_limits(self.state_owner) else {
+            let Some(limits) = remaining_admission_limits(state_owner) else {
                 drop(medium);
                 return Some(S_OK);
             };
@@ -478,7 +480,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
                 extract_drop_paths(drop_handle, limits.remaining_count, limits.path_budget);
             drop(medium);
 
-            if drop_locked(self.state_owner) != Some(false) {
+            if drop_locked(state_owner) != Some(false) {
                 return Some(S_OK);
             }
             if extracted.count_truncated || extracted.path_budget_exhausted {
@@ -490,35 +492,34 @@ impl IDropTarget_Impl for DropTarget_Impl {
                     crate::i18n::native_ui::Text::DragDropPathLimit.get()
                 };
                 message(
-                    self.state_owner,
+                    state_owner,
                     detail,
                     crate::i18n::native_ui::Text::DragDropLimitTitle.get(),
                 );
             }
-            if drop_locked(self.state_owner) != Some(false) {
+            if drop_locked(state_owner) != Some(false) {
                 return Some(S_OK);
             }
             if extracted.excluded_paths > 0 {
                 message(
-                    self.state_owner,
+                    state_owner,
                     &crate::i18n::native_ui::drag_drop_unreadable_paths(extracted.excluded_paths),
                     crate::i18n::native_ui::Text::DragDropReadFailureTitle.get(),
                 );
             }
-            if drop_locked(self.state_owner) != Some(false) {
+            if drop_locked(state_owner) != Some(false) {
                 return Some(S_OK);
             }
             if extracted.paths.is_empty() {
                 return Some(S_OK);
             }
-            let Some(mut state_lease) = try_app_state(self.state_owner) else {
+            let Some(mut state_lease) = try_app_state(state_owner) else {
                 return Some(S_OK);
             };
             if state_lease.state().drop_locked() {
                 return Some(S_OK);
             }
-            let start_result =
-                admit_paths(self.state_owner, state_lease.state_mut(), extracted.paths);
+            let start_result = admit_paths(state_owner, state_lease.state_mut(), extracted.paths);
             drop(state_lease);
             // SAFETY: drop_callback validated effect and it remains live.
             unsafe {
@@ -529,12 +530,12 @@ impl IDropTarget_Impl for DropTarget_Impl {
                     // SAFETY: state borrow ended above; this posts an integral
                     // handoff that will re-resolve AppState in window_proc.
                     unsafe {
-                        PostMessageW(self.state_owner, WM_APP_ADMISSION_STARTED, 0, 0);
+                        PostMessageW(state_owner, WM_APP_ADMISSION_STARTED, 0, 0);
                     }
                 }
                 Err(error) => {
                     // No AppState borrow survives into this modal reporter.
-                    report_admission_start_error(self.state_owner, &error);
+                    report_admission_start_error(state_owner, &error);
                 }
             }
             Some(S_OK)
@@ -546,23 +547,26 @@ fn com_result(status: HRESULT) -> ::windows::core::Result<()> {
     ::windows::core::HRESULT(status).ok()
 }
 
-fn drop_callback(effect: *mut DROPEFFECT, body: impl FnOnce() -> Option<HRESULT>) -> HRESULT {
+fn drop_callback(
+    effect: *mut DROPEFFECT,
+    owner: &ApartmentWindow,
+    body: impl FnOnce(HWND) -> Option<HRESULT>,
+) -> HRESULT {
     if effect.is_null() {
         return E_POINTER;
     }
-    match catch_unwind(AssertUnwindSafe(body)) {
-        Ok(Some(status)) => status,
-        Ok(None) => {
-            // SAFETY: effect was checked before entering caller-controlled work.
-            unsafe { *effect = DROPEFFECT(DROP_EFFECT_NONE) };
-            E_POINTER
-        }
-        Err(_) => {
-            // SAFETY: effect was checked before entering caller-controlled work.
-            unsafe { *effect = DROPEFFECT(DROP_EFFECT_NONE) };
-            E_FAIL
-        }
-    }
+    let status = match owner.get() {
+        Ok(window) => match catch_unwind(AssertUnwindSafe(|| body(window))) {
+            Ok(Some(status)) => return status,
+            Ok(None) => E_POINTER,
+            Err(_) => E_FAIL,
+        },
+        Err(error) => error.code().0,
+    };
+    // SAFETY: the COM caller supplied a writable effect and the null case
+    // was rejected before any callback work.
+    unsafe { *effect = DROPEFFECT(DROP_EFFECT_NONE) };
+    status
 }
 
 fn query_file_drop(data: &IDataObject) -> bool {
@@ -1165,16 +1169,41 @@ mod tests {
     }
 
     #[test]
+    fn drop_callback_rejects_wrong_thread_and_clears_effect() -> io::Result<()> {
+        let owner = ApartmentWindow::new(null_mut());
+        let (missing, status, effect, dispatched) = thread::spawn(move || {
+            let mut effect =
+                DROPEFFECT(DROPEFFECT_COPY | windows_sys::Win32::System::Ole::DROPEFFECT_MOVE);
+            let mut dispatched = false;
+            let missing = drop_callback(null_mut(), &owner, |_| {
+                dispatched = true;
+                Some(S_OK)
+            });
+            let status = drop_callback(&mut effect, &owner, |_| {
+                dispatched = true;
+                Some(S_OK)
+            });
+            (missing, status, effect.0, dispatched)
+        })
+        .join()
+        .map_err(|_| io::Error::other("drop callback apartment check thread panicked"))?;
+        assert_eq!(missing, E_POINTER);
+        assert_eq!(status, ::windows::Win32::Foundation::RPC_E_WRONG_THREAD.0);
+        assert_eq!(effect, DROP_EFFECT_NONE);
+        assert!(!dispatched);
+        Ok(())
+    }
+
+    #[test]
     fn drop_target_query_interface_and_reference_count_are_defensive() -> windows_core::Result<()> {
         let observer = Arc::new(AtomicUsize::new(0));
         let target = DropTarget::new(null_mut(), Some(Arc::clone(&observer)));
         let drop_target = target.to_interface::<IDropTarget>();
         let unknown = drop_target.cast::<IUnknown>()?;
-        // The macro also exposes its metadata identity, without UI operations
-        // or agility. It must preserve the same canonical IUnknown identity.
-        let inspectable = drop_target.cast::<windows_core::IInspectable>()?;
-        assert_eq!(inspectable.cast::<IUnknown>()?, unknown);
-        drop(inspectable);
+        let supported = unknown.cast::<IDropTarget>()?;
+        assert_eq!(supported.cast::<IUnknown>()?, unknown);
+        drop(supported);
+        assert!(drop_target.cast::<windows_core::IInspectable>().is_err());
         let unsupported = drop_target.cast::<IDataObject>();
         assert!(unsupported.is_err());
         assert!(

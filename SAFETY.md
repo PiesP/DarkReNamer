@@ -520,26 +520,29 @@ survive a provider call. `#[implement(IDropTarget, Agile = false)]` disables the
 macro's default IAgileObject and free-threaded marshaler support. The target
 remains confined to its OLE UI apartment; generated interface support must not
 authorize cross-thread UI state access.
-Unlike the former two-interface implementation, the pinned macro also exposes
-its IInspectable metadata identity and library-specific borrowed dynamic-cast
-convention. These are accepted binding-provided introspection, not new
-application operations or marshaling authorization; the app never uses the
-dynamic-cast pseudo-interface. The interface regression test checks canonical
-IUnknown identity and rejects IDataObject, IAgileObject and IMarshal queries.
+The generated object stores the window address and owning thread together.
+Each callback checks that thread before using the handle or accessing application
+state. The interface regression test checks canonical IUnknown identity and
+rejects IDataObject, IInspectable, IAgileObject and IMarshal queries. The app
+does not use the binding's borrowed dynamic-cast convention.
 Successful GetData output immediately enters a non-Copy medium owner, which
 checks the TYMED discriminant before union access and calls ReleaseStgMedium
 exactly once. Typed COM does not replace that medium contract, bounded UTF-16
 extraction, or state/authorization revalidation after provider-controlled work.
 
 The secure text-save and recovery-export-folder event sinks also use
-`#[implement(IFileDialogEvents, Agile = false)]`. Their owner HWND and
-`Rc<RefCell<_>>` selection state belong to the initialized UI apartment. The
-dialog registration and local owned interface keep each sink alive through
-modal dispatch; the registration is removed before normal local release.
-Callback interface parameters stay borrowed. Disabling automatic IAgileObject
-and IMarshal support removes the unsupported free-threaded contract; it does
-not forbid every correctly marshaled COM use. It grants no permission to move
-raw interfaces or access UI selection state across threads.
+`#[implement(IFileDialogEvents, Agile = false)]`. The binding requires thread-safe
+storage because COM can release the last reference from another thread. The two
+sinks share only their owned native selection data through mutexes. They check
+the creating thread before changing selections or using the owner HWND. No
+selection lock survives a COM call or a modal error reporter. A contended or
+poisoned selection fails closed.
+
+The dialog registration and local owned interface keep each sink alive through
+modal dispatch. The registration is removed before normal local release, and
+callback interfaces stay borrowed. Disabling automatic IAgileObject and
+IMarshal support removes the unsupported free-threaded contract. Ordinary
+COM apartment marshaling still applies.
 
 The ordinary import-file and destination-folder pickers also use the initialized
 UI apartment and typed `IFileOpenDialog` bindings. Their shared mechanics own
