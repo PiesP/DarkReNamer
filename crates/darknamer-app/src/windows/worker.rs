@@ -3,6 +3,7 @@ use super::import_trace::{
     IMPORT_COMMAND_READY, MODEL_COMMITTED, READ_OWNER_ACCEPTED, READ_RESULT_PUBLISHED,
     READING_STATUS_QUEUED,
 };
+use super::list_view::set_list_sort_mode;
 use super::{
     ACTIVE_JOURNAL_LEAF, APPLY_POLL_TIMER_ID, AppState, CANCEL_WORKER_ID, CANDIDATE_JOURNAL_LEAF,
     GuiAcceptanceClock, ImportFeedbackPhase, PREFERENCES_POLL_TIMER_ID, PreparedTaskDialogButton,
@@ -1089,6 +1090,9 @@ pub(super) fn handle_completed_execution(
                 return;
             }
             state.commit_known_model_change(changed);
+            if changed {
+                set_list_sort_mode(state, None);
+            }
             refresh(state);
             let cleanup = cleanup_file_journal(journal);
             state.recovery_locked = cleanup.error.is_some() || cleanup.retained.is_some();
@@ -2195,6 +2199,9 @@ pub(super) fn handle_admission_completion(
                 {
                     Ok(appended) => {
                         state.commit_known_model_change(appended > 0);
+                        if appended > 0 {
+                            set_list_sort_mode(state, None);
+                        }
                         if let Some((session_id, model_revision)) = origin_import {
                             state.import_trace.record(
                                 session_id,

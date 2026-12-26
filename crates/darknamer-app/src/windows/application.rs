@@ -1,4 +1,5 @@
 use super::GuiAcceptanceClock;
+use super::command_dispatch::handle_column_click_sort;
 use super::import_trace::{
     READING_STATUS_COMMITTED, READING_STATUS_QUEUED, READING_STATUS_VISIBLE,
 };
@@ -67,9 +68,9 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows_sys::Win32::UI::Controls::{
     HDN_ITEMCHANGEDW, HDN_ITEMCHANGINGW, ICC_LISTVIEW_CLASSES, ICC_WIN95_CLASSES,
-    INITCOMMONCONTROLSEX, InitCommonControlsEx, LVM_GETITEMCOUNT, LVM_GETTOOLTIPS, LVN_ITEMCHANGED,
-    LVN_MARQUEEBEGIN, LVN_ODSTATECHANGED, NM_DBLCLK, NM_SETFOCUS, NMHDR, NMLISTVIEW, TTM_ACTIVATE,
-    TTM_POP,
+    INITCOMMONCONTROLSEX, InitCommonControlsEx, LVM_GETITEMCOUNT, LVM_GETTOOLTIPS, LVN_COLUMNCLICK,
+    LVN_ITEMCHANGED, LVN_MARQUEEBEGIN, LVN_ODSTATECHANGED, NM_DBLCLK, NM_SETFOCUS, NMHDR,
+    NMLISTVIEW, TTM_ACTIVATE, TTM_POP,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -1981,6 +1982,15 @@ unsafe extern "system" fn window_proc(
                         update_controls(state_lease.state_mut());
                     }
                 // SAFETY: For WM_NOTIFY, non-null lparam points to an NMHDR prefix that remains readable throughout this synchronous callback.
+                } else if unsafe { (*header).code } == LVN_COLUMNCLICK {
+                    let notification = lparam as *const NMLISTVIEW;
+                    // SAFETY: the source is the live ListView and LVN_COLUMNCLICK
+                    // supplies an NMLISTVIEW for this synchronous callback.
+                    if let Ok(column) = usize::try_from(unsafe { (*notification).iSubItem }) {
+                        handle_column_click_sort(window, state_lease.state_mut(), column);
+                    }
+                    return 0;
+                // SAFETY: The same synchronous notification prefix remains live.
                 } else if unsafe { (*header).code } == NM_DBLCLK {
                     // The leased state is the non-null AppState installed for
                     // this HWND and remains exclusively callback-thread owned.
@@ -2135,6 +2145,201 @@ mod tests {
     use std::sync::mpsc::{Sender, channel, sync_channel};
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::IDCANCEL;
+
+    #[test]
+    fn production_header_sort_tracks_order_selection_focus_and_native_flags() -> io::Result<()> {
+        use super::super::LIST_ID;
+        use super::super::command_dispatch::{focused_index, selected_indices};
+        use windows_sys::Win32::UI::Controls::{
+            HDF_SORTDOWN, HDF_SORTUP, HDI_FORMAT, HDITEMW, HDM_GETITEMW, HDS_BUTTONS, LVIS_FOCUSED,
+            LVIS_SELECTED, LVITEMW, LVM_GETHEADER, LVM_SETITEMSTATE, LVS_NOSORTHEADER,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetWindowLongPtrW};
+
+        for custom in [false, true] {
+            let dir = tempfile::tempdir()?;
+            with_production_test_window(dir.path(), custom, custom, |window| {
+                let list = {
+                    let mut lease =
+                        try_app_state(window).ok_or_else(|| io::Error::other("missing state"))?;
+                    let state = lease.state_mut();
+                    for column in &mut state.column_states[3..] {
+                        column.set_visible(true);
+                    }
+                    state.shown_columns = shown_columns(&state.column_states);
+                    let rows = [
+                        (r"C:\fixture\c.txt", 42, 2),
+                        (r"C:\fixture\a.txt", u64::from(u32::MAX) + 2, 3),
+                        (r"C:\fixture\b.txt", 2, 1),
+                    ]
+                    .map(|(path, size, created)| {
+                        LegacyListItem::new_with_actual_size(
+                            path,
+                            false,
+                            size as u32,
+                            size,
+                            created,
+                            0,
+                        )
+                    });
+                    for row in rows {
+                        assert_eq!(state.model.append(row), Ok(true));
+                    }
+                    state.commit_known_model_change(true);
+                    list_view::refresh(state);
+                    arrange(window, state);
+                    state.list_window
+                };
+                // SAFETY: the ListView is a live child of the test window and
+                // returns its borrowed native Header control.
+                let header = unsafe { SendMessageW(list, LVM_GETHEADER, 0, 0) } as HWND;
+                assert!(!header.is_null());
+                // SAFETY: both controls are live and GWL_STYLE returns scalar bits.
+                let (list_style, header_style) = unsafe {
+                    (
+                        GetWindowLongPtrW(list, GWL_STYLE) as u32,
+                        GetWindowLongPtrW(header, GWL_STYLE) as u32,
+                    )
+                };
+                assert_eq!(list_style & LVS_NOSORTHEADER, 0);
+                assert_ne!(header_style & HDS_BUTTONS, 0);
+                let read_formats = || {
+                    std::array::from_fn::<_, { crate::NATIVE_LIST_COLUMN_COUNT }, _>(|column| {
+                        let mut item = HDITEMW {
+                            mask: HDI_FORMAT,
+                            ..HDITEMW::default()
+                        };
+                        // SAFETY: each item index is in the live report header and
+                        // the format output stays writable for the call.
+                        let loaded = unsafe {
+                            SendMessageW(header, HDM_GETITEMW, column, (&raw mut item) as LPARAM)
+                        };
+                        assert_ne!(loaded, 0);
+                        item.fmt
+                    })
+                };
+                let baseline_formats = read_formats();
+                let check_indicator = |expected| {
+                    let formats = read_formats();
+                    let mask = HDF_SORTUP | HDF_SORTDOWN;
+                    let active = formats
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .filter_map(|(index, format)| {
+                            (format & mask != 0).then_some((index, format & mask))
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(
+                        active,
+                        Option::<(usize, i32)>::into_iter(expected).collect::<Vec<_>>()
+                    );
+                    assert_eq!(
+                        formats.map(|format| format & !mask),
+                        baseline_formats.map(|format| format & !mask)
+                    );
+                };
+                let click = |source, column| {
+                    let notification = NMLISTVIEW {
+                        hdr: NMHDR {
+                            hwndFrom: source,
+                            idFrom: LIST_ID,
+                            code: LVN_COLUMNCLICK,
+                        },
+                        iItem: -1,
+                        iSubItem: column,
+                        ..NMLISTVIEW::default()
+                    };
+                    // SAFETY: the synchronous production WndProc reads the live
+                    // NMLISTVIEW. No AppState lease is held across this call.
+                    unsafe {
+                        SendMessageW(
+                            window,
+                            WM_NOTIFY,
+                            LIST_ID,
+                            (&raw const notification) as LPARAM,
+                        )
+                    };
+                };
+                let check_rows = |expected, selected: &[usize], focused| {
+                    let lease =
+                        try_app_state(window).ok_or_else(|| io::Error::other("missing state"))?;
+                    let state = lease.state();
+                    assert_eq!(
+                        state
+                            .model
+                            .items()
+                            .iter()
+                            .map(|item| item.current_name().to_string_lossy())
+                            .collect::<Vec<_>>(),
+                        expected,
+                    );
+                    assert_eq!(selected_indices(list), selected);
+                    assert_eq!(focused_index(list), focused);
+                    Ok::<_, io::Error>(state.model_revision)
+                };
+                let item = LVITEMW {
+                    stateMask: LVIS_SELECTED | LVIS_FOCUSED,
+                    state: LVIS_SELECTED | LVIS_FOCUSED,
+                    ..LVITEMW::default()
+                };
+                // SAFETY: the live row zero exists and the ListView reads the
+                // stack item synchronously to set selection and focus.
+                let selection_set =
+                    unsafe { SendMessageW(list, LVM_SETITEMSTATE, 0, (&raw const item) as LPARAM) };
+                assert_ne!(selection_set, 0);
+
+                let revision = check_rows(["c.txt", "a.txt", "b.txt"], &[0], Some(0))?;
+                click(header, 0);
+                for unsupported in [-1, 1, 2, 7] {
+                    click(list, unsupported);
+                }
+                {
+                    let mut lease =
+                        try_app_state(window).ok_or_else(|| io::Error::other("missing state"))?;
+                    lease.state_mut().mutation_locked = true;
+                }
+                click(list, 0);
+                {
+                    let mut lease =
+                        try_app_state(window).ok_or_else(|| io::Error::other("missing state"))?;
+                    lease.state_mut().mutation_locked = false;
+                }
+                assert_eq!(
+                    check_rows(["c.txt", "a.txt", "b.txt"], &[0], Some(0))?,
+                    revision
+                );
+                check_indicator(None);
+
+                click(list, 0);
+                assert_ne!(
+                    check_rows(["a.txt", "b.txt", "c.txt"], &[2], Some(2))?,
+                    revision
+                );
+                check_indicator(Some((0, HDF_SORTUP)));
+                click(list, 0);
+                check_rows(["c.txt", "b.txt", "a.txt"], &[0], Some(0))?;
+                check_indicator(Some((0, HDF_SORTDOWN)));
+                click(list, 4);
+                let sorted_revision = check_rows(["b.txt", "c.txt", "a.txt"], &[1], Some(1))?;
+                check_indicator(Some((4, HDF_SORTUP)));
+                click(list, 6);
+                assert_eq!(
+                    check_rows(["b.txt", "c.txt", "a.txt"], &[1], Some(1))?,
+                    sorted_revision
+                );
+                check_indicator(Some((6, HDF_SORTUP)));
+
+                // SAFETY: the pointer-free command goes through the live
+                // production WndProc with no AppState lease held here.
+                unsafe { SendMessageW(window, WM_COMMAND, usize::from(crate::MOVE_UP), 0) };
+                check_rows(["c.txt", "b.txt", "a.txt"], &[0], Some(0))?;
+                check_indicator(None);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn preference_read_failure_preserves_original_on_production_close()

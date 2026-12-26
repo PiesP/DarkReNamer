@@ -51,6 +51,12 @@ transformation and review both the proposed name and the Status column before
 Apply. The final confirmation defaults to Cancel; approve only after checking
 the proposed changes.
 
+Click the **Current name**, **Current full path**, **File size**, **Modified
+time** or **Created time** column header to sort in ascending order. Click
+the same header again to reverse the order. **Sort the list...** offers the
+same choices. Sorting moves each proposed name with its file. Check the row
+order before adding sequence numbers or importing proposed names.
+
 Blue emphasis identifies planned names, amber identifies warnings, and red
 identifies blocked names. Status text carries the same meaning without relying
 on color. Select one row and open **보기 > 선택 항목 진단...** (View > Selected
