@@ -126,7 +126,7 @@ use super::{
     GuiAcceptanceClock, ImportFeedbackPhase, ImportKind, PreparedAppearanceAction,
     PreparedDiscardTaskDialog, PreparedFileDialogKind, PreparedFileDialogSelection,
     PreparedRecoveryExport, PreparedTaskDialogSpec, PreparedTextDetails, PromptAppearance,
-    PromptResult, PromptSpec, SHOW_RECOVERY_STATUS, admit_paths, apply_changes,
+    PromptChoices, PromptResult, PromptSpec, SHOW_RECOVERY_STATUS, admit_paths, apply_changes,
     apply_native_appearance_nonblocking, arrange, compare_windows, copy_clipboard_or_report,
     destination_parent_mutation_error_message, finalize_admission_start,
     finalize_admission_start_failure, legacy_path, message, prepare_appearance_dialog,
@@ -1028,7 +1028,7 @@ pub(super) fn prompt_spec(
     label_two: &str,
     value_one: LegacyText,
     value_two: LegacyText,
-    choices: &[&str],
+    choices: Option<PromptChoices>,
 ) -> PromptSpec {
     PromptSpec {
         caption: caption.into(),
@@ -1037,7 +1037,7 @@ pub(super) fn prompt_spec(
         label_two: label_two.to_owned(),
         value_one,
         value_two,
-        choices: choices.iter().map(|choice| (*choice).to_owned()).collect(),
+        choices,
     }
 }
 
@@ -1101,7 +1101,7 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                     "",
                     current,
                     LegacyText::default(),
-                    &[],
+                    None,
                 ),
                 PromptContinuation::ManualChange { row },
             )
@@ -1114,7 +1114,7 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                 Text::PromptTo.get(),
                 LegacyText::default(),
                 LegacyText::default(),
-                &[],
+                None,
             ),
             PromptContinuation::Replace,
         ),
@@ -1126,7 +1126,7 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                 "",
                 LegacyText::default(),
                 LegacyText::default(),
-                &[],
+                None,
             ),
             PromptContinuation::Prefix,
         ),
@@ -1138,7 +1138,7 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                 "",
                 LegacyText::default(),
                 LegacyText::default(),
-                &[],
+                None,
             ),
             PromptContinuation::Suffix,
         ),
@@ -1150,7 +1150,7 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                 "",
                 LegacyText::default(),
                 LegacyText::default(),
-                &[],
+                None,
             ),
             PromptContinuation::ExtensionAdd,
         ),
@@ -1162,7 +1162,7 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                 "",
                 LegacyText::default(),
                 LegacyText::default(),
-                &[],
+                None,
             ),
             PromptContinuation::ExtensionReplace,
         ),
@@ -1174,7 +1174,10 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                 "",
                 LegacyText::default(),
                 LegacyText::default(),
-                &[Text::PromptPadLast.get(), Text::PromptPadFirst.get()],
+                Some(PromptChoices {
+                    label: Text::PromptPadTarget.get(),
+                    items: vec![Text::PromptPadLast.get(), Text::PromptPadFirst.get()],
+                }),
             ),
             PromptContinuation::PadDigits,
         ),
@@ -1186,12 +1189,15 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                 Text::PromptStartValue.get(),
                 LegacyText::default(),
                 LegacyText::default(),
-                &[
-                    Text::PromptSequenceSuffix.get(),
-                    Text::PromptSequencePrefix.get(),
-                    Text::PromptSequenceFolderSuffix.get(),
-                    Text::PromptSequenceFolderPrefix.get(),
-                ],
+                Some(PromptChoices {
+                    label: Text::PromptSequenceMode.get(),
+                    items: vec![
+                        Text::PromptSequenceSuffix.get(),
+                        Text::PromptSequencePrefix.get(),
+                        Text::PromptSequenceFolderSuffix.get(),
+                        Text::PromptSequenceFolderPrefix.get(),
+                    ],
+                }),
             ),
             PromptContinuation::Sequence,
         ),
@@ -1203,10 +1209,13 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                 Text::PromptToPosition.get(),
                 LegacyText::default(),
                 LegacyText::default(),
-                &[
-                    Text::PromptDeleteFromStart.get(),
-                    Text::PromptDeleteFromEnd.get(),
-                ],
+                Some(PromptChoices {
+                    label: Text::PromptDeleteDirection.get(),
+                    items: vec![
+                        Text::PromptDeleteFromStart.get(),
+                        Text::PromptDeleteFromEnd.get(),
+                    ],
+                }),
             ),
             PromptContinuation::DeletePosition,
         ),
@@ -1218,7 +1227,7 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                 Text::PromptEndDelimiter.get(),
                 LegacyText::default(),
                 LegacyText::default(),
-                &[],
+                None,
             ),
             PromptContinuation::DeleteDelimited,
         ),
@@ -1230,18 +1239,21 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                 "",
                 LegacyText::default(),
                 LegacyText::default(),
-                &[
-                    Text::PromptSortNameAsc.get(),
-                    Text::PromptSortNameDesc.get(),
-                    Text::PromptSortPathAsc.get(),
-                    Text::PromptSortPathDesc.get(),
-                    Text::PromptSortSizeAsc.get(),
-                    Text::PromptSortSizeDesc.get(),
-                    Text::PromptSortModifiedAsc.get(),
-                    Text::PromptSortModifiedDesc.get(),
-                    Text::PromptSortCreatedAsc.get(),
-                    Text::PromptSortCreatedDesc.get(),
-                ],
+                Some(PromptChoices {
+                    label: Text::PromptSortOrder.get(),
+                    items: vec![
+                        Text::PromptSortNameAsc.get(),
+                        Text::PromptSortNameDesc.get(),
+                        Text::PromptSortPathAsc.get(),
+                        Text::PromptSortPathDesc.get(),
+                        Text::PromptSortSizeAsc.get(),
+                        Text::PromptSortSizeDesc.get(),
+                        Text::PromptSortModifiedAsc.get(),
+                        Text::PromptSortModifiedDesc.get(),
+                        Text::PromptSortCreatedAsc.get(),
+                        Text::PromptSortCreatedDesc.get(),
+                    ],
+                }),
             ),
             PromptContinuation::Sort,
         ),
@@ -2060,6 +2072,52 @@ pub(super) fn clear_selection(list: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choice_prompts_keep_a_distinct_localized_label_and_default() -> io::Result<()> {
+        use crate::i18n::{Language, with_language};
+        let directory = tempfile::tempdir()?;
+        let mut state = AppState::new(crate::windows::initialize_safe_runtime_at(
+            directory.path(),
+        )?);
+        for language in [Language::Korean, Language::English, Language::Japanese] {
+            with_language(language, || -> io::Result<()> {
+                for (command, label, first, count) in [
+                    (PAD_DIGITS, Text::PromptPadTarget, Text::PromptPadLast, 2),
+                    (
+                        SEQUENCE,
+                        Text::PromptSequenceMode,
+                        Text::PromptSequenceSuffix,
+                        4,
+                    ),
+                    (
+                        DELETE_POSITION,
+                        Text::PromptDeleteDirection,
+                        Text::PromptDeleteFromStart,
+                        2,
+                    ),
+                    (SORT, Text::PromptSortOrder, Text::PromptSortNameAsc, 10),
+                ] {
+                    let spec = prepare_prompt_command(&mut state, command)
+                        .ok_or_else(|| io::Error::other("missing command prompt"))?
+                        .spec;
+                    state.active_prompt = None;
+                    let choices = spec
+                        .choices
+                        .ok_or_else(|| io::Error::other("missing prompt choices"))?;
+                    assert_eq!(choices.label, label.in_language(language));
+                    assert!(!choices.label.is_empty());
+                    assert_ne!(choices.label, spec.label_one);
+                    assert_ne!(choices.label, spec.label_two);
+                    assert_ne!(choices.label, spec.title);
+                    assert_eq!(choices.items.len(), count);
+                    assert_eq!(choices.items.first(), Some(&first.in_language(language)));
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn prompt_captions_use_recognizable_command_names_without_menu_ellipsis() {

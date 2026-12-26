@@ -528,6 +528,12 @@ pub(super) fn task_dialog(owner: HWND, spec: TaskDialogSpec<'_>) -> io::Result<i
 }
 
 #[derive(Clone, Debug)]
+pub(super) struct PromptChoices {
+    pub(super) label: &'static str,
+    pub(super) items: Vec<&'static str>,
+}
+
+#[derive(Clone, Debug)]
 pub(super) struct PromptSpec {
     pub(super) caption: String,
     pub(super) title: String,
@@ -535,7 +541,7 @@ pub(super) struct PromptSpec {
     pub(super) label_two: String,
     pub(super) value_one: LegacyText,
     pub(super) value_two: LegacyText,
-    pub(super) choices: Vec<String>,
+    pub(super) choices: Option<PromptChoices>,
 }
 
 #[derive(Clone, Debug)]
@@ -563,6 +569,7 @@ pub(super) struct PromptState {
     pub(super) label_two: HWND,
     pub(super) edit_one: HWND,
     pub(super) edit_two: HWND,
+    pub(super) choice_label: HWND,
     pub(super) combo: HWND,
     pub(super) separator: HWND,
     pub(super) ok: HWND,
@@ -816,6 +823,7 @@ fn create_prompt_window(
         label_two: null_mut(),
         edit_one: null_mut(),
         edit_two: null_mut(),
+        choice_label: null_mut(),
         combo: null_mut(),
         separator: null_mut(),
         ok: null_mut(),
@@ -932,7 +940,7 @@ pub(super) fn text_details(
             label_two: String::new(),
             value_one: value,
             value_two: LegacyText::default(),
-            choices: Vec::new(),
+            choices: None,
         },
         true,
     )?;
@@ -960,11 +968,12 @@ pub(super) fn prompt_input_or_report(
     }
 }
 
-fn prompt_controls(state: &PromptState) -> [HWND; 9] {
+fn prompt_controls(state: &PromptState) -> [HWND; 10] {
     [
         state.title,
         state.label_one,
         state.label_two,
+        state.choice_label,
         state.edit_one,
         state.edit_two,
         state.combo,
@@ -1130,18 +1139,16 @@ fn measure_prompt_font(
         maximum_title_width,
     );
     let line = measured_prompt_text(window, state.font.as_raw(), "Mg", maximum_title_width);
-    let label_one = measured_prompt_text(
-        window,
-        state.font.as_raw(),
-        &state.spec.label_one,
-        maximum_label_width,
-    );
-    let label_two = measured_prompt_text(
-        window,
-        state.font.as_raw(),
-        &state.spec.label_two,
-        maximum_label_width,
-    );
+    let mut label_width = 0;
+    let mut label_height = 0;
+    for label in [state.spec.label_one.as_str(), state.spec.label_two.as_str()]
+        .into_iter()
+        .chain(state.spec.choices.as_ref().map(|choices| choices.label))
+    {
+        let size = measured_prompt_text(window, state.font.as_raw(), label, maximum_label_width);
+        label_width = label_width.max(size.width);
+        label_height = label_height.max(size.height);
+    }
     let details = if state.read_only {
         measured_prompt_text(
             window,
@@ -1155,8 +1162,8 @@ fn measure_prompt_font(
     PromptFontMetrics {
         title_width: title.width.max(details.width),
         title_height: title.height,
-        label_width: label_one.width.max(label_two.width),
-        label_height: label_one.height.max(label_two.height),
+        label_width,
+        label_height,
         line_height: line.height,
     }
 }
@@ -1351,7 +1358,7 @@ fn arrange_prompt(window: HWND, state: &PromptState, center_on_owner: bool) {
     let fields = PromptFields {
         value_one: !state.spec.label_one.is_empty(),
         value_two: !state.spec.label_two.is_empty(),
-        choice: !state.spec.choices.is_empty(),
+        choice: state.spec.choices.is_some(),
     };
     let anchor = if center_on_owner { state.owner } else { window };
     let maximum_client = maximum_prompt_client(state, anchor);
@@ -1373,6 +1380,9 @@ fn arrange_prompt(window: HWND, state: &PromptState, center_on_owner: bool) {
     }
     if let Some(rect) = layout.label_two {
         move_prompt_control(state.label_two, rect);
+    }
+    if let Some(rect) = layout.choice_label {
+        move_prompt_control(state.choice_label, rect);
     }
     if let Some(rect) = layout.choice {
         move_prompt_control(state.combo, rect);
@@ -1412,7 +1422,9 @@ pub(super) fn create_prompt_children(window: HWND, state: &mut PromptState) -> i
         state.label_two = child(window, "STATIC", &state.spec.label_two, 1003, SS_NOPREFIX)?;
         state.edit_two = create_prompt_edit(window, &state.spec.value_two, 1005)?;
     }
-    if !state.spec.choices.is_empty() {
+    if let Some(choices) = &state.spec.choices {
+        // Win32 derives the combo's accessible name from the preceding static control.
+        state.choice_label = child(window, "STATIC", choices.label, 1007, SS_NOPREFIX)?;
         let combo = child(
             window,
             "COMBOBOX",
@@ -1420,7 +1432,7 @@ pub(super) fn create_prompt_children(window: HWND, state: &mut PromptState) -> i
             1006,
             WS_TABSTOP | CBS_DROPDOWNLIST as u32,
         )?;
-        for choice in &state.spec.choices {
+        for choice in &choices.items {
             let choice = wide(choice);
             // SAFETY: combo is live and each terminated choice is retained through
             // this synchronous message.
@@ -3363,7 +3375,10 @@ mod tests {
             label_two: "Second".to_owned(),
             value_one: LegacyText::from("one"),
             value_two: LegacyText::from("two"),
-            choices: vec!["First choice".to_owned(), "Second choice".to_owned()],
+            choices: Some(PromptChoices {
+                label: "Choice",
+                items: vec!["First choice", "Second choice"],
+            }),
         }
     }
 
@@ -4262,7 +4277,7 @@ mod tests {
                     label_two: "둘째".to_owned(),
                     value_one: maximum_value.clone(),
                     value_two: exact_second_value.clone(),
-                    choices: Vec::new(),
+                    choices: None,
                 },
                 read_only: false,
                 result: None,
@@ -4273,6 +4288,7 @@ mod tests {
                 label_two: null_mut(),
                 edit_one: null_mut(),
                 edit_two: null_mut(),
+                choice_label: null_mut(),
                 combo: null_mut(),
                 separator: null_mut(),
                 ok: null_mut(),
@@ -4385,7 +4401,7 @@ mod tests {
                     label_two: String::new(),
                     value_one: details.clone(),
                     value_two: LegacyText::default(),
-                    choices: Vec::new(),
+                    choices: None,
                 },
                 read_only: true,
                 result: None,
@@ -4396,6 +4412,7 @@ mod tests {
                 label_two: null_mut(),
                 edit_one: null_mut(),
                 edit_two: null_mut(),
+                choice_label: null_mut(),
                 combo: null_mut(),
                 separator: null_mut(),
                 ok: null_mut(),

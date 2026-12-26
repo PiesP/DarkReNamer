@@ -145,10 +145,10 @@ use command_rail::CommandRail;
 use dialog::{
     OwnerEnableGuard, PreparedFileDialogKind, PreparedFileDialogSelection,
     PreparedRecoveryExportDirectory, PreparedTaskDialogButton, PreparedTaskDialogSpec,
-    PreparedTextDetails, PromptAppearance, PromptResult, PromptSpec, TEXT_DETAILS_BUTTON_ID,
-    TaskDialogButtonSpec, TaskDialogSpec, copy_clipboard_or_report, prompt_input_or_report,
-    select_prepared_file_dialog, select_prepared_task_dialog, set_status, task_dialog,
-    text_details,
+    PreparedTextDetails, PromptAppearance, PromptChoices, PromptResult, PromptSpec,
+    TEXT_DETAILS_BUTTON_ID, TaskDialogButtonSpec, TaskDialogSpec, copy_clipboard_or_report,
+    prompt_input_or_report, select_prepared_file_dialog, select_prepared_task_dialog, set_status,
+    task_dialog, text_details,
 };
 #[cfg(test)]
 use dialog::{PromptState, create_prompt_children, modal_native_dialog};
@@ -6594,7 +6594,10 @@ mod tests {
                     "둘째",
                     LegacyText::default(),
                     LegacyText::default(),
-                    &["선택"],
+                    Some(PromptChoices {
+                        label: "선택 방식",
+                        items: vec!["선택"],
+                    }),
                 ),
                 result: None,
                 done: false,
@@ -6604,6 +6607,7 @@ mod tests {
                 label_two: null_mut(),
                 edit_one: null_mut(),
                 edit_two: null_mut(),
+                choice_label: null_mut(),
                 combo: null_mut(),
                 separator: null_mut(),
                 ok: null_mut(),
@@ -6635,11 +6639,22 @@ mod tests {
                 (state.title, 1001),
                 (state.label_one, 1002),
                 (state.label_two, 1003),
+                (state.choice_label, 1007),
                 (state.separator, 1010),
             ] {
                 assert!(class_name(control)?.eq_ignore_ascii_case("STATIC"));
                 // SAFETY: control is live and the integral ID query retains nothing.
                 assert_eq!(unsafe { GetDlgCtrlID(control) }, expected_id);
+            }
+
+            assert_eq!(window_text(state.choice_label)?, "선택 방식");
+            for (label, input) in [
+                (state.label_one, state.edit_one),
+                (state.label_two, state.edit_two),
+                (state.choice_label, state.combo),
+            ] {
+                // SAFETY: both live siblings belong to this test's prompt.
+                assert_eq!(unsafe { GetWindow(label, GW_HWNDNEXT) }, input);
             }
 
             // SAFETY: these live controls expose integral style values only.
