@@ -353,16 +353,44 @@ impl RowGroup {
     }
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct IssueCounts {
+    warnings: usize,
+    invalid_names: usize,
+    duplicate_destinations: usize,
+}
+
+impl IssueCounts {
+    fn count_mut(&mut self, issue: PreviewRowIssue) -> Option<&mut usize> {
+        match issue {
+            PreviewRowIssue::None => None,
+            PreviewRowIssue::EmptyStem => Some(&mut self.warnings),
+            PreviewRowIssue::InvalidName(_) => Some(&mut self.invalid_names),
+            PreviewRowIssue::DuplicateDestination => Some(&mut self.duplicate_destinations),
+        }
+    }
+
+    fn add(&mut self, issue: PreviewRowIssue) {
+        if let Some(count) = self.count_mut(issue) {
+            *count += 1;
+        }
+    }
+
+    fn remove(&mut self, issue: PreviewRowIssue) {
+        if let Some(count) = self.count_mut(issue) {
+            debug_assert!(*count > 0);
+            *count = count.saturating_sub(1);
+        }
+    }
+}
+
 /// Cached preview-only diagnostics. These never authorize filesystem work.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct PreviewIssueCache {
     initialized: bool,
     rows: Vec<CachedPreviewRow>,
     destination_rows: HashMap<Rc<PathKey>, RowGroup>,
-    warning_rows: usize,
-    invalid_name_rows: usize,
-    duplicate_destination_rows: usize,
-    blocker_rows: usize,
+    counts: IssueCounts,
 }
 
 impl PreviewIssueCache {
@@ -417,19 +445,9 @@ impl PreviewIssueCache {
             group.for_each(|row| {
                 let cached = &mut next.rows[row];
                 cached.issue = resolved_preview_issue(cached.base_issue, cached.change, colliding);
-                match cached.issue {
-                    PreviewRowIssue::None => {}
-                    PreviewRowIssue::EmptyStem => next.warning_rows += 1,
-                    PreviewRowIssue::InvalidName(_) => next.invalid_name_rows += 1,
-                    PreviewRowIssue::DuplicateDestination => {
-                        next.duplicate_destination_rows += 1;
-                    }
-                }
+                next.counts.add(cached.issue);
             });
         }
-        next.blocker_rows = next
-            .invalid_name_rows
-            .saturating_add(next.duplicate_destination_rows);
         *self = next;
     }
 
@@ -555,10 +573,6 @@ impl PreviewIssueCache {
             let issue = resolved_preview_issue(cached.base_issue, cached.change, colliding);
             self.replace_issue(affected, issue);
         }
-        self.blocker_rows = self
-            .invalid_name_rows
-            .saturating_add(self.duplicate_destination_rows);
-
         Some(PreviewIssueUpdate {
             affected_rows: affected_rows.into_boxed_slice(),
             previous_changed,
@@ -571,27 +585,8 @@ impl PreviewIssueCache {
         if previous == issue {
             return;
         }
-        match previous {
-            PreviewRowIssue::None => {}
-            PreviewRowIssue::EmptyStem => {
-                debug_assert!(self.warning_rows > 0);
-                self.warning_rows = self.warning_rows.saturating_sub(1);
-            }
-            PreviewRowIssue::InvalidName(_) => {
-                debug_assert!(self.invalid_name_rows > 0);
-                self.invalid_name_rows = self.invalid_name_rows.saturating_sub(1);
-            }
-            PreviewRowIssue::DuplicateDestination => {
-                debug_assert!(self.duplicate_destination_rows > 0);
-                self.duplicate_destination_rows = self.duplicate_destination_rows.saturating_sub(1);
-            }
-        }
-        match issue {
-            PreviewRowIssue::None => {}
-            PreviewRowIssue::EmptyStem => self.warning_rows += 1,
-            PreviewRowIssue::InvalidName(_) => self.invalid_name_rows += 1,
-            PreviewRowIssue::DuplicateDestination => self.duplicate_destination_rows += 1,
-        }
+        self.counts.remove(previous);
+        self.counts.add(issue);
         self.rows[row].issue = issue;
     }
 
@@ -605,7 +600,7 @@ impl PreviewIssueCache {
 
     #[must_use]
     pub(crate) const fn has_blocker(&self) -> bool {
-        self.blocker_rows != 0
+        self.counts.invalid_names != 0 || self.counts.duplicate_destinations != 0
     }
 
     #[must_use]
@@ -627,8 +622,8 @@ impl PreviewIssueCache {
     #[must_use]
     pub(crate) fn blocker_explanation(&self) -> Option<&'static str> {
         match (
-            self.invalid_name_rows != 0,
-            self.duplicate_destination_rows != 0,
+            self.counts.invalid_names != 0,
+            self.counts.duplicate_destinations != 0,
         ) {
             (true, true) => Some(crate::i18n::common::Text::BadNamesAndCollisions.get()),
             (true, false) => Some(crate::i18n::common::Text::BadNames.get()),
@@ -640,23 +635,23 @@ impl PreviewIssueCache {
     #[must_use]
     pub(crate) fn notice(&self) -> Option<String> {
         let mut counts = Vec::new();
-        if self.invalid_name_rows != 0 {
+        if self.counts.invalid_names != 0 {
             counts.push(crate::i18n::common::bad_name_count(
-                &(self.invalid_name_rows),
+                &self.counts.invalid_names,
             ));
         }
-        if self.duplicate_destination_rows != 0 {
+        if self.counts.duplicate_destinations != 0 {
             counts.push(crate::i18n::common::collision_count(
-                &(self.duplicate_destination_rows),
+                &self.counts.duplicate_destinations,
             ));
         }
-        if self.warning_rows != 0 {
-            counts.push(crate::i18n::common::empty_base_count(&(self.warning_rows)));
+        if self.counts.warnings != 0 {
+            counts.push(crate::i18n::common::empty_base_count(&self.counts.warnings));
         }
         if counts.is_empty() {
             return None;
         }
-        let action = if self.blocker_rows != 0 {
+        let action = if self.has_blocker() {
             crate::i18n::common::Text::ApplyBlocked.get()
         } else {
             crate::i18n::common::Text::CheckBeforeApply.get()
@@ -1157,6 +1152,8 @@ mod tests {
             (0, "occupied.txt"),
             (1, "OCCUPIED.TXT"),
             (4, "bad?.txt"),
+            (4, "clean.txt"),
+            (4, "bad?.txt"),
             (3, "occupied.txt"),
             (6, ".TXT"),
             (6, "spare.txt"),
@@ -1439,10 +1436,10 @@ mod tests {
 
         assert_eq!(calls.get(), 10_000);
         assert_eq!(cache.rows.len(), 10_000);
-        assert_eq!(cache.warning_rows, 1);
-        assert_eq!(cache.invalid_name_rows, 1);
-        assert_eq!(cache.duplicate_destination_rows, 2);
-        assert_eq!(cache.blocker_rows, 3);
+        assert_eq!(cache.counts.warnings, 1);
+        assert_eq!(cache.counts.invalid_names, 1);
+        assert_eq!(cache.counts.duplicate_destinations, 2);
+        assert_eq!(cache.blocker_rows().len(), 3);
     }
 
     #[test]
