@@ -1063,9 +1063,166 @@ Invoke-DrTestPowerShellModuleScope -Kind controller -Action {
     }
 }
 
+& {
+    $name = 'DarkReNamerTests-' + ('a' * 32)
+    $oldProgramData = $env:ProgramData
+    $env:ProgramData = [IO.Path]::GetTempPath()
+    try {
+        # A remote script starts with Continue even when the host uses Stop.
+        function Invoke-Command {
+            [CmdletBinding()]
+            param($Session, $ArgumentList, $ScriptBlock)
+            try {
+                & {
+                    $ErrorActionPreference = 'Continue'
+                    & $ScriptBlock @ArgumentList
+                }
+            } catch {
+                Write-Error -ErrorRecord $_
+            }
+        }
+        function Get-ScheduledTask {
+            [CmdletBinding()]
+            param($TaskName)
+            if (-not $probe.unregistered) {
+                if ($mode -ceq 'task-read-denied') {
+                    Write-Error 'Task state access denied.' -Category PermissionDenied
+                }
+                [pscustomobject]@{ State = 'Ready'; TaskName = $name }
+                return
+            }
+            $probe.removalChecks++
+            [pscustomobject]@{ State = 'Ready'; TaskName = "$name-unrelated" }
+            if ($mode -ceq 'removal-read-denied') {
+                Write-Error 'Task inventory access denied.' -Category PermissionDenied
+            }
+            if ($mode -ceq 'task-remains') {
+                [pscustomobject]@{ State = 'Ready'; TaskName = $name.ToUpperInvariant() }
+            }
+        }
+        function Get-CimInstance {
+            [CmdletBinding()]
+            param($ClassName)
+            $probe.processReads++
+            if ($mode -ceq 'empty-process-inventory') { return }
+            [pscustomobject]@{ Name = 'System'; CommandLine = $null }
+            if ($mode -ceq 'opaque-name') {
+                [pscustomobject]@{ Name = ' '; CommandLine = $null }
+            }
+            if ($mode -ceq 'no-observer-candidates') { return }
+            $trustedRoot = Join-Path (Join-Path $env:ProgramData 'DarkReNamerVmRuns') ($name + '-trusted')
+            $observer = Join-Path $trustedRoot 'windows-vm-acceptance.ps1'
+            [pscustomobject]@{ Name = 'pwsh.exe'; CommandLine = 'pwsh -File "' + $observer + '.bak"' }
+            if ($mode -ceq 'process-read-denied') {
+                Write-Error 'Process inventory access denied.' -Category PermissionDenied
+            }
+            if ($mode -ceq 'opaque-pwsh') {
+                [pscustomobject]@{ Name = 'pwsh.exe'; CommandLine = $null }
+            }
+            if ($mode -ceq 'opaque-cmd') {
+                [pscustomobject]@{ Name = 'cmd.exe'; CommandLine = '  ' }
+            }
+            if ($mode -ceq 'observer-exits' -and $probe.processReads -eq 1) {
+                [pscustomobject]@{ Name = 'pwsh.exe'; CommandLine = 'pwsh -File "' + $observer + '"' }
+            }
+        }
+        function Start-Sleep { param($Milliseconds) }
+        function Unregister-ScheduledTask {
+            param($TaskName, $Confirm, $ErrorAction)
+            $probe.unregistered = $true
+        }
+        $cases = @(
+            @{ Mode = 'task-read-denied'; Error = 'Task state access denied.'; Reads = 0; Removed = $false },
+            @{ Mode = 'process-read-denied'; Error = 'Process inventory access denied.'; Reads = 1; Removed = $false },
+            @{ Mode = 'empty-process-inventory'; Error = 'empty process inventory'; Reads = 1; Removed = $false },
+            @{ Mode = 'opaque-name'; Error = 'could not read a process name'; Reads = 1; Removed = $false },
+            @{ Mode = 'opaque-pwsh'; Error = 'could not read an observer candidate command line'; Reads = 1; Removed = $false },
+            @{ Mode = 'opaque-cmd'; Error = 'could not read an observer candidate command line'; Reads = 1; Removed = $false },
+            @{ Mode = 'removal-read-denied'; Error = 'Task inventory access denied.'; Reads = 1; Removed = $true },
+            @{ Mode = 'task-remains'; Error = 'could not prove the original observer task was removed'; Reads = 1; Removed = $true },
+            @{ Mode = 'no-observer-candidates'; Error = $null; Reads = 1; Removed = $true },
+            @{ Mode = 'observer-exits'; Error = $null; Reads = 2; Removed = $true }
+        )
+        foreach ($case in $cases) {
+            $mode = $case.Mode
+            $probe = [pscustomobject]@{ processReads = 0; unregistered = $false; removalChecks = 0 }
+            $stop = {
+                Stop-AcceptanceObserverTaskForRescue -Session @{} -TaskName $name -TimeoutSeconds 5
+            }
+            if ($case.Error) { Assert-Fails $stop $case.Error }
+            else { & $stop }
+            if ($probe.processReads -ne $case.Reads -or $probe.unregistered -ne $case.Removed -or
+                $probe.removalChecks -ne [int]$case.Removed) {
+                throw "Observer quiescence changed task state before proof in case $mode."
+            }
+        }
+    } finally {
+        $env:ProgramData = $oldProgramData
+    }
+}
+
 $root = Join-Path ([IO.Path]::GetTempPath()) ('darkrenamer-observer-cleanup-' + [guid]::NewGuid().ToString('N'))
 try {
     $null = New-Item -ItemType Directory -Path $root
+    & {
+        function Get-ScheduledTask {
+            [CmdletBinding()]
+            param($TaskName)
+            [pscustomobject]@{ State = 'Ready' }
+        }
+        function Get-ScheduledTaskInfo {
+            [CmdletBinding()]
+            param($TaskName)
+            $probe.reads++
+            $result = if ($probe.reads -eq 1) { [uint32]7 } else { $terminalResult }
+            [pscustomobject]@{ LastRunTime = [datetime]::new(101); LastTaskResult = $result }
+        }
+        $oldProgramData = $env:ProgramData
+        $env:ProgramData = $root
+        try {
+            foreach ($source in @(
+                @{ Leaf = 'controller-entry.psm1'; Polls = 3 },
+                @{ Leaf = 'controller-rescue.ps1'; Polls = 2 }
+            )) {
+                $path = Join-Path (Get-ToolingTestPaths).ScriptsRoot ('modules/powershell/' + $source.Leaf)
+                $tokens = $null; $errors = $null
+                $ast = [Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+                $polls = @($ast.FindAll({
+                    param($node)
+                    $node -is [Management.Automation.Language.ScriptBlockExpressionAst] -and
+                        $node.Extent.Text -match '(?m)^\s+task_result\s*=' -and
+                        $node.Extent.Text -match '\bGet-ScheduledTaskInfo\b'
+                }, $true))
+                if ($errors.Count -ne 0 -or $polls.Count -ne $source.Polls) {
+                    throw "Expected $($source.Polls) task polls in $($source.Leaf)."
+                }
+                foreach ($poll in $polls) {
+                    $arguments = @($root, 'missing-terminal-result')
+                    if ($poll.ScriptBlock.ParamBlock.Parameters.Count -eq 4) { $arguments += @(1024, 100) }
+                    foreach ($terminalResult in @($null, [uint32]0)) {
+                        $probe = [pscustomobject]@{ reads = 0 }
+                        $observed = & ($poll.ScriptBlock.GetScriptBlock()) @arguments
+                        if ($probe.reads -ne 2) { throw 'The second task result read was not exercised.' }
+                        $resolve = {
+                            Resolve-ObserverTaskPollState `
+                                -ResultStatus $observed.result_status -TaskState $observed.task_state `
+                                -TaskResult $observed.task_result -RegisteredLastRunTimeTicks 100 `
+                                -LastRunTimeTicks $observed.last_run_time_ticks
+                        }
+                        if ($null -eq $terminalResult) { Assert-Fails $resolve 'invalid LastTaskResult' }
+                        else {
+                            $state = & $resolve
+                            if (-not $state.terminal -or $state.task_result -ne 0) {
+                                throw 'An observed zero did not survive terminal poll validation.'
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            $env:ProgramData = $oldProgramData
+        }
+    }
     Invoke-DrTestPowerShellModuleScope -Kind controller -ArgumentList @($root) -Action {
         param($FixtureRoot)
         $output = Join-Path $FixtureRoot 'preserved-output'
@@ -1387,8 +1544,12 @@ try {
         $env:ProgramData = Join-Path $root 'rescue-programdata'
         try {
             function Invoke-Command {
+                [CmdletBinding()]
                 param($Session, $ArgumentList, $ScriptBlock)
-                & $ScriptBlock @ArgumentList
+                & {
+                    $ErrorActionPreference = 'Continue'
+                    & $ScriptBlock @ArgumentList
+                }
             }
             function Get-DrVmTrustedPowerShellPath { 'Get-FixtureRescueEngine' }
             function Get-FixtureRescueEngine {
@@ -1401,12 +1562,16 @@ try {
                 [pscustomobject]@{ State = $(if ($probe.polls -le 1) { 'Running' } else { 'Ready' }) }
             }
             function Get-ScheduledTaskInfo {
+                [CmdletBinding()]
                 param($TaskName)
                 if (-not $probe.started) { return [pscustomobject]@{ LastRunTime = [datetime]::new(10); LastTaskResult = 0 } }
                 $probe.polls++
                 [pscustomobject]@{
                     LastRunTime = [datetime]::new(11)
                     LastTaskResult = $(if ($probe.mode -ceq 'nonzero' -and $probe.polls -ge 3) { 7 } else { 0 })
+                }
+                if ($probe.mode -ceq 'terminal-read-denied' -and $probe.polls -eq 3) {
+                    Write-Error 'Terminal task result access denied.' -Category PermissionDenied
                 }
             }
             function Register-DrVmTask {
@@ -1464,7 +1629,7 @@ try {
                 [IO.File]::Copy($LiteralPath, $Destination)
             }
             foreach ($kind in @('text-scale', 'high-contrast')) {
-                foreach ($mode in @('passed', 'failed-result', 'nonzero', 'timeout')) {
+                foreach ($mode in @('passed', 'failed-result', 'nonzero', 'timeout', 'terminal-read-denied')) {
                     $probe = [pscustomobject]@{
                         registered = $false; started = $false; polls = 0; copies = 0; sleeps = 0; clock_reads = 0
                         mode = $mode; arguments = ''; result_leaf = ''; observer_path = ''; bundle_path = ''; input_sha256 = ''
@@ -1495,6 +1660,11 @@ try {
                     elseif ($mode -ceq 'timeout') {
                         Assert-Fails { & $command @arguments } 'timed out before the scheduled task reached its terminal state'
                         if ($probe.copies -ne 0 -or $probe.polls -ne 1) { throw 'A nonterminal rescue copied evidence or lost its timeout.' }
+                        continue
+                    }
+                    elseif ($mode -ceq 'terminal-read-denied') {
+                        Assert-Fails { & $command @arguments } 'Terminal task result access denied.'
+                        if ($probe.copies -ne 0 -or $probe.polls -ne 3) { throw 'A failed terminal read did not stop collection.' }
                         continue
                     }
                     else { Assert-Fails { & $command @arguments } 'did not verify exact restoration' }

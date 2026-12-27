@@ -2,7 +2,7 @@
     param(
         [AllowNull()][string] $ResultStatus,
         [Parameter(Mandatory = $true)][string] $TaskState,
-        [Parameter(Mandatory = $true)][object] $TaskResult,
+        [Parameter(Mandatory = $true)][AllowNull()][object] $TaskResult,
         [Parameter(Mandatory = $true)][long] $RegisteredLastRunTimeTicks,
         [Parameter(Mandatory = $true)][long] $LastRunTimeTicks,
         [ValidateSet('Observer', 'Rescue')][string] $Label = 'Observer'
@@ -32,7 +32,7 @@ function Stop-AcceptanceObserverTaskForRescue {
         [Parameter(Mandatory = $true)][int] $TimeoutSeconds
     )
 
-    Invoke-Command -Session $Session -ArgumentList $TaskName,$TimeoutSeconds -ScriptBlock {
+    Invoke-Command -Session $Session -ArgumentList $TaskName,$TimeoutSeconds -ErrorAction Stop -ScriptBlock {
         param($name,$timeout)
         $trustedRoot = Join-Path (Join-Path $env:ProgramData 'DarkReNamerVmRuns') ($name + '-trusted')
         $task = Get-ScheduledTask -TaskName $name -ErrorAction Stop
@@ -47,9 +47,20 @@ function Stop-AcceptanceObserverTaskForRescue {
             if ($taskState -cne 'Ready') {
                 Stop-ScheduledTask -TaskName $name -ErrorAction Stop
             }
-            $ownedObserverProcesses = @(Get-CimInstance Win32_Process | Where-Object {
-                $_.Name -iin @('cmd.exe', 'pwsh.exe') -and
-                $_.CommandLine -and
+            $processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+            if ($processes.Count -eq 0) {
+                throw 'Acceptance recovery received an empty process inventory.'
+            }
+            foreach ($process in $processes) {
+                if ([string]::IsNullOrWhiteSpace($process.Name)) {
+                    throw 'Acceptance recovery could not read a process name.'
+                }
+            }
+            $observerCandidates = @($processes | Where-Object { $_.Name -iin @('cmd.exe', 'pwsh.exe') })
+            if ($observerCandidates | Where-Object { [string]::IsNullOrWhiteSpace($_.CommandLine) }) {
+                throw 'Acceptance recovery could not read an observer candidate command line.'
+            }
+            $ownedObserverProcesses = @($observerCandidates | Where-Object {
                 $_.CommandLine.IndexOf($observerToken, [StringComparison]::OrdinalIgnoreCase) -ge 0
             })
             if ($taskState -ceq 'Ready' -and $ownedObserverProcesses.Count -eq 0) {
@@ -61,7 +72,8 @@ function Stop-AcceptanceObserverTaskForRescue {
             throw 'Acceptance recovery timed out while stopping the original observer task.'
         }
         Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction Stop
-        if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
+        # An exact-name query reports an absent task as an error. Check a successful inventory instead.
+        if (Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskName -ieq $name }) {
             throw 'Acceptance recovery could not prove the original observer task was removed.'
         }
     }
