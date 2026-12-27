@@ -1641,11 +1641,39 @@ mod tests {
     }
 
     #[test]
-    fn about_text_separates_product_version_from_compatibility_target() {
-        let text = about_text();
-        assert!(text.contains(concat!("DarkReNamer ", env!("CARGO_PKG_VERSION"))));
-        assert!(text.contains("호환 대상: DarkNamer 08.02.10"));
-        assert!(text.contains("비공식"));
+    fn about_text_identifies_the_port_and_maintainer_in_each_language() {
+        use crate::i18n::{Language, with_language};
+
+        for (language, target, port, maintainer) in [
+            (
+                Language::Korean,
+                "호환 대상: DarkNamer 08.02.10",
+                "비공식 Rust 이식판",
+                "개발자 한 명이 AI의 도움을 받아 관리합니다.",
+            ),
+            (
+                Language::English,
+                "Compatibility target: DarkNamer 08.02.10",
+                "Unofficial Rust port",
+                "Maintained by one developer with AI assistance.",
+            ),
+            (
+                Language::Japanese,
+                "互換対象: DarkNamer 08.02.10",
+                "非公式のRust移植版",
+                "1人の開発者がAIを活用して保守しています。",
+            ),
+        ] {
+            let text = with_language(language, about_text);
+            assert_eq!(
+                text,
+                format!(
+                    "DarkReNamer {}\n{target}\n{port}\n{maintainer}",
+                    env!("CARGO_PKG_VERSION")
+                ),
+                "{language:?}"
+            );
+        }
     }
 
     #[test]

@@ -103,7 +103,7 @@ crate::i18n::catalog! {
         ShowCreatedTooltip = ("파일 생성 시각 열을 표시합니다.", "Show the file creation time column.", "ファイルの作成日時の列を表示します。");
         VersionRail = ("버전", "About", "バージョン情報");
         VersionMenu = ("DarkReNamer 정보...", "About DarkReNamer...", "DarkReNamerについて...");
-        VersionTooltip = ("DarkReNamer 버전 및 저작권 정보를 표시합니다.", "Show the DarkReNamer version and copyright information.", "DarkReNamerのバージョンと著作権情報を表示します。");
+        VersionTooltip = ("버전, 호환 대상, 유지보수 정보를 표시합니다.", "Show the version, compatibility target and maintenance details.", "バージョン、互換対象、保守体制を表示します。");
         ResetPathRail = ("원래 위치로", "Reset target\nfolders", "移動先を\nリセット");
         ResetPathMenu = ("대상 폴더 미리보기 초기화", "Reset destination-folder proposals", "移動先フォルダーの提案をリセット");
         ResetPathTooltip = ("각 파일의 대상 폴더를 현재 폴더로 되돌립니다. 제안 이름은 유지되며, 완료된 파일 작업은 취소하지 않습니다.", "Reset each destination folder to the current folder. Keep proposed names; completed file operations are not undone.", "各ファイルの移動先を現在のフォルダーに戻します。提案名は保持され、完了済みのファイル操作は元に戻りません。");
