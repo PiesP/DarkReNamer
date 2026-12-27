@@ -802,23 +802,21 @@ $null = Assert-OneCommand `
     -BeforeDelimiter @('-Platform', 'Windows') `
     -Message 'CI must run the Windows tooling suite once.'
 
+$workspaceTestArgs = @('test', '--workspace', '--all-targets', '--all-features', '--locked')
 $windowsDebugTest = Assert-OneCommand `
     -Commands $ciCommands `
     -Name 'cargo' `
     -Subcommand 'test' `
-    -BeforeDelimiter @('test', '--workspace', '--all-targets', '--all-features', '--locked') `
+    -BeforeDelimiter $workspaceTestArgs `
     -AfterDelimiter @('--nocapture') `
     -ForbiddenBeforeDelimiter @('--release') `
     -RequireDelimiter `
     -Message 'Windows CI must run locked workspace tests with visible output.'
-if (-not (Test-CommandContract -Record $windowsDebugTest -Name 'cargo' -AfterDelimiter @('--test-threads=1'))) {
-    throw 'Windows debug tests must run serially to isolate UI acknowledgement timing.'
-}
-$null = Assert-OneCommand `
+$windowsOptimizedTest = Assert-OneCommand `
     -Commands $ciCommands `
     -Name 'cargo' `
     -Subcommand 'test' `
-    -BeforeDelimiter @('test', '--release', '--workspace', '--all-targets', '--all-features', '--locked') `
+    -BeforeDelimiter ($workspaceTestArgs + '--release') `
     -AfterDelimiter @('--nocapture') `
     -RequireDelimiter `
     -Message 'Windows CI must run optimized locked workspace tests with visible output.'
@@ -826,10 +824,20 @@ $candidateTest = Assert-OneCommand `
     -Commands $candidateCommands `
     -Name 'cargo' `
     -Subcommand 'test' `
-    -BeforeDelimiter @('test', '--workspace', '--all-targets', '--all-features', '--locked') `
+    -BeforeDelimiter $workspaceTestArgs `
     -AfterDelimiter @('--nocapture') `
+    -ForbiddenBeforeDelimiter @('--release') `
     -RequireDelimiter `
     -Message 'Candidate validation must run locked workspace tests with visible output.'
+foreach ($testCommand in @($windowsDebugTest, $windowsOptimizedTest, $candidateTest)) {
+    $arguments = @($testCommand.ast.CommandElements | ForEach-Object { $_.Extent.Text.Trim("'`"") })
+    $delimiter = [Array]::IndexOf($arguments, '--')
+    $testArguments = $arguments[($delimiter + 1)..($arguments.Count - 1)]
+    $cargoCount = $workspaceTestArgs.Count + [int] ($testCommand -eq $windowsOptimizedTest)
+    if ($delimiter -ne (1 + $cargoCount) -or $testArguments.Count -ne 2 -or '--test-threads=1' -cnotin $testArguments) {
+        throw 'Windows workspace tests must run serially with visible output and no test filters.'
+    }
+}
 $candidateBuild = Assert-OneCommand `
     -Commands $candidateCommands `
     -Name 'cargo' `

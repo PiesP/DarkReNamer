@@ -1175,6 +1175,20 @@ fn invalid_data(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+// The test owns the release sender. Bind it after the writer so early
+// returns disconnect the waiter before the writer's destructor joins it.
+#[cfg(test)]
+fn writer_gate() -> (std::sync::mpsc::Sender<()>, impl Fn() -> io::Result<()>) {
+    let (release, wait) = channel();
+    let wait = Mutex::new(wait);
+    (release, move || {
+        wait.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .recv()
+            .map_err(io::Error::other)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -1287,8 +1301,7 @@ mod tests {
         let path = directory.path().join("ui-columns-v1");
         let writes = Arc::new(Mutex::new(Vec::new()));
         let worker_writes = Arc::clone(&writes);
-        let gate = Arc::new((Mutex::new(false), Condvar::new()));
-        let worker_gate = Arc::clone(&gate);
+        let (gate, wait) = writer_gate();
         let calls = Arc::new(AtomicUsize::new(0));
         let worker_calls = Arc::clone(&calls);
         let (started_sender, started_receiver) = mpsc::channel();
@@ -1299,19 +1312,12 @@ mod tests {
                 .push(*columns);
             if worker_calls.fetch_add(1, Ordering::AcqRel) == 0 {
                 let _sent = started_sender.send(());
-                let (lock, available) = worker_gate.as_ref();
-                let mut released = lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                while !*released {
-                    released = available
-                        .wait(released)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                }
+                wait()?;
             }
             Ok(())
         });
         let mut writer = PreferencesWriter::spawn_with(path, || {}, save_preferences)?;
+        let release = gate;
         let first = customized_columns();
         let mut second = first;
         second[3].set_visible(false);
@@ -1319,16 +1325,10 @@ mod tests {
         third[6].record_user_resize(900, 144);
 
         writer.submit(first)?;
-        started_receiver.recv()?;
+        started_receiver.recv_timeout(std::time::Duration::from_secs(5))?;
         writer.submit(second)?;
         writer.shutdown_with(third)?;
-        {
-            let (lock, available) = gate.as_ref();
-            *lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
-            available.notify_one();
-        }
+        release.send(())?;
         writer
             .join()
             .map_err(|_| io::Error::other("preference writer panicked"))?;
@@ -1348,8 +1348,7 @@ mod tests {
         use std::time::Duration;
 
         let (writes, observed) = mpsc::channel();
-        let (release, wait) = mpsc::channel();
-        let wait = Mutex::new(wait);
+        let (gate, wait) = writer_gate();
         let mut writer = CoalescingWriter::spawn(
             PathBuf::new(),
             "exhausted-close",
@@ -1357,14 +1356,12 @@ mod tests {
             move |_, generation, value| {
                 writes.send((generation, value)).map_err(io::Error::other)?;
                 if value == 1 {
-                    wait.lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .recv_timeout(Duration::from_secs(5))
-                        .map_err(io::Error::other)?;
+                    wait()?;
                 }
                 Ok(())
             },
         )?;
+        let release = gate;
         writer.next_generation = u64::MAX - 2;
         writer.submit(1, "stopped", "closing")?;
         assert_eq!(
@@ -1422,7 +1419,7 @@ mod tests {
         final_columns[4].set_visible(true);
 
         writer.submit(first)?;
-        wake_receiver.recv()?;
+        wake_receiver.recv_timeout(std::time::Duration::from_secs(5))?;
         assert!(matches!(
             writer.drain_events().as_slice(),
             [PreferenceWriteEvent::Failed { generation: 1, .. }]
@@ -1468,26 +1465,18 @@ mod tests {
         let path = directory.path().join("ui-columns-v1");
         let wake_count = Arc::new(AtomicUsize::new(0));
         let worker_wake_count = Arc::clone(&wake_count);
-        let gate = Arc::new((Mutex::new(false), Condvar::new()));
-        let worker_gate = Arc::clone(&gate);
+        let (gate, wait) = writer_gate();
         let (terminal_sender, terminal_receiver) = mpsc::channel();
         let mut writer = PreferencesWriter::spawn(path, move || {
             if worker_wake_count.fetch_add(1, Ordering::AcqRel) == 1 {
                 let _sent = terminal_sender.send(());
-                let (lock, available) = worker_gate.as_ref();
-                let mut released = lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                while !*released {
-                    released = available
-                        .wait(released)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                }
+                let _released = wait();
             }
         })?;
+        let release = gate;
 
         writer.shutdown_with(customized_columns())?;
-        terminal_receiver.recv()?;
+        terminal_receiver.recv_timeout(std::time::Duration::from_secs(5))?;
         assert!(!writer.is_finished());
         assert!(matches!(
             writer.drain_events().as_slice(),
@@ -1496,13 +1485,7 @@ mod tests {
                 PreferenceWriteEvent::Stopped
             ]
         ));
-        {
-            let (lock, available) = gate.as_ref();
-            *lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
-            available.notify_one();
-        }
+        release.send(())?;
         writer
             .join()
             .map_err(|_| io::Error::other("preference writer panicked"))?;
@@ -1607,8 +1590,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let (started, first_started) = mpsc::channel();
-        let (release, released) = mpsc::sync_channel(1);
-        let released = Mutex::new(released);
+        let (column_gate, wait_for_columns) = writer_gate();
         let column_saves = Arc::new(Mutex::new(Vec::new()));
         let observed_columns = Arc::clone(&column_saves);
         let column_save = Arc::new(move |_path: &Path, columns: &[ColumnState; 7]| {
@@ -1620,11 +1602,7 @@ mod tests {
             drop(saves);
             if first {
                 let _sent = started.send(());
-                released
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .recv_timeout(std::time::Duration::from_secs(5))
-                    .map_err(io::Error::other)?;
+                wait_for_columns()?;
             }
             Ok(())
         });
@@ -1634,8 +1612,8 @@ mod tests {
             column_save,
         )?;
         let (wake, woke) = mpsc::channel();
-        let (release_wake, released_wake) = mpsc::sync_channel(1);
-        let released_wake = Mutex::new(released_wake);
+        let release = column_gate;
+        let (wake_gate, wait_for_wake) = writer_gate();
         let wake_count = AtomicUsize::new(0);
         let appearance_calls = Arc::new(AtomicUsize::new(0));
         let calls = Arc::clone(&appearance_calls);
@@ -1657,14 +1635,12 @@ mod tests {
             move || {
                 if wake_count.fetch_add(1, Ordering::AcqRel) == 0 {
                     let _sent = wake.send(());
-                    let _released = released_wake
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .recv_timeout(std::time::Duration::from_secs(5));
+                    let _released = wait_for_wake();
                 }
             },
             appearance_save,
         )?;
+        let release_wake = wake_gate;
         let first_columns = default_column_states();
         let mut pending_columns = first_columns;
         pending_columns[3].set_visible(true);
@@ -1852,8 +1828,7 @@ mod tests {
         let path = directory.path().join("ui-appearance-v1");
         let writes = Arc::new(Mutex::new(Vec::new()));
         let worker_writes = Arc::clone(&writes);
-        let gate = Arc::new((Mutex::new(false), Condvar::new()));
-        let worker_gate = Arc::clone(&gate);
+        let (gate, wait) = writer_gate();
         let calls = Arc::new(AtomicUsize::new(0));
         let worker_calls = Arc::clone(&calls);
         let (started_sender, started_receiver) = mpsc::channel();
@@ -1864,19 +1839,12 @@ mod tests {
                 .push(appearance);
             if worker_calls.fetch_add(1, Ordering::AcqRel) == 0 {
                 let _sent = started_sender.send(());
-                let (lock, available) = worker_gate.as_ref();
-                let mut released = lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                while !*released {
-                    released = available
-                        .wait(released)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                }
+                wait()?;
             }
             Ok(())
         });
         let mut writer = AppearancePreferencesWriter::spawn_with(path, || {}, save_preferences)?;
+        let release = gate;
         let first = UiAppearance::default();
         let second = UiAppearance {
             density: RailDensityPreference::Comfortable,
@@ -1885,16 +1853,10 @@ mod tests {
         let final_appearance = customized_appearance();
 
         writer.submit(first)?;
-        started_receiver.recv()?;
+        started_receiver.recv_timeout(std::time::Duration::from_secs(5))?;
         writer.submit(second)?;
         writer.shutdown_with(final_appearance)?;
-        {
-            let (lock, available) = gate.as_ref();
-            *lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
-            available.notify_one();
-        }
+        release.send(())?;
         writer
             .join()
             .map_err(|_| io::Error::other("appearance preference writer panicked"))?;
@@ -1952,7 +1914,7 @@ mod tests {
             save_preferences,
         )?;
         writer.submit(UiAppearance::default())?;
-        wake_receiver.recv()?;
+        wake_receiver.recv_timeout(std::time::Duration::from_secs(5))?;
         assert!(matches!(
             writer.drain_events().as_slice(),
             [PreferenceWriteEvent::Failed { generation: 1, .. }]

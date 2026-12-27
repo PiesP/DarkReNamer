@@ -467,23 +467,25 @@ class ToolingBootstrapTests(unittest.TestCase):
                     barrier.wait(timeout=5)
                     with verified.importer():
                         outcomes.put("entered")
-                        release.wait(timeout=5)
+                        # The coordinator bounds both observations and releases us in finally.
+                        release.wait()
                 except bootstrap.ToolingBootstrapError:
                     outcomes.put("rejected")
                 except Exception as error:
                     outcomes.put(type(error).__name__)
 
             threads = [threading.Thread(target=enter) for _ in range(2)]
-            for thread in threads:
-                thread.start()
             try:
+                for thread in threads:
+                    thread.start()
                 actual = sorted(outcomes.get(timeout=5) for _ in range(2))
                 self.assertEqual(actual, ["entered", "rejected"])
             finally:
                 release.set()
                 for thread in threads:
-                    thread.join(timeout=5)
-                    self.assertFalse(thread.is_alive())
+                    if thread.ident is not None:
+                        thread.join(timeout=5)
+                self.assertFalse(any(thread.is_alive() for thread in threads))
 
     def test_foreign_module_is_rejected_and_preserved_during_cleanup(self) -> None:
         foreign = types.ModuleType("darkrenamer_tooling.campaign.planning")
