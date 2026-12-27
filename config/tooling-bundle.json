@@ -810,7 +810,7 @@
       "bundle": "controller-poll.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "62cbfef005124a217a59e09e734bd01390f70c24e30582dc95aec59c94938f75",
+      "sha256": "a0fefb016acf1b473a8109b0afcc2ca25a9227bca883c92849925a2edd2dd22b",
       "dependencies": []
     },
     {

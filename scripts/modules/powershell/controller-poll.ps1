@@ -51,6 +51,11 @@ function Stop-AcceptanceObserverTaskForRescue {
             if ($processes.Count -eq 0) {
                 throw 'Acceptance recovery received an empty process inventory.'
             }
+            foreach ($process in $processes) {
+                if ([string]::IsNullOrWhiteSpace($process.Name)) {
+                    throw 'Acceptance recovery could not read a process name.'
+                }
+            }
             $observerCandidates = @($processes | Where-Object { $_.Name -iin @('cmd.exe', 'pwsh.exe') })
             if ($observerCandidates | Where-Object { [string]::IsNullOrWhiteSpace($_.CommandLine) }) {
                 throw 'Acceptance recovery could not read an observer candidate command line.'

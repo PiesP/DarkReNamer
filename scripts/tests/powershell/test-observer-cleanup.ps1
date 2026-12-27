@@ -1106,6 +1106,9 @@ Invoke-DrTestPowerShellModuleScope -Kind controller -Action {
             $probe.processReads++
             if ($mode -ceq 'empty-process-inventory') { return }
             [pscustomobject]@{ Name = 'System'; CommandLine = $null }
+            if ($mode -ceq 'opaque-name') {
+                [pscustomobject]@{ Name = ' '; CommandLine = $null }
+            }
             if ($mode -ceq 'no-observer-candidates') { return }
             $trustedRoot = Join-Path (Join-Path $env:ProgramData 'DarkReNamerVmRuns') ($name + '-trusted')
             $observer = Join-Path $trustedRoot 'windows-vm-acceptance.ps1'
@@ -1132,6 +1135,7 @@ Invoke-DrTestPowerShellModuleScope -Kind controller -Action {
             @{ Mode = 'task-read-denied'; Error = 'Task state access denied.'; Reads = 0; Removed = $false },
             @{ Mode = 'process-read-denied'; Error = 'Process inventory access denied.'; Reads = 1; Removed = $false },
             @{ Mode = 'empty-process-inventory'; Error = 'empty process inventory'; Reads = 1; Removed = $false },
+            @{ Mode = 'opaque-name'; Error = 'could not read a process name'; Reads = 1; Removed = $false },
             @{ Mode = 'opaque-pwsh'; Error = 'could not read an observer candidate command line'; Reads = 1; Removed = $false },
             @{ Mode = 'opaque-cmd'; Error = 'could not read an observer candidate command line'; Reads = 1; Removed = $false },
             @{ Mode = 'removal-read-denied'; Error = 'Task inventory access denied.'; Reads = 1; Removed = $true },
