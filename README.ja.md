@@ -3,7 +3,7 @@
 [English](README.md) | [한국어](README.ko.md) | [日本語](README.ja.md)
 
 DarkReNamer は [DarkNamer](https://github.com/nanpuhaha/DarkNamer) の非公式な
-コミュニティ管理の Rust 移植版であり、GitHub フォークです。DarkNamer
+Rust 移植版であり、GitHub フォークです。DarkNamer
 08.02.10 の名前変換とコマンド動作を互換対象としていますが、独自の安全
 モデルとインターフェースを使用します。`darkwalker`、Seo Jang-won、または
 上流リポジトリ管理者による公式リリースではありません。
@@ -132,4 +132,6 @@ DarkNamer は元々 [`darkwalker`](https://blog.naver.com/darkwalk77) によっ�
 互換性の報告には、同じ動作が DarkNamer 08.02.10 でも発生するかを記載して
 ください。
 
-このプロジェクトは AI ツールの支援を受けて開発されています。
+このプロジェクトは、1 人の開発者が AI を活用して保守しています。
+外部からのプルリクエストやパッチは受け付けていません。不具合の報告や機能の要望は
+[GitHub Issues](https://github.com/PiesP/DarkReNamer/issues) にお寄せください。

@@ -2,7 +2,7 @@
 
 [English](README.md) | [한국어](README.ko.md) | [日本語](README.ja.md)
 
-DarkReNamer is an unofficial, community-maintained Rust port and GitHub fork
+DarkReNamer is an unofficial Rust port and GitHub fork
 of [DarkNamer](https://github.com/nanpuhaha/DarkNamer). It targets DarkNamer
 08.02.10 transformation and command semantics, but uses its own safety model
 and interface. It is not an official release by `darkwalker`, Seo Jang-won, or
@@ -129,4 +129,6 @@ repository rather than asking the original DarkNamer maintainers to support
 this fork. Compatibility reports should state whether the same behavior occurs
 in DarkNamer 08.02.10.
 
-This project is developed with assistance from AI tools.
+One maintainer develops this project with AI assistance. External pull requests
+and patches are not accepted. Submit bug reports and feature requests through
+[GitHub Issues](https://github.com/PiesP/DarkReNamer/issues).
