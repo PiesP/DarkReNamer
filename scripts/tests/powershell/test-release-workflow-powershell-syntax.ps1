@@ -802,7 +802,7 @@ $null = Assert-OneCommand `
     -BeforeDelimiter @('-Platform', 'Windows') `
     -Message 'CI must run the Windows tooling suite once.'
 
-$null = Assert-OneCommand `
+$windowsDebugTest = Assert-OneCommand `
     -Commands $ciCommands `
     -Name 'cargo' `
     -Subcommand 'test' `
@@ -811,6 +811,9 @@ $null = Assert-OneCommand `
     -ForbiddenBeforeDelimiter @('--release') `
     -RequireDelimiter `
     -Message 'Windows CI must run locked workspace tests with visible output.'
+if (-not (Test-CommandContract -Record $windowsDebugTest -Name 'cargo' -AfterDelimiter @('--test-threads=1'))) {
+    throw 'Windows debug tests must run serially to isolate UI acknowledgement timing.'
+}
 $null = Assert-OneCommand `
     -Commands $ciCommands `
     -Name 'cargo' `

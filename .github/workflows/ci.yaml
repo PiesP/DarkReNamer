@@ -310,7 +310,8 @@ jobs:
           cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw 'The Windows Clippy gate failed.' }
           $env:DARKRENAMER_REQUIRE_WINDOWS_BACKEND_CAPABILITIES = '1'
-          cargo test --workspace --all-targets --all-features --locked -- --nocapture
+          # Keep unrelated tests off the UI acknowledgement clock. The optimized suite stays parallel.
+          cargo test --workspace --all-targets --all-features --locked -- --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) { throw 'The Windows test gate failed.' }
 
       - name: Test optimized workspace artifacts
