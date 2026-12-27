@@ -72,9 +72,9 @@
             -TrustedResultLeaf 'text-scale-rescue-result.json' `
             -ExecutionTimeLimitSeconds ($rescueSeconds + 30)
         $actualAction = if ($v2) { $registeredTask.Definition.Actions.Item(1) } else { $null }
-        $registered = Get-ScheduledTaskInfo -TaskName $name
+        $registered = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
         $registeredTicks = [long]$registered.LastRunTime.Ticks
-        Start-ScheduledTask -TaskName $name | Out-Null
+        Start-ScheduledTask -TaskName $name -ErrorAction Stop | Out-Null
         [pscustomobject][ordered]@{
             registered_last_run_time_ticks = $registeredTicks
             action_executable = if ($v2) { [string]$actualAction.Path } else { $null }
@@ -86,16 +86,16 @@
     $rescue = $null
     do {
         Start-Sleep -Seconds 2
-        $observed = Invoke-Command -Session $Session -ArgumentList $GuestRoot,$TaskName -ScriptBlock {
+        $observed = Invoke-Command -Session $Session -ArgumentList $GuestRoot,$TaskName -ErrorAction Stop -ScriptBlock {
             param($root,$name)
             $resultPath = Join-Path (Join-Path (Join-Path (Join-Path $env:ProgramData 'DarkReNamerVmRuns') ($name + '-trusted')) 'out') 'text-scale-rescue-result.json'
-            $info = Get-ScheduledTaskInfo -TaskName $name
-            $task = Get-ScheduledTask -TaskName $name
+            $info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+            $task = Get-ScheduledTask -TaskName $name -ErrorAction Stop
             $taskState = $task.State.ToString()
-            $taskResult = [long]$info.LastTaskResult
+            $taskResult = $info.LastTaskResult
             if ($taskState -ceq 'Ready') {
-                $terminalInfo = Get-ScheduledTaskInfo -TaskName $name
-                $taskResult = [long]$terminalInfo.LastTaskResult
+                $terminalInfo = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+                $taskResult = $terminalInfo.LastTaskResult
             }
             $resultStatus = $null
             if (Test-Path -LiteralPath $resultPath) {
@@ -255,9 +255,9 @@ function Invoke-AcceptanceHighContrastRescue {
             -TrustedResultLeaf 'high-contrast-rescue-result.json' `
             -ExecutionTimeLimitSeconds ($rescueSeconds + 30)
         $actualAction = if ($v2) { $registeredTask.Definition.Actions.Item(1) } else { $null }
-        $registered = Get-ScheduledTaskInfo -TaskName $name
+        $registered = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
         $registeredTicks = [long]$registered.LastRunTime.Ticks
-        Start-ScheduledTask -TaskName $name | Out-Null
+        Start-ScheduledTask -TaskName $name -ErrorAction Stop | Out-Null
         [pscustomobject][ordered]@{
             registered_last_run_time_ticks = $registeredTicks
             action_executable = if ($v2) { [string]$actualAction.Path } else { $null }
@@ -269,16 +269,16 @@ function Invoke-AcceptanceHighContrastRescue {
     $rescue = $null
     do {
         Start-Sleep -Seconds 2
-        $observed = Invoke-Command -Session $Session -ArgumentList $GuestRoot,$TaskName -ScriptBlock {
+        $observed = Invoke-Command -Session $Session -ArgumentList $GuestRoot,$TaskName -ErrorAction Stop -ScriptBlock {
             param($root,$name)
             $resultPath = Join-Path (Join-Path (Join-Path (Join-Path $env:ProgramData 'DarkReNamerVmRuns') ($name + '-trusted')) 'out') 'high-contrast-rescue-result.json'
-            $info = Get-ScheduledTaskInfo -TaskName $name
-            $task = Get-ScheduledTask -TaskName $name
+            $info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+            $task = Get-ScheduledTask -TaskName $name -ErrorAction Stop
             $taskState = $task.State.ToString()
-            $taskResult = [long]$info.LastTaskResult
+            $taskResult = $info.LastTaskResult
             if ($taskState -ceq 'Ready') {
-                $terminalInfo = Get-ScheduledTaskInfo -TaskName $name
-                $taskResult = [long]$terminalInfo.LastTaskResult
+                $terminalInfo = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+                $taskResult = $terminalInfo.LastTaskResult
             }
             $resultStatus = $null
             if (Test-Path -LiteralPath $resultPath) {

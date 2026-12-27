@@ -1787,14 +1787,15 @@ class VmRunnerTests(unittest.TestCase):
         branch_end = controller.index("\n    elseif ($recovery) {", branch_start)
         acceptance = controller[branch_start:branch_end]
         registration = acceptance.index(
-            '$registered = Get-ScheduledTaskInfo -TaskName $name')
-        start = acceptance.index('Start-ScheduledTask -TaskName $name')
+            '$registered = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop'
+        )
+        start = acceptance.index('Start-ScheduledTask -TaskName $name -ErrorAction Stop')
         poll_info = acceptance.index(
-            '$info = Get-ScheduledTaskInfo -TaskName $name', start)
+            '$info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop', start)
         poll_task = acceptance.index(
-            '$task = Get-ScheduledTask -TaskName $name', poll_info)
+            '$task = Get-ScheduledTask -TaskName $name -ErrorAction Stop', poll_info)
         terminal_info = acceptance.index(
-            '$terminalInfo = Get-ScheduledTaskInfo -TaskName $name', poll_task)
+            '$terminalInfo = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop', poll_task)
         result = acceptance.index(
             'Get-Content -LiteralPath $file', terminal_info)
         poll_guard = acceptance.index('if ($null -ne $pollFailure) {', result)
@@ -1917,14 +1918,17 @@ class VmRunnerTests(unittest.TestCase):
         unregister = function.index(
             'Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction Stop',
             timeout)
-        absence = function.index('Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue',
-                                 unregister)
+        absence = function.index(
+            'Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskName -ieq $name }',
+            unregister,
+        )
         self.assertLess(stop, ready)
         self.assertLess(ready, owned)
         self.assertLess(owned, timeout)
         self.assertLess(timeout, unregister)
         self.assertLess(unregister, absence)
         for fragment in (
+                'Get-CimInstance Win32_Process -ErrorAction Stop',
                 "@('cmd.exe', 'pwsh.exe')", '$_.CommandLine.IndexOf($observerToken',
                 "Join-Path $trustedRoot 'windows-vm-acceptance.ps1'",
                 '[Math]::Min(60, $timeout)'):
@@ -1940,13 +1944,17 @@ class VmRunnerTests(unittest.TestCase):
         branch_end = controller.index("\n    else {", branch_start)
         recovery = controller[branch_start:branch_end]
         registration = recovery.index(
-            '$registered = Get-ScheduledTaskInfo -TaskName $name')
-        start = recovery.index('Start-ScheduledTask -TaskName $name')
+            '$registered = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop'
+        )
+        start = recovery.index('Start-ScheduledTask -TaskName $name -ErrorAction Stop')
         poll_info = recovery.index(
-            '$info = Get-ScheduledTaskInfo -TaskName $name', start)
-        poll_task = recovery.index('$task = Get-ScheduledTask -TaskName $name', poll_info)
+            '$info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop', start
+        )
+        poll_task = recovery.index(
+            '$task = Get-ScheduledTask -TaskName $name -ErrorAction Stop', poll_info
+        )
         terminal_info = recovery.index(
-            '$terminalInfo = Get-ScheduledTaskInfo -TaskName $name', poll_task)
+            '$terminalInfo = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop', poll_task)
         poll_guard = recovery.index('if ($null -ne $pollFailure) {', terminal_info)
         original_failure = recovery.index('throw $pollFailure', poll_guard)
         first_copy = recovery.index(

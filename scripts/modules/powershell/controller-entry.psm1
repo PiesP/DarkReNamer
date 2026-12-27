@@ -5137,7 +5137,7 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                         [Security.Principal.SecurityIdentifier]).Value
                 }
             } else { $sid }
-            $registered = Get-ScheduledTaskInfo -TaskName $name
+            $registered = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
             $registeredTicks = [long]$registered.LastRunTime.Ticks
             $trustedApplicationPath = $null
             $trustedApplicationSha256 = $null
@@ -5240,15 +5240,15 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
         try {
             do {
                 Start-Sleep -Seconds 5
-                $state = Invoke-Command -Session $session -ArgumentList $trustedTaskRoot,$taskName -ScriptBlock {
+                $state = Invoke-Command -Session $session -ArgumentList $trustedTaskRoot,$taskName -ErrorAction Stop -ScriptBlock {
                     param($trustedRoot,$name)
-                    $info = Get-ScheduledTaskInfo -TaskName $name
-                    $task = Get-ScheduledTask -TaskName $name
+                    $info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+                    $task = Get-ScheduledTask -TaskName $name -ErrorAction Stop
                     $taskState = $task.State.ToString()
-                    $taskResult = [long]$info.LastTaskResult
+                    $taskResult = $info.LastTaskResult
                     if ($taskState -ceq 'Ready') {
-                        $terminalInfo = Get-ScheduledTaskInfo -TaskName $name
-                        $taskResult = [long]$terminalInfo.LastTaskResult
+                        $terminalInfo = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+                        $taskResult = $terminalInfo.LastTaskResult
                     }
             $file = Join-Path (Join-Path $trustedRoot 'out') 'acceptance-result.json'
                     $resultStatus = $null
@@ -5515,9 +5515,9 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                 -OutputDirectoryLeaves @([string](Split-Path -Leaf $evidenceRoot)) `
                 -ExecutionTimeLimitSeconds ($suiteTimeout + 60)
             $actualAction = if ($v2) { $registeredTask.Definition.Actions.Item(1) } else { $null }
-            $registered = Get-ScheduledTaskInfo -TaskName $name
+            $registered = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
             $registeredTicks = [long]$registered.LastRunTime.Ticks
-            Start-ScheduledTask -TaskName $name
+            Start-ScheduledTask -TaskName $name -ErrorAction Stop
             [pscustomobject]@{
                 executable = 'pwsh.exe'
                 version = [string]$engine.version
@@ -5541,15 +5541,15 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
         try {
             do {
                 Start-Sleep -Seconds 5
-                $state = Invoke-Command -Session $session -ArgumentList $trustedTaskRoot,$taskName -ScriptBlock {
+                $state = Invoke-Command -Session $session -ArgumentList $trustedTaskRoot,$taskName -ErrorAction Stop -ScriptBlock {
                     param($trustedRoot,$name)
-                    $info = Get-ScheduledTaskInfo -TaskName $name
-                    $task = Get-ScheduledTask -TaskName $name
+                    $info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+                    $task = Get-ScheduledTask -TaskName $name -ErrorAction Stop
                     $taskState = $task.State.ToString()
-                    $taskResult = [long]$info.LastTaskResult
+                    $taskResult = $info.LastTaskResult
                     if ($taskState -ceq 'Ready') {
-                        $terminalInfo = Get-ScheduledTaskInfo -TaskName $name
-                        $taskResult = [long]$terminalInfo.LastTaskResult
+                        $terminalInfo = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+                        $taskResult = $terminalInfo.LastTaskResult
                     }
                     $summaries = @(
                         Get-Item -LiteralPath (Join-Path (Join-Path $trustedRoot 'out') 'recovery-summary.json') `
@@ -5766,9 +5766,9 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
             -TrustedResultLeaf 'core-result.json' `
             -ExecutionTimeLimitSeconds ($suiteTimeout + 60)
         $actualAction = if ($v2) { $registeredTask.Definition.Actions.Item(1) } else { $null }
-        $registered = Get-ScheduledTaskInfo -TaskName $name
+        $registered = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
         $registeredLastRunTimeTicks = [long]$registered.LastRunTime.Ticks
-        Start-ScheduledTask -TaskName $name
+        Start-ScheduledTask -TaskName $name -ErrorAction Stop
         [pscustomobject]@{
             executable = $powerShell
             version = [string]$engine.version
@@ -5791,14 +5791,14 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
     $registeredLastRunTimeTicks = [long]$runnerEngine.registered_last_run_time_ticks
     do {
         Start-Sleep -Seconds 5
-        $polledState = Invoke-Command -Session $session -ArgumentList $trustedTaskRoot,$taskName,$coreResultMaximumBytes,$registeredLastRunTimeTicks -ScriptBlock {
+        $polledState = Invoke-Command -Session $session -ArgumentList $trustedTaskRoot,$taskName,$coreResultMaximumBytes,$registeredLastRunTimeTicks -ErrorAction Stop -ScriptBlock {
             param($trustedRoot,$name,$maximumResultBytes,$registeredRunTicks)
-            $task = Get-ScheduledTask -TaskName $name
+            $task = Get-ScheduledTask -TaskName $name -ErrorAction Stop
             $taskState = $task.State.ToString()
-            $info = Get-ScheduledTaskInfo -TaskName $name
+            $info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
             $lastRunTimeTicks = [long]$info.LastRunTime.Ticks
             if ($taskState -ceq 'Ready') {
-                $info = Get-ScheduledTaskInfo -TaskName $name
+                $info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
                 $lastRunTimeTicks = [long]$info.LastRunTime.Ticks
             }
             $taskCompleted = $taskState -ceq 'Ready' -and
@@ -5808,7 +5808,7 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                     result_status = $null
                     count = 0
                     task_state = $taskState
-                    task_result = [long]$info.LastTaskResult
+                    task_result = $info.LastTaskResult
                     last_run_time_ticks = $lastRunTimeTicks
                 }
             }
@@ -5832,7 +5832,7 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                 result_status = $resultStatus
                 count = $resultCount
                 task_state = $taskState
-                task_result = [long]$info.LastTaskResult
+                task_result = $info.LastTaskResult
                 last_run_time_ticks = $lastRunTimeTicks
             }
         }
