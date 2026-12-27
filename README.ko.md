@@ -3,7 +3,7 @@
 [English](README.md) | [한국어](README.ko.md) | [日本語](README.ja.md)
 
 DarkReNamer는 [DarkNamer](https://github.com/nanpuhaha/DarkNamer)의 비공식
-커뮤니티 유지보수 Rust 포트이자 GitHub 포크입니다. DarkNamer 08.02.10의 이름
+Rust 포트이자 GitHub 포크입니다. DarkNamer 08.02.10의 이름
 변환 및 명령 동작을 호환 대상으로 삼지만, 자체 안전 모델과 인터페이스를
 사용합니다. `darkwalker`, 서장원 또는 원본 저장소 관리자의 공식 릴리스가
 아닙니다.
@@ -120,4 +120,6 @@ DarkNamer는 원래 [`darkwalker`](https://blog.naver.com/darkwalk77)가
 DarkReNamer 버그를 보고해 주세요. 호환성 보고에는 같은 현상이 DarkNamer
 08.02.10에서도 발생하는지 적어 주세요.
 
-이 프로젝트는 AI 도구의 도움을 받아 개발됩니다.
+개발자 한 명이 AI의 도움을 받아 이 프로젝트를 관리합니다.
+외부 풀 리퀘스트와 패치 파일은 받지 않습니다. 버그 신고와 기능 요청은
+[GitHub Issues](https://github.com/PiesP/DarkReNamer/issues)에 남겨 주세요.

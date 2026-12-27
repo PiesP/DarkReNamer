@@ -3,6 +3,11 @@ description: Request new or improved behavior.
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Explain what you need and how it would help. The maintainer handles implementation.
+        Please do not submit patches or pull requests.
   - type: textarea
     id: problem
     attributes:
