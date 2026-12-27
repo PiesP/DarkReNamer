@@ -323,7 +323,10 @@ artifact identities, as described in the
 The installer assembles the verified components as data and links the
 release-only `darkrenamer-release` toolchain using the hosted image's rustup.
 Product registry source packages retain the reviewed `Cargo.lock` checksums.
-No Cargo utility is compiled from an externally resolved source closure here.
+The installer builds `cargo-audit` from its verified source archive using
+`cargo build --locked` and the separately pinned scanner lock. The other
+Cargo utilities come from verified binary archives. See the
+[scanner build audit](DEVELOPMENT.md#audit-the-scanner-build-separately).
 
 The hosted Windows image, its PowerShell, Git, rustup, Windows SDK and MSVC
 tools, and the pinned Actions runtime remain bootstrap trust anchors. Digest
