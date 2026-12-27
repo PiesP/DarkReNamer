@@ -27,6 +27,10 @@ AUDIT_INDEX_FAILURES = (
 
 
 def scanner_pins(record_path: Path = SCANNER_RECORD) -> dict[str, str]:
+    return scanner_selection(record_path)[0]
+
+
+def scanner_selection(record_path: Path) -> tuple[dict[str, str], bytes]:
     """Read reviewed scanner selections as data, without executable workflow text."""
 
     def unique_object(pairs: list[tuple[str, object]]) -> dict:
@@ -63,6 +67,7 @@ def scanner_pins(record_path: Path = SCANNER_RECORD) -> dict[str, str]:
     ):
         raise ValueError("missing or ambiguous scanner metadata")
     pins = {}
+    audit_lock = b""
     for tool in tools[:2]:
         name = tool["id"]
         version = tool.get("version")
@@ -82,7 +87,8 @@ def scanner_pins(record_path: Path = SCANNER_RECORD) -> dict[str, str]:
             ):
                 raise ValueError(f"unsupported {name} source identity")
             lock_path = Path(__file__).resolve().parent.parent / lock["path"]
-            if hashlib.sha256(lock_path.read_bytes()).hexdigest() != lock["sha256"]:
+            audit_lock = lock_path.read_bytes()
+            if hashlib.sha256(audit_lock).hexdigest() != lock["sha256"]:
                 raise ValueError("cargo-audit patched lockfile digest mismatch")
             pins[name] = version
             continue
@@ -95,14 +101,41 @@ def scanner_pins(record_path: Path = SCANNER_RECORD) -> dict[str, str]:
         if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
             raise ValueError(f"missing or invalid {name} artifact digest")
         pins[name] = version
-    return pins
+    return pins, audit_lock
 
 
-def command(arguments: list[str]) -> subprocess.CompletedProcess[str]:
+def command(arguments: list[str], *, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(arguments, capture_output=True, text=True, check=False)
+        return subprocess.run(
+            arguments,
+            cwd=cwd,
+            env={**os.environ, "CARGO_TERM_COLOR": "never"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
     except OSError as error:
         return subprocess.CompletedProcess(arguments, 127, "", str(error))
+
+
+def matches_version(path: Path, expected: str) -> bool:
+    version = command([str(path), "--version"])
+    return not version.returncode and version.stdout.strip() == expected
+
+
+def audit_arguments(path: Path, temporary: Path, lockfile: Path) -> list[str]:
+    return [
+        str(path),
+        "audit",
+        "--db",
+        str(temporary / "advisory-db"),
+        "--deny",
+        "warnings",
+        "--file",
+        str(lockfile),
+        "--format",
+        "json",
+    ]
 
 
 def load_report_json(output: str) -> object:
@@ -246,12 +279,46 @@ def deny_result(process: subprocess.CompletedProcess[str]) -> str:
     return "clean"
 
 
+def audit_scanner_lock(executable: Path) -> int:
+    """Audit the verified scanner build inputs separately from the product."""
+    try:
+        pins, lock = scanner_selection(SCANNER_RECORD)
+        if not executable.is_absolute() or not matches_version(executable, f"cargo-audit {pins['cargo-audit']}"):
+            raise ValueError("expected an absolute path to the reviewed cargo-audit version")
+        with tempfile.TemporaryDirectory(prefix="darkrenamer-scanner-audit-") as temporary:
+            directory = Path(temporary)
+            # A project config takes precedence over the user's audit.toml.
+            (directory / ".cargo").mkdir()
+            (directory / ".cargo" / "audit.toml").touch()
+            snapshot = directory / "Cargo.lock"
+            snapshot.write_bytes(lock)
+            audit = command(audit_arguments(executable, directory, snapshot), cwd=directory)
+    except (OSError, ValueError, TypeError) as error:
+        print(f"Scanner lock audit setup failed: {error}", file=sys.stderr)
+        return 1
+    print(audit.stdout, end="")
+    print(audit.stderr, file=sys.stderr, end="")
+    result = audit_result(audit)
+    print(f"cargo-audit build dependencies: {result}", file=sys.stderr)
+    return 0 if result == "clean" else 1
+
+
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cargo-audit", type=Path, help="Verified absolute cargo-audit executable path")
     parser.add_argument("--cargo-deny", type=Path, help="Verified absolute cargo-deny executable path")
     parser.add_argument("--emit-pins", action="store_true", help="Write reviewed scanner versions to GITHUB_OUTPUT")
+    parser.add_argument(
+        "--audit-scanner-lock",
+        type=Path,
+        metavar="CARGO_AUDIT",
+        help="Check only the reviewed scanner lock with an absolute cargo-audit path",
+    )
     options = parser.parse_args(arguments)
+    if options.audit_scanner_lock is not None:
+        if options.emit_pins or options.cargo_audit is not None or options.cargo_deny is not None:
+            parser.error("--audit-scanner-lock must be used alone")
+        return audit_scanner_lock(options.audit_scanner_lock)
     if options.emit_pins:
         if options.cargo_audit is not None or options.cargo_deny is not None:
             parser.error("--emit-pins cannot be combined with scanner paths")
@@ -303,17 +370,12 @@ def main(arguments: list[str] | None = None) -> int:
         if path is None or not path.is_absolute():
             results.append(("Setup", f"tool failure ({binary} path must be absolute)"))
             return finish()
-        version = command([str(path), "--version"])
-        if version.returncode or version.stdout.strip() != expected:
+        if not matches_version(path, expected):
             results.append(("Setup", f"tool failure ({binary} version mismatch or validation error)"))
             return finish()
 
     with tempfile.TemporaryDirectory(prefix="darkrenamer-rust-audit-", dir=runner_temp) as temporary:
-        audit_db = str(Path(temporary) / "advisory-db")
-        audit = command([
-            str(scanners["cargo-audit"]),
-            "audit", "--db", audit_db, "--deny", "warnings", "--file", "Cargo.lock", "--format", "json",
-        ])
+        audit = command(audit_arguments(scanners["cargo-audit"], Path(temporary), Path("Cargo.lock")))
         results.append(("cargo-audit", audit_result(audit)))
         if audit.stderr:
             print(audit.stderr, file=sys.stderr, end="")

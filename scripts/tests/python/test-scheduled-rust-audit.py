@@ -466,6 +466,66 @@ class ScannerPinMetadataTests(unittest.TestCase):
                 command.assert_not_called()
 
 
+class ScannerLockAuditTests(unittest.TestCase):
+    def test_scanner_only_uses_reviewed_bytes_and_the_strict_report_parser(self) -> None:
+        executable = (REPOSITORY_ROOT / "reviewed-cargo-audit").resolve()
+        lock = REPOSITORY_ROOT / "config/cargo-audit-0.23.0-patched.lock"
+        for mode in ("clean", "warning", "unavailable", "malformed"):
+            with self.subTest(mode=mode):
+                paths = []
+                report = {"vulnerabilities": {"count": 0, "list": []}, "warnings": {}}
+                if mode == "warning":
+                    report["warnings"] = {"unsound": [{}]}
+                raw = "invalid" if mode == "malformed" else json.dumps(report)
+                diagnostic = "warning: couldn't update crates.io index: offline\n" if mode == "unavailable" else ""
+
+                def scanner(arguments: list[str], **options) -> subprocess.CompletedProcess[str]:
+                    self.assertEqual(arguments[0], str(executable))
+                    self.assertEqual(options["env"]["CARGO_TERM_COLOR"], "never")
+                    if arguments[1:] == ["--version"]:
+                        return subprocess.CompletedProcess(arguments, 0, "cargo-audit 0.23.0\n", "")
+                    db, snapshot = Path(arguments[3]), Path(arguments[7])
+                    self.assertEqual(arguments[1:3], ["audit", "--db"])
+                    self.assertEqual(arguments[4:7], ["--deny", "warnings", "--file"])
+                    self.assertEqual(arguments[8:], ["--format", "json"])
+                    self.assertEqual(db.parent, snapshot.parent)
+                    self.assertEqual(options["cwd"], snapshot.parent)
+                    self.assertEqual((snapshot.parent / ".cargo/audit.toml").read_bytes(), b"")
+                    self.assertFalse(db.exists())
+                    self.assertNotEqual(snapshot, REPOSITORY_ROOT / "Cargo.lock")
+                    self.assertEqual(snapshot.read_bytes(), lock.read_bytes())
+                    paths.append(snapshot)
+                    return subprocess.CompletedProcess(arguments, 0, raw, diagnostic)
+
+                out, err = StringIO(), StringIO()
+                with (
+                    mock.patch.dict(os.environ, {"CARGO_TERM_COLOR": "always"}),
+                    mock.patch.object(AUDIT.subprocess, "run", side_effect=scanner),
+                    redirect_stdout(out),
+                    redirect_stderr(err),
+                ):
+                    self.assertEqual(AUDIT.main(["--audit-scanner-lock", str(executable)]), int(mode != "clean"))
+                self.assertEqual(len(paths), 1)
+                self.assertFalse(paths[0].exists())
+                self.assertEqual(out.getvalue(), raw)
+                self.assertIn(diagnostic, err.getvalue())
+                self.assertIn("cargo-audit build dependencies:", err.getvalue())
+
+    def test_rejects_unverified_scanner_or_mixed_product_arguments(self) -> None:
+        args = ["--audit-scanner-lock", str(REPOSITORY_ROOT / "tool")]
+        with mock.patch.object(AUDIT, "command") as command, redirect_stderr(StringIO()):
+            for extra in (["--emit-pins"], ["--cargo-audit", "tool"], ["--cargo-deny", "tool"]):
+                with self.assertRaises(SystemExit):
+                    AUDIT.main([*args, *extra])
+            self.assertEqual(AUDIT.main(["--audit-scanner-lock", "relative"]), 1)
+            with mock.patch.object(AUDIT, "SCANNER_RECORD", REPOSITORY_ROOT / "Cargo.lock"):
+                self.assertEqual(AUDIT.main(args), 1)
+            command.assert_not_called()
+            command.return_value = subprocess.CompletedProcess([], 0, "cargo-audit 0.0.0\n", "")
+            self.assertEqual(AUDIT.main(args), 1)
+            command.assert_called_once_with([args[1], "--version"])
+
+
 class VerifiedToolPathsTests(unittest.TestCase):
     def run_fixture(self, mode: str = "clean", *, paths: str = "absolute") -> tuple[int, str, list[list[str]]]:
         with tempfile.TemporaryDirectory(prefix="darkrenamer-verified-audit-test-") as directory:

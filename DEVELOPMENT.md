@@ -340,8 +340,14 @@ install its pinned compiler, `beta-2026-12-22` (rustc `0330530c0`).
 ```bash
 cargo install --locked --version '=0.69.0' kani-verifier
 cargo kani setup
-bash scripts/check-decoder-kani.sh
+rustc --edition=2024 -D warnings scripts/check_decoder_kani.rs --out-dir target &&
+  target/check_decoder_kani .
 ```
+
+The standalone runner uses only the Rust standard library. It checks the Kani
+and CBMC versions, fetches the locked Linux dependencies, runs the proof
+offline, compares the lockfile bytes and requires the exact four-cover line.
+CI tests the output check before installing the verifier.
 
 The [proof harness](crates/darknamer-app/src/rename/file_journal/decoder_verification.rs)
 calls the actual `Decoder::take`. It reaches the modeled cursor by reading a
@@ -463,6 +469,33 @@ results therefore differ. A clean product scan does not prove equivalent scope.
 Keep the scheduled adapter's fresh-data and registry-failure checks above:
 offline registry-index failures can exit zero in either raw CLI, so unavailable
 data must not become a clean result.
+
+### Audit the scanner build separately
+
+The root `Cargo.lock` covers the application. The reviewed lock in `config/`
+describes the build of `cargo-audit` itself. Check that second graph when
+reviewing scanner pins or advisories. From the repository root, pass a new
+private build directory and the absolute path to its verified executable.
+
+```sh
+work="$(mktemp -d)" &&
+  python3 -I scripts/build-patched-cargo-audit.py --work "$work/build" --destination "$work/bin" &&
+  python3 -I scripts/run-scheduled-rust-audit.py --audit-scanner-lock "$work/bin/cargo-audit"
+```
+
+The separate command checks the selected version and scans a private copy of
+the digest-verified lock with a fresh advisory database. An empty project
+`audit.toml` in that directory shields the scan from local ignore lists.
+It writes JSON to stdout and the verdict and diagnostics to stderr.
+Findings, invalid reports and reported registry errors return a nonzero status.
+In JSON mode cargo-audit 0.23.0 can silently skip yank checks if it cannot
+open the registry index. A clean report alone cannot prove full yank coverage.
+The normal CI, scheduled and release checks still require both product scanners.
+
+Track the [scanner dependency hold](https://github.com/PiesP/DarkReNamer/issues/307#issuecomment-7609119680)
+independently. Recheck the entire locked graph and executable when the supported
+RustSec and Git dependency ranges admit a fixed `heapless`. Retain the binary
+scanner features, review both digests and run the product checks again.
 
 Revisit consolidation when a supported cargo-deny interface can inspect the
 complete, unpruned lockfile independently of the policy graph. At that time,

@@ -12,7 +12,7 @@ on:
       - 'crates/darknamer-app/build.rs'
       - 'crates/darknamer-app/src/rename/file_journal.rs'
       - 'crates/darknamer-app/src/rename/file_journal/**'
-      - 'scripts/check-decoder-kani.sh'
+      - 'scripts/check_decoder_kani.rs'
   pull_request:
     branches: [master]
     paths:
@@ -24,7 +24,7 @@ on:
       - 'crates/darknamer-app/build.rs'
       - 'crates/darknamer-app/src/rename/file_journal.rs'
       - 'crates/darknamer-app/src/rename/file_journal/**'
-      - 'scripts/check-decoder-kani.sh'
+      - 'scripts/check_decoder_kani.rs'
   workflow_dispatch:
 
 permissions:
@@ -41,11 +41,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install the pinned verifier
+      - name: Prepare the proof runner
         run: |
           rustup toolchain install
+          rustc --edition=2024 -D warnings --test scripts/check_decoder_kani.rs -o "$RUNNER_TEMP/test_decoder_kani"
+          "$RUNNER_TEMP/test_decoder_kani"
+          rustc --edition=2024 -D warnings scripts/check_decoder_kani.rs --out-dir "$RUNNER_TEMP"
+
+      - name: Install the pinned verifier
+        run: |
           cargo install --locked --version '=0.69.0' kani-verifier
           cargo kani setup
 
       - name: Prove decoder extent and cursor behavior
-        run: bash scripts/check-decoder-kani.sh
+        run: '"$RUNNER_TEMP/check_decoder_kani" "$GITHUB_WORKSPACE"'
