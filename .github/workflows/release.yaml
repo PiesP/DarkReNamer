@@ -108,7 +108,7 @@ jobs:
             throw 'SOURCE_DATE_EPOCH was not established before the build.'
           }
           $env:DARKRENAMER_REQUIRE_WINDOWS_BACKEND_CAPABILITIES = '1'
-          cargo test --workspace --all-targets --all-features --locked -- --nocapture
+          cargo test --workspace --all-targets --all-features --locked -- --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) { throw 'Selected workspace tests failed.' }
           cargo build --release --locked --package darknamer-app --bin DarkReNamer
           if ($LASTEXITCODE -ne 0) { throw 'Selected Windows build failed.' }

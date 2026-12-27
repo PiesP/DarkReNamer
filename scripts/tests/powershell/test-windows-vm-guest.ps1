@@ -4199,7 +4199,7 @@ Invoke-DrTestPowerShellModuleScope `
                     -StderrPath $nativeStderr `
                     -TimeoutSeconds 10
                 if ($ownedResult.failure_reason) {
-                    throw "Synthetic exit-$expectedExitCode child timed out."
+                    throw "Synthetic exit-$expectedExitCode child failed ($($ownedResult.failure_reason))."
                 }
                 if ($ownedProcess.process.ExitCode -ne $expectedExitCode) {
                     throw "Synthetic child exit code was $($ownedProcess.process.ExitCode), expected $expectedExitCode."
@@ -4211,16 +4211,29 @@ Invoke-DrTestPowerShellModuleScope `
                     throw "Synthetic exit-$expectedExitCode stdout was not captured."
                 }
             }
+            catch {
+                # Cleanup can fail too. Keep the primary failure in the job log.
+                [Console]::Error.WriteLine($_.Exception.Message)
+                throw
+            }
             finally {
-                if (-not $ownedProcess.job_closed) {
-                    if ($ownedProcess.owner.ActiveProcessCount -gt 0) {
-                        Stop-JobBoundProcess -State $ownedProcess
-                    }
-                    if (-not (Close-JobBoundProcess -State $ownedProcess)) {
-                        throw 'Synthetic native exit child job did not close cleanly.'
+                try {
+                    if (-not $ownedProcess.job_closed) {
+                        if ($ownedProcess.owner.ActiveProcessCount -gt 0) {
+                            Stop-JobBoundProcess -State $ownedProcess
+                        }
+                        if (-not (Close-JobBoundProcess -State $ownedProcess)) {
+                            $detail = $ownedProcess | Select-Object job_active_processes_at_primary_exit,
+                                job_process_snapshot, job_active_processes_at_close, job_had_survivors,
+                                job_forced_termination, job_empty, job_closed, job_capture_complete |
+                                ConvertTo-Json -Depth 3 -Compress
+                            throw "Synthetic exit-$expectedExitCode child job did not close cleanly. $detail"
+                        }
                     }
                 }
-                $ownedProcess.process.Dispose()
+                finally {
+                    $ownedProcess.process.Dispose()
+                }
             }
         }
     }

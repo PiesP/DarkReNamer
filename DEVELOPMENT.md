@@ -280,10 +280,14 @@ Run the main gate:
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --all-targets --all-features --locked
+cargo test --workspace --all-targets --all-features --locked -- --nocapture --test-threads=1
 cargo build --release --locked --package darknamer-app --bin DarkReNamer
 pwsh -NoLogo -NoProfile -File ./scripts/test-tooling.ps1 -Platform Windows
 ```
+
+Windows CI and candidate validation run one test at a time within each test
+binary. This keeps unrelated tests from competing with UI response measurements.
+Workers and concurrent operations inside each test still run in parallel.
 
 Native tests exercise Windows-only handle and filesystem behavior. They do not
 prove interactive desktop, DPI, accessibility, IME, or physical-media

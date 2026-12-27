@@ -293,7 +293,7 @@ try {
 
     $timeoutRoot = New-RegistryFixture `
         -Entries @((New-TestEntry -Id 'timeout' -Path 'scripts/test-timeout.ps1' -Timeout 1)) `
-        -Files @{ 'scripts/test-timeout.ps1' = "Write-Output 'timeout diagnostic'; Start-Sleep -Seconds 10" }
+        -Files @{ 'scripts/test-timeout.ps1' = "[Console]::WriteLine('timeout diagnostic'); [Threading.Thread]::Sleep(10000)" }
     $roots.Add($timeoutRoot)
     $timeoutReportPath = Join-Path $timeoutRoot 'timeout-results.json'
     $timeout = Invoke-RegistryFixture -Root $timeoutRoot -Arguments @('-ResultPath', $timeoutReportPath)
@@ -358,7 +358,14 @@ print(f'Python subprocess ran: parent={sys.executable} child={child}')
         ) `
         -Files @{
             'scripts/test-before-cancel.ps1' = '# completes before cancellation'
-            'scripts/test-cancel.ps1' = "Set-Content -LiteralPath (Join-Path `$PSScriptRoot 'cancel.marker') -Value running; Start-Sleep -Seconds 3"
+            'scripts/test-cancel.ps1' = @'
+$marker = Join-Path $PSScriptRoot 'cancel.marker'
+[IO.File]::WriteAllText($marker, 'running')
+while (-not [IO.File]::Exists("$marker.release")) {
+    [Threading.Thread]::Sleep(20)
+}
+[IO.File]::WriteAllText("$marker.ack", 'released')
+'@
             'scripts/test-after-cancel.ps1' = "Set-Content -LiteralPath (Join-Path `$PSScriptRoot 'after-cancel.marker') -Value ran"
         }
     $roots.Add($cancelledRoot)
@@ -375,7 +382,18 @@ print(f'Python subprocess ran: parent={sys.executable} child={child}')
             [Threading.Thread]::Sleep(50)
         }
         Assert-True (Test-Path -LiteralPath $markerPath) 'Cancellation fixture must reach its running child before stopping.'
-        $pipeline.Stop()
+        # Stop is synchronous and the runner is waiting for its child. Release
+        # the child only after the pipeline has accepted cancellation.
+        try {
+            Assert-True (-not $invocation.IsCompleted) 'The cancellation fixture finished before the stop request.'
+            $stop = $pipeline.BeginStop($null, $null)
+            Assert-True ($pipeline.InvocationStateInfo.State -eq [Management.Automation.PSInvocationState]::Stopping) 'The running child must still be held when cancellation starts.'
+        }
+        finally {
+            [IO.File]::WriteAllText("$markerPath.release", 'stop')
+        }
+        $pipeline.EndStop($stop)
+        Assert-True ([IO.File]::Exists("$markerPath.ack")) 'The child must acknowledge release before its timeout.'
         try {
             $null = $pipeline.EndInvoke($invocation)
         }

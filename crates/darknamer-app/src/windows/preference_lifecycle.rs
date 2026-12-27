@@ -415,52 +415,62 @@ mod tests {
     use crate::default_column_states;
     use crate::preferences::{load_appearance_or_default, load_or_default};
 
-    fn controlled_columns() -> (
-        PreferencesWriter,
-        Sender<PreferenceWriteEvent>,
-        SyncSender<()>,
-    ) {
-        let (sender, events) = mpsc::channel();
-        let (release, wait) = mpsc::sync_channel(1);
-        let handle = thread::spawn(move || {
-            let _released = wait.recv_timeout(Duration::from_secs(5));
-        });
-        let writer = PreferencesWriter {
-            writer: super::super::CoalescingWriter {
-                queue: Arc::new((
-                    Mutex::new(super::super::PreferenceQueue::default()),
-                    Condvar::new(),
-                )),
-                events,
-                handle: Some(handle),
-                next_generation: 0,
-            },
-        };
-        (writer, sender, release)
+    struct WriterControl {
+        started: Receiver<()>,
+        events: Sender<PreferenceWriteEvent>,
+        release: SyncSender<()>,
     }
 
-    fn controlled_appearance() -> (
-        AppearancePreferencesWriter,
-        Sender<PreferenceWriteEvent>,
-        SyncSender<()>,
-    ) {
+    fn controlled_writer<T>() -> (super::super::CoalescingWriter<T>, WriterControl) {
         let (sender, events) = mpsc::channel();
+        let (entered, started) = mpsc::channel();
         let (release, wait) = mpsc::sync_channel(1);
         let handle = thread::spawn(move || {
-            let _released = wait.recv_timeout(Duration::from_secs(5));
+            let _sent = entered.send(());
+            let _released = wait.recv();
         });
-        let writer = AppearancePreferencesWriter {
-            writer: super::super::CoalescingWriter {
-                queue: Arc::new((
-                    Mutex::new(super::super::PreferenceQueue::default()),
-                    Condvar::new(),
-                )),
-                events,
-                handle: Some(handle),
-                next_generation: 0,
-            },
+        let writer = super::super::CoalescingWriter {
+            queue: Arc::new((
+                Mutex::new(super::super::PreferenceQueue::default()),
+                Condvar::new(),
+            )),
+            events,
+            handle: Some(handle),
+            next_generation: 0,
         };
-        (writer, sender, release)
+        (
+            writer,
+            WriterControl {
+                started,
+                events: sender,
+                release,
+            },
+        )
+    }
+
+    // Fields drop in declaration order. Disconnect both gates before the
+    // persistence destructor joins workers on an early return or panic.
+    struct ControlledPersistence {
+        column: WriterControl,
+        appearance: WriterControl,
+        persistence: PreferencePersistence,
+    }
+
+    fn controlled_persistence() -> ControlledPersistence {
+        let (column_writer, column) = controlled_writer();
+        let (appearance_writer, appearance) = controlled_writer();
+        ControlledPersistence {
+            column,
+            appearance,
+            persistence: PreferencePersistence::new(
+                Some(PreferencesWriter {
+                    writer: column_writer,
+                }),
+                Some(AppearancePreferencesWriter {
+                    writer: appearance_writer,
+                }),
+            ),
+        }
     }
 
     fn live_language() -> io::Result<(LanguagePreferencesWriter, Receiver<()>, tempfile::TempDir)> {
@@ -474,25 +484,50 @@ mod tests {
     }
 
     #[test]
+    fn controlled_writers_stay_blocked_across_observation_deadlines()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = controlled_persistence();
+        fixture
+            .column
+            .started
+            .recv_timeout(Duration::from_secs(5))?;
+        fixture
+            .appearance
+            .started
+            .recv_timeout(Duration::from_secs(5))?;
+        // Two successive observations can each take up to five seconds.
+        // This is a minimum hold, never a deadline for scheduling the test.
+        thread::sleep(Duration::from_millis(5_250));
+        fixture.column.release.send(())?;
+        fixture.appearance.release.send(())?;
+        Ok(())
+    }
+
+    #[test]
     fn idle_acknowledgments_follow_drained_generations_for_each_writer()
     -> Result<(), Box<dyn std::error::Error>> {
-        let (columns, column_events, release_columns) = controlled_columns();
-        let (appearance, appearance_events, release_appearance) = controlled_appearance();
         let (language, language_wakes, _directory) = live_language()?;
-        let mut persistence = PreferencePersistence::new(Some(columns), Some(appearance));
+        let mut fixture = controlled_persistence();
+        let persistence = &mut fixture.persistence;
         persistence.install_language_writer(language);
         assert!(persistence.required_acknowledgments_complete());
 
         persistence.submit_columns(default_column_states())?;
         persistence.submit_appearance(UiAppearance::default())?;
         assert!(!persistence.required_acknowledgments_complete());
-        column_events.send(PreferenceWriteEvent::Saved { generation: 1 })?;
+        fixture
+            .column
+            .events
+            .send(PreferenceWriteEvent::Saved { generation: 1 })?;
         // The column write completed, but its acknowledgment has not yet
         // passed through the UI-thread drain.
         assert!(!persistence.required_acknowledgments_complete());
         persistence.drain(false);
         assert!(!persistence.required_acknowledgments_complete());
-        appearance_events.send(PreferenceWriteEvent::Saved { generation: 1 })?;
+        fixture
+            .appearance
+            .events
+            .send(PreferenceWriteEvent::Saved { generation: 1 })?;
         assert!(!persistence.required_acknowledgments_complete());
         persistence.drain(false);
         assert!(persistence.required_acknowledgments_complete());
@@ -507,10 +542,16 @@ mod tests {
         persistence.submit_columns(default_column_states())?;
         persistence.submit_columns(default_column_states())?;
         assert!(!persistence.required_acknowledgments_complete());
-        column_events.send(PreferenceWriteEvent::Saved { generation: 2 })?;
+        fixture
+            .column
+            .events
+            .send(PreferenceWriteEvent::Saved { generation: 2 })?;
         persistence.drain(false);
         assert!(!persistence.required_acknowledgments_complete());
-        column_events.send(PreferenceWriteEvent::Saved { generation: 3 })?;
+        fixture
+            .column
+            .events
+            .send(PreferenceWriteEvent::Saved { generation: 3 })?;
         persistence.drain(false);
         assert!(persistence.required_acknowledgments_complete());
 
@@ -520,8 +561,8 @@ mod tests {
         assert!(!persistence.required_acknowledgments_complete());
         persistence.drain(false);
         assert!(persistence.required_acknowledgments_complete());
-        release_columns.send(())?;
-        release_appearance.send(())?;
+        fixture.column.release.send(())?;
+        fixture.appearance.release.send(())?;
         persistence.shutdown_and_join(default_column_states(), UiAppearance::default());
         Ok(())
     }
@@ -529,49 +570,55 @@ mod tests {
     #[test]
     fn idle_acknowledgments_fail_closed_on_failure_terminal_and_unavailable_writers()
     -> Result<(), Box<dyn std::error::Error>> {
-        let (columns, column_events, release_columns) = controlled_columns();
-        let (appearance, appearance_events, release_appearance) = controlled_appearance();
         let (language, _language_wakes, _directory) = live_language()?;
-        let mut persistence = PreferencePersistence::new(Some(columns), Some(appearance));
+        let mut fixture = controlled_persistence();
+        let persistence = &mut fixture.persistence;
         persistence.install_language_writer(language);
         persistence.submit_columns(default_column_states())?;
-        column_events.send(PreferenceWriteEvent::Failed {
+        fixture.column.events.send(PreferenceWriteEvent::Failed {
             generation: 1,
             error: "blocked".to_owned(),
         })?;
         persistence.drain(false);
         assert!(!persistence.required_acknowledgments_complete());
-        column_events.send(PreferenceWriteEvent::Saved { generation: 1 })?;
+        fixture
+            .column
+            .events
+            .send(PreferenceWriteEvent::Saved { generation: 1 })?;
         persistence.drain(false);
         assert!(persistence.required_acknowledgments_complete());
 
-        column_events.send(PreferenceWriteEvent::Stopped)?;
+        fixture.column.events.send(PreferenceWriteEvent::Stopped)?;
         persistence.drain(false);
         assert!(!persistence.required_acknowledgments_complete());
-        appearance_events.send(PreferenceWriteEvent::Panicked)?;
+        fixture
+            .appearance
+            .events
+            .send(PreferenceWriteEvent::Panicked)?;
         persistence.drain(false);
         assert!(persistence.appearance_status.terminal_observed);
         assert!(!persistence.required_acknowledgments_complete());
-        release_columns.send(())?;
-        release_appearance.send(())?;
+        fixture.column.release.send(())?;
+        fixture.appearance.release.send(())?;
         persistence.shutdown_and_join(default_column_states(), UiAppearance::default());
 
-        let (appearance, _events, release_appearance) = controlled_appearance();
         let (language, _wakes, _directory) = live_language()?;
-        let mut persistence = PreferencePersistence::new(None, Some(appearance));
+        let (writer, control) = controlled_writer();
+        let mut persistence =
+            PreferencePersistence::new(None, Some(AppearancePreferencesWriter { writer }));
+        let appearance = control;
         persistence.install_language_writer(language);
         assert!(!persistence.required_acknowledgments_complete());
         assert!(persistence.submit_columns(default_column_states()).is_err());
         assert!(!persistence.required_acknowledgments_complete());
-        release_appearance.send(())?;
+        appearance.release.send(())?;
         persistence.shutdown_and_join(default_column_states(), UiAppearance::default());
 
-        let (columns, _events, release_columns) = controlled_columns();
-        let (appearance, _events, release_appearance) = controlled_appearance();
         let (language, _wakes, _directory) = live_language()?;
-        let mut persistence = PreferencePersistence::new(Some(columns), Some(appearance));
+        let mut fixture = controlled_persistence();
+        let persistence = &mut fixture.persistence;
         persistence.install_language_writer(language);
-        release_columns.send(())?;
+        fixture.column.release.send(())?;
         let deadline = Instant::now() + Duration::from_secs(5);
         while !persistence
             .columns
@@ -582,7 +629,7 @@ mod tests {
             thread::sleep(Duration::from_millis(1));
         }
         assert!(!persistence.required_acknowledgments_complete());
-        release_appearance.send(())?;
+        fixture.appearance.release.send(())?;
         persistence.shutdown_and_join(default_column_states(), UiAppearance::default());
         Ok(())
     }
@@ -590,12 +637,11 @@ mod tests {
     #[test]
     fn idle_language_failure_needs_a_later_drained_success()
     -> Result<(), Box<dyn std::error::Error>> {
-        let (columns, _column_events, release_columns) = controlled_columns();
-        let (appearance, _appearance_events, release_appearance) = controlled_appearance();
         let (language, language_wakes, directory) = live_language()?;
+        let mut fixture = controlled_persistence();
+        let persistence = &mut fixture.persistence;
         let path = directory.path().join("language");
         std::fs::create_dir(&path)?;
-        let mut persistence = PreferencePersistence::new(Some(columns), Some(appearance));
         persistence.install_language_writer(language);
         persistence.submit_language(LanguagePreference::English)?;
         language_wakes.recv_timeout(Duration::from_secs(5))?;
@@ -608,8 +654,8 @@ mod tests {
         assert!(!persistence.required_acknowledgments_complete());
         persistence.drain(false);
         assert!(persistence.required_acknowledgments_complete());
-        release_columns.send(())?;
-        release_appearance.send(())?;
+        fixture.column.release.send(())?;
+        fixture.appearance.release.send(())?;
         persistence.shutdown_and_join(default_column_states(), UiAppearance::default());
         Ok(())
     }
@@ -617,10 +663,9 @@ mod tests {
     #[test]
     fn idle_acknowledgments_reject_failed_submission_and_saturated_generation()
     -> Result<(), Box<dyn std::error::Error>> {
-        let (columns, _column_events, release_columns) = controlled_columns();
-        let (appearance, _appearance_events, release_appearance) = controlled_appearance();
         let (language, _language_wakes, _directory) = live_language()?;
-        let mut persistence = PreferencePersistence::new(Some(columns), Some(appearance));
+        let mut fixture = controlled_persistence();
+        let persistence = &mut fixture.persistence;
         persistence.install_language_writer(language);
         assert!(persistence.required_acknowledgments_complete());
         persistence
@@ -630,24 +675,28 @@ mod tests {
             .shutdown_with(default_column_states())?;
         assert!(persistence.submit_columns(default_column_states()).is_err());
         assert!(!persistence.required_acknowledgments_complete());
-        release_columns.send(())?;
-        release_appearance.send(())?;
+        fixture.column.release.send(())?;
+        fixture.appearance.release.send(())?;
         persistence.shutdown_and_join(default_column_states(), UiAppearance::default());
 
-        let (mut columns, column_events, release_columns) = controlled_columns();
-        let (appearance, _appearance_events, release_appearance) = controlled_appearance();
         let (language, _language_wakes, _directory) = live_language()?;
-        columns.writer.next_generation = u64::MAX - 1;
-        let mut persistence = PreferencePersistence::new(Some(columns), Some(appearance));
+        let mut fixture = controlled_persistence();
+        let persistence = &mut fixture.persistence;
+        persistence
+            .columns
+            .as_mut()
+            .ok_or_else(|| io::Error::other("missing column writer"))?
+            .writer
+            .next_generation = u64::MAX - 1;
         persistence.install_language_writer(language);
         persistence.submit_columns(default_column_states())?;
-        column_events.send(PreferenceWriteEvent::Saved {
+        fixture.column.events.send(PreferenceWriteEvent::Saved {
             generation: u64::MAX,
         })?;
         persistence.drain(false);
         assert!(!persistence.required_acknowledgments_complete());
-        release_columns.send(())?;
-        release_appearance.send(())?;
+        fixture.column.release.send(())?;
+        fixture.appearance.release.send(())?;
         persistence.shutdown_and_join(default_column_states(), UiAppearance::default());
         Ok(())
     }
@@ -655,17 +704,19 @@ mod tests {
     #[test]
     fn interleaved_failures_and_stale_successes_remain_independent()
     -> Result<(), Box<dyn std::error::Error>> {
-        let (columns, column_events, release_columns) = controlled_columns();
-        let (appearance, appearance_events, release_appearance) = controlled_appearance();
-        let mut persistence = PreferencePersistence::new(Some(columns), Some(appearance));
-        column_events.send(PreferenceWriteEvent::Failed {
+        let mut fixture = controlled_persistence();
+        let persistence = &mut fixture.persistence;
+        fixture.column.events.send(PreferenceWriteEvent::Failed {
             generation: 2,
             error: "column failure".to_owned(),
         })?;
-        appearance_events.send(PreferenceWriteEvent::Failed {
-            generation: 5,
-            error: "appearance failure".to_owned(),
-        })?;
+        fixture
+            .appearance
+            .events
+            .send(PreferenceWriteEvent::Failed {
+                generation: 5,
+                error: "appearance failure".to_owned(),
+            })?;
         assert_eq!(
             persistence.drain(false),
             [
@@ -673,48 +724,68 @@ mod tests {
                 "모양 설정을 저장하지 못했습니다. 현재 작업에는 영향이 없습니다: appearance failure",
             ]
         );
-        column_events.send(PreferenceWriteEvent::Saved { generation: 1 })?;
-        appearance_events.send(PreferenceWriteEvent::Saved { generation: 4 })?;
+        fixture
+            .column
+            .events
+            .send(PreferenceWriteEvent::Saved { generation: 1 })?;
+        fixture
+            .appearance
+            .events
+            .send(PreferenceWriteEvent::Saved { generation: 4 })?;
         assert!(persistence.drain(false).is_empty());
-        column_events.send(PreferenceWriteEvent::Saved { generation: 2 })?;
+        fixture
+            .column
+            .events
+            .send(PreferenceWriteEvent::Saved { generation: 2 })?;
         assert_eq!(
             persistence.drain(false),
             ["열 표시 설정을 다시 저장했습니다."]
         );
-        appearance_events.send(PreferenceWriteEvent::Saved { generation: 6 })?;
+        fixture
+            .appearance
+            .events
+            .send(PreferenceWriteEvent::Saved { generation: 6 })?;
         assert_eq!(persistence.drain(false), ["모양 설정을 다시 저장했습니다."]);
-        column_events.send(PreferenceWriteEvent::Saved { generation: 3 })?;
+        fixture
+            .column
+            .events
+            .send(PreferenceWriteEvent::Saved { generation: 3 })?;
         assert!(persistence.drain(false).is_empty());
-        release_columns.send(())?;
-        release_appearance.send(())?;
+        fixture.column.release.send(())?;
+        fixture.appearance.release.send(())?;
         Ok(())
     }
 
     #[test]
     fn close_suppresses_notices_and_waits_for_both_terminal_handoffs()
     -> Result<(), Box<dyn std::error::Error>> {
-        let (columns, column_events, release_columns) = controlled_columns();
-        let (appearance, appearance_events, release_appearance) = controlled_appearance();
-        let mut persistence = PreferencePersistence::new(Some(columns), Some(appearance));
+        let mut fixture = controlled_persistence();
+        let persistence = &mut fixture.persistence;
         assert!(!persistence.is_joined());
         assert!(!persistence.finish_if_ready());
-        column_events.send(PreferenceWriteEvent::Failed {
+        fixture.column.events.send(PreferenceWriteEvent::Failed {
             generation: 2,
             error: "suppressed".to_owned(),
         })?;
         assert!(persistence.drain(true).is_empty());
-        column_events.send(PreferenceWriteEvent::Saved { generation: 2 })?;
+        fixture
+            .column
+            .events
+            .send(PreferenceWriteEvent::Saved { generation: 2 })?;
         assert_eq!(
             persistence.drain(false),
             ["열 표시 설정을 다시 저장했습니다."]
         );
-        column_events.send(PreferenceWriteEvent::Stopped)?;
+        fixture.column.events.send(PreferenceWriteEvent::Stopped)?;
         assert!(!persistence.finish_if_ready());
         assert!(!persistence.is_joined());
-        appearance_events.send(PreferenceWriteEvent::Panicked)?;
+        fixture
+            .appearance
+            .events
+            .send(PreferenceWriteEvent::Panicked)?;
         assert!(persistence.drain(true).is_empty());
-        release_columns.send(())?;
-        release_appearance.send(())?;
+        fixture.column.release.send(())?;
+        fixture.appearance.release.send(())?;
         assert!(persistence.finish_if_ready());
         assert!(persistence.is_joined());
         assert!(persistence.finish_if_ready());
@@ -847,42 +918,44 @@ mod tests {
         let wakes = Arc::new(AtomicUsize::new(0));
         let worker_wakes = Arc::clone(&wakes);
         let (terminal, observed_terminal) = mpsc::channel();
-        let (release, wait) = mpsc::sync_channel(1);
-        let wait = Mutex::new(wait);
+        let (gate, wait) = super::super::writer_gate();
         let columns = PreferencesWriter::spawn(path, move || {
             if worker_wakes.fetch_add(1, Ordering::AcqRel) == 1 {
                 let _sent = terminal.send(());
-                let _released = wait
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .recv_timeout(Duration::from_secs(5));
+                let _released = wait();
             }
         })?;
         let mut persistence = PreferencePersistence::new(Some(columns), None);
-        assert!(
-            persistence
-                .shutdown(default_column_states(), UiAppearance::default())
-                .is_empty()
-        );
-        observed_terminal.recv_timeout(Duration::from_secs(5))?;
-        let (done, completed) = mpsc::channel();
-        let (started, started_finishing) = mpsc::channel();
-        let finisher = thread::spawn(move || {
-            let _sent = started.send(());
-            let ready = persistence.finish_if_ready();
-            let _sent = done.send(ready);
-            (persistence, ready)
-        });
-        started_finishing.recv_timeout(Duration::from_secs(5))?;
-        assert!(matches!(
-            completed.recv_timeout(Duration::from_millis(20)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
-        release.send(())?;
-        let (persistence, ready) = finisher
-            .join()
-            .map_err(|_| io::Error::other("finisher panicked"))?;
-        assert!(ready);
+        thread::scope(|scope| -> Result<(), Box<dyn std::error::Error>> {
+            // Release before scope exit joins the finisher, even on early return.
+            let release = gate;
+            assert!(
+                persistence
+                    .shutdown(default_column_states(), UiAppearance::default())
+                    .is_empty()
+            );
+            observed_terminal.recv_timeout(Duration::from_secs(5))?;
+            let (done, completed) = mpsc::channel();
+            let (started, started_finishing) = mpsc::channel();
+            let persistence = &mut persistence;
+            let finisher = scope.spawn(move || {
+                let _sent = started.send(());
+                let ready = persistence.finish_if_ready();
+                let _sent = done.send(ready);
+                ready
+            });
+            started_finishing.recv_timeout(Duration::from_secs(5))?;
+            assert!(matches!(
+                completed.recv_timeout(Duration::from_millis(20)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ));
+            release.send(())?;
+            let ready = finisher
+                .join()
+                .map_err(|_| io::Error::other("finisher panicked"))?;
+            assert!(ready);
+            Ok(())
+        })?;
         assert!(persistence.is_joined());
         Ok(())
     }
