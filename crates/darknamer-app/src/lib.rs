@@ -2926,7 +2926,7 @@ mod tests {
             ..MeasuredFontMetrics::default()
         };
 
-        let content = measured.empty_state_content_metrics(96, 300, true);
+        let content = measured.empty_state_content_metrics(96, 300, 0, true);
 
         assert_eq!(content.instruction_height, 41);
         assert_eq!(content.safety_height, 59);
@@ -3057,7 +3057,12 @@ mod tests {
             RailDensityPreference::Automatic,
         );
         assert_eq!(layout.rail_mode, RailMode::Compact);
-        let empty = measured.empty_state_content_metrics(96, layout.empty_safety.width, true);
+        let empty = measured.empty_state_content_metrics(
+            96,
+            layout.empty_safety.width,
+            layout.list.height - measured.list_header_height,
+            true,
+        );
         assert!(layout.empty_instruction.height >= empty.instruction_height);
         assert!(layout.empty_safety.height >= empty.safety_height);
         assert!(layout.empty_add.height >= empty.add_height);
@@ -3124,7 +3129,12 @@ mod tests {
             measured,
             RailDensityPreference::Automatic,
         );
-        let content = measured.empty_state_content_metrics(96, layout.empty_safety.width, true);
+        let content = measured.empty_state_content_metrics(
+            96,
+            layout.empty_safety.width,
+            layout.list.height - measured.list_header_height,
+            true,
+        );
         assert!(layout.empty_instruction.height >= content.instruction_height);
         assert!(layout.empty_safety.height >= content.safety_height);
         assert!(layout.empty_add.height >= content.add_height);
@@ -3154,6 +3164,44 @@ mod tests {
     }
 
     #[test]
+    fn empty_action_grows_without_displacing_safety_copy_or_raising_the_minimum() {
+        for dpi in [96, 120, 144, 168, 192] {
+            let measured = MeasuredFontMetrics {
+                list_header_height: scale_dip(22, dpi),
+                empty_wrap_width: scale_dip(320, dpi),
+                empty_instruction_wrapped_height: scale_dip(20, dpi),
+                empty_safety_wrapped_height: scale_dip(44, dpi),
+                ..Default::default()
+            };
+            let width = measured.empty_wrap_width + scale_dip(12, dpi) * 2;
+            let minimum = measured.list_header_height
+                + scale_dip(20, dpi)
+                + scale_dip(8, dpi)
+                + scale_dip(28, dpi)
+                + scale_dip(12, dpi)
+                + scale_dip(44, dpi)
+                + scale_dip(24, dpi);
+            for extra in 0..=scale_dip(12, dpi) {
+                let list = LayoutRect {
+                    width,
+                    height: minimum + extra,
+                    ..Default::default()
+                };
+                let empty = calculate_empty_state_layout(list, dpi, measured, true);
+                assert_eq!(empty.add.width, scale_dip(128, dpi));
+                assert_eq!(
+                    empty.add.height,
+                    (scale_dip(28, dpi) + extra).min(scale_dip(36, dpi))
+                );
+                assert_eq!(empty.safety.height, measured.empty_safety_wrapped_height);
+                assert!(empty.safety.bottom() <= list.bottom());
+                assert!(empty.instruction.bottom() < empty.add.y);
+                assert!(empty.add.bottom() < empty.safety.y);
+            }
+        }
+    }
+
+    #[test]
     fn empty_state_is_centered_in_the_list_data_area() {
         let measured = MeasuredFontMetrics {
             list_header_height: 32,
@@ -3171,7 +3219,12 @@ mod tests {
         };
 
         let empty = calculate_empty_state_layout(list, 96, measured, false);
-        let content = measured.empty_state_content_metrics(96, empty.instruction.width, false);
+        let content = measured.empty_state_content_metrics(
+            96,
+            empty.instruction.width,
+            list.height - measured.list_header_height,
+            false,
+        );
         let data_top = list.y + measured.list_header_height;
         let expected_top =
             data_top + (list.height - measured.list_header_height - content.total_height) / 2;
@@ -3233,8 +3286,12 @@ mod tests {
             false,
             StatusLayoutInput::default(),
         );
-        let hidden_content =
-            measured.empty_state_content_metrics(96, hidden.empty_instruction.width, false);
+        let hidden_content = measured.empty_state_content_metrics(
+            96,
+            hidden.empty_instruction.width,
+            hidden.list.height,
+            false,
+        );
         assert_eq!(hidden.empty_safety.height, 0);
         assert_eq!(hidden.empty_safety.y, hidden.empty_add.bottom());
         assert_eq!(
@@ -3256,8 +3313,12 @@ mod tests {
             true,
             StatusLayoutInput::default(),
         );
-        let shown_content =
-            measured.empty_state_content_metrics(96, shown.empty_instruction.width, true);
+        let shown_content = measured.empty_state_content_metrics(
+            96,
+            shown.empty_instruction.width,
+            shown.list.height,
+            true,
+        );
         assert!(shown.empty_safety.height > 0);
         assert!(shown.empty_safety.y > shown.empty_add.bottom());
         assert_eq!(

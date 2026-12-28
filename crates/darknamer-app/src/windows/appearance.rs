@@ -12,12 +12,12 @@ use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWin
 use windows_sys::Win32::Graphics::Gdi::{
     COLOR_3DSHADOW, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT,
     COLOR_HIGHLIGHTTEXT, COLOR_INFOBK, COLOR_INFOTEXT, COLOR_MENU, COLOR_MENUTEXT, COLOR_WINDOW,
-    COLOR_WINDOWFRAME, COLOR_WINDOWTEXT, CreateSolidBrush, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS,
-    DT_HIDEPREFIX, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
-    DeleteObject, DrawFocusRect, DrawTextW, FillRect, FrameRect, GetDC, GetSysColor,
-    GetSysColorBrush, GetWindowDC, HBRUSH, HDC, IntersectClipRect, RDW_ALLCHILDREN, RDW_ERASE,
-    RDW_FRAME, RDW_INVALIDATE, RedrawWindow, ReleaseDC, RestoreDC, SaveDC, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT,
+    COLOR_WINDOWFRAME, COLOR_WINDOWTEXT, CreateSolidBrush, DC_BRUSH, DT_CALCRECT, DT_CENTER,
+    DT_END_ELLIPSIS, DT_HIDEPREFIX, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
+    DT_WORDBREAK, DeleteObject, DrawFocusRect, DrawTextW, FillRect, FrameRect, GetDC,
+    GetStockObject, GetSysColor, GetSysColorBrush, GetWindowDC, HBRUSH, HDC, IntersectClipRect,
+    RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow, ReleaseDC, RestoreDC,
+    SaveDC, SelectObject, SetBkMode, SetDCBrushColor, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::UI::Controls::{
     CDDS_PREPAINT, CDIS_DEFAULT, CDIS_DISABLED, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED,
@@ -949,8 +949,30 @@ fn paint_button(
         }
     }
     if focused && let Some(focus) = geometry.focus {
-        // SAFETY: dc is live and pure DIP-inset geometry stays inside rect.
-        unsafe { DrawFocusRect(dc, &to_rect(focus)) };
+        // A solid cue avoids XOR colors that can disappear on a blue action.
+        // Keep native focus drawing for dialogs, system colors and GDI failure.
+        let focus = to_rect(focus);
+        let drawn = resources.is_some_and(|resources| {
+            let color = if context.primary_emphasis {
+                resources.palette.primary_text
+            } else if visible_label.is_some() {
+                resources.palette.changed_strong
+            } else {
+                return false;
+            };
+            // SAFETY: the stock brush is borrowed. The saved DC restores its
+            // previous color, and the bounded rectangle is copied synchronously.
+            unsafe {
+                let brush = GetStockObject(DC_BRUSH);
+                !brush.is_null()
+                    && SetDCBrushColor(dc, color) != u32::MAX
+                    && FrameRect(dc, &focus, brush) != 0
+            }
+        });
+        if !drawn {
+            // SAFETY: the callback DC and inset rectangle remain live.
+            unsafe { DrawFocusRect(dc, &focus) };
+        }
     }
     true
 }

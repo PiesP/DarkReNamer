@@ -4820,6 +4820,11 @@ mod tests {
                 ));
                 let focus_after = focus_perimeter(dc, rect);
                 assert_ne!(focus_after, focus_before, "focus perimeter was not drawn");
+                assert!(
+                    focus_after
+                        .iter()
+                        .all(|&pixel| pixel == GRAPHITE_DARK.changed_strong)
+                );
 
                 assert!(draw_owner_rail_button(
                     Some(&resources),
@@ -4827,6 +4832,11 @@ mod tests {
                     dpi,
                     (&raw mut draw) as LPARAM,
                 ));
+                assert!(
+                    focus_perimeter(dc, rect)
+                        .iter()
+                        .all(|&pixel| pixel == GRAPHITE_DARK.primary_text)
+                );
                 let primary_pixel = checked_pixel(dc, sample_x, sample_y);
                 assert_eq!(primary_pixel, GRAPHITE_DARK.primary_normal);
 
