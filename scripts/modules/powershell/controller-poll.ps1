@@ -203,3 +203,43 @@ function Invoke-AcceptanceTerminalFailureRescue {
         Invoke-AcceptanceHighContrastRescue @highContrastParameters
     }
 }
+
+function Open-NativeTaskPipe {
+    param([int]$Descriptor, [IO.Pipes.PipeDirection]$Direction)
+
+    # Reopen without inheritance before starting SSH. Use unbuffered writes
+    # so a request is delivered before waiting for its reply.
+    $path = "/proc/self/fd/$Descriptor"
+    if ([IO.FileInfo]::new($path).LinkTarget -cnotmatch '^pipe:\[[0-9]+\]$') {
+        throw 'Expected an inherited native task pipe.'
+    }
+    $inherited = [IO.Pipes.AnonymousPipeClientStream]::new($Direction, [string]$Descriptor)
+    try {
+        $access = if ($Direction -eq 'In') { [IO.FileAccess]::Read } else { [IO.FileAccess]::Write }
+        [IO.FileStream]::new($path, [IO.FileMode]::Open, $access, [IO.FileShare]::ReadWrite, 1)
+    } finally { $inherited.Dispose() }
+}
+
+function Get-NativeTaskDecision {
+    param($Poll, [long]$Registered, $Writer, $Reader)
+
+    # Preserve the original distinction between exact and folded comparisons.
+    # Only these tokens and checked integers cross the host-only pipes.
+    $state = if ($Poll.task_state -ceq 'Ready') { 'ready' }
+             elseif ($Poll.task_state -eq 'Ready') { 'ready-insensitive' } else { 'other' }
+    $status = if ($Poll.result_status -ceq 'passed') { 'passed' }
+              elseif ($Poll.result_status -in @('passed','failed')) { 'failed' } else { 'absent' }
+    $line = "$state $Registered $($Poll.last_run_time_ticks) $($Poll.task_result) $status`n"
+    $bytes = [Text.Encoding]::ASCII.GetBytes($line)
+    $Writer.Write($bytes, 0, $bytes.Length)
+    $reply = $Reader.ReadLineAsync()
+    if (-not $reply.Wait(5000)) { throw 'Native task controller timed out.' }
+    switch -CaseSensitive ($reply.Result) {
+        'wait' { return 'wait' }
+        'collect' { return 'collect' }
+        'early' { throw ('Guest test task failed before producing results: ' + $Poll.task_result) }
+        'missing' { throw 'Guest test task reached its terminal state without a bounded result document.' }
+        'nonzero' { throw 'Guest test task reported a pass with a nonzero task result.' }
+        default { throw 'Invalid native task controller response.' }
+    }
+}

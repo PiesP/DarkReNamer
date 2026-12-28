@@ -3913,6 +3913,68 @@ class VmRunnerTests(unittest.TestCase):
                        cwd=REPOSITORY_ROOT, check=True)
         subprocess.run([str(tests)], check=True)
 
+    def test_native_ssh_controller_uses_the_private_decision_channel(self):
+        args = vm.parse_arguments(['--ssh-host', 'vm'])
+        args.expected_bundle_manifest_sha256 = 'a' * 64
+        args.acceptance_profile_sha256 = 'b' * 64
+        shutil.copyfile(SCRIPT_ROOT / 'modules/powershell/controller-poll.ps1', self.root / 'poll.ps1')
+        (self.root / 'run-windows-vm-tests.ps1').write_text(r"""
+param($BundleRoot, $SshHost, $TestTimeoutSeconds, $ExpectedBundleManifestSha256,
+      $TaskKind, $AcceptanceProfileId, $AcceptanceProfileSha256, $ExpectedDesktopSid,
+      $NativePollRead, $NativePollWrite)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $BundleRoot 'poll.ps1')
+$source = Open-NativeTaskPipe $NativePollRead In
+$reader = [IO.StreamReader]::new($source, [Text.Encoding]::ASCII)
+$writer = Open-NativeTaskPipe $NativePollWrite Out
+try {
+    $PID
+    $SshHost
+    $TaskKind
+    $ExpectedDesktopSid
+    $AcceptanceProfileSha256
+    $ExpectedBundleManifestSha256
+    foreach ($state in 'Running', 'Ready') {
+        $sample = Resolve-ObserverTaskPollState passed $state 0 10 11
+        Get-NativeTaskDecision $sample 10 $writer $reader
+    }
+} finally {
+    $reader.Dispose()
+    $writer.Dispose()
+}
+""", encoding='utf-8')
+        lease = self.desktop_lease()
+        with vm.desktop_host_tool(REPOSITORY_ROOT) as host, vm.native_poll_channel(host) as pipes:
+            # This fixture has no VM credentials. Hosted CI can install pwsh under a runner-owned prefix.
+            pwsh = shutil.which('pwsh')
+            self.assertIsNotNone(pwsh)
+            command = vm.ssh_core_invocation(host, args, pwsh, lease, pipes)
+            with subprocess.Popen(command, cwd=self.root, pass_fds=pipes, text=True,
+                                  env=vm.host_tools.child_environment(), stdout=subprocess.PIPE) as process:
+                try:
+                    output, _ = process.communicate(timeout=20)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    raise
+                self.assertEqual(process.returncode, 0)
+                self.assertEqual(output.splitlines(), [str(process.pid), 'vm', 'core',
+                                 lease['expectedGuestSid'], 'b' * 64, 'a' * 64, 'wait', 'collect'])
+
+    def test_native_task_channel_requires_a_collection_and_reaps_failures(self):
+        with vm.desktop_host_tool(REPOSITORY_ROOT) as host:
+            with vm.native_poll_channel(host) as (read, write):
+                os.write(write, b'other 10 11 0 passed\n')
+                self.assertEqual(os.read(read, 16), b'wait\n')
+                os.write(write, b'ready 10 11 1 failed\n')
+                self.assertEqual(os.read(read, 16), b'collect\n')
+            for message in (b'', b'ready 0 1 0 passed', b'x' * 129, b'ready 10 11 1 passed\n'):
+                with self.subTest(message=message), self.assertRaisesRegex(RuntimeError, 'authorize'):
+                    with vm.native_poll_channel(host) as (_, write):
+                        os.write(write, message)
+            with self.assertRaisesRegex(ValueError, 'original failure'):
+                with vm.native_poll_channel(host):
+                    raise ValueError('original failure')
+
     def test_native_rdp_uses_one_host_and_stops_on_controller_failure(self):
         lease = self.desktop_lease()
         helper = r"C:\VM Test's\desktop.ps1"

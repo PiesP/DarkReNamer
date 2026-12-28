@@ -8,6 +8,8 @@ param(
     [Parameter(Mandatory = $true, ParameterSetName = 'Ssh')]
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z')]
     [string] $SshHost,
+    [Parameter(ParameterSetName = 'Ssh')][ValidateRange(3, 2147483647)][int] $NativePollRead,
+    [Parameter(ParameterSetName = 'Ssh')][ValidateRange(3, 2147483647)][int] $NativePollWrite,
     [ValidatePattern('^S-1-5-21-(\d+-){2}\d+-\d+$')][string] $ExpectedDesktopSid,
     [ValidateRange(10, 1800)][int] $TestTimeoutSeconds = 300,
     [ValidateRange(60, 14400)][int] $SuiteTimeoutSeconds = 2400,
@@ -53,7 +55,7 @@ if ($AcceptanceProfileId -cnotin @('vm-automated-v1-win11-ntfs', 'vm-automated-v
     throw 'Unsupported VM acceptance profile identity.'
 }
 
-$ToolingManifestSha256 = '407ce31141e6d796cbd59725e9fe55e2d1376dd1e6b1d0c44a158652a7010782'
+$ToolingManifestSha256 = 'bff743b6c832d961195c43ed820690fca59875330bffc6efaf5b04fc44976eea'
 $ToolingLoaderSha256 = 'ff71553e08f4f4f0af63f2ea24731dc1327a382b40afe8a0b8c23edb43992467'
 
 function Get-DrBootstrapSha256 {

@@ -3643,6 +3643,15 @@ if ($waitProbeResult.natural_status -cne 'natural-exit' -or
         $resultReadIndex,
         [StringComparison]::Ordinal
     )
+    $collectionGuard = $hostRunnerText.IndexOf(
+        'if (-not $pollState.terminal -or ($nativePoll -and $decision -cne ''collect'') -or',
+        $taskStateResolverIndex,
+        [StringComparison]::Ordinal
+    )
+    if ($collectionGuard -le $taskStateResolverIndex -or
+        $collectionGuard -ge $hostRunnerText.IndexOf('$guestResultBytes = Invoke-Command', $taskStateResolverIndex)) {
+        throw 'A nonterminal task or native wait can reach guest result collection.'
+    }
     $terminalResultGuardIndex = $hostRunnerText.IndexOf(
         'if ($pollState.terminal) {',
         $taskStateResolverIndex,

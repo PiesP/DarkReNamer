@@ -8,6 +8,8 @@ param(
     [Parameter(Mandatory = $true, ParameterSetName = 'Ssh')]
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z')]
     [string] $SshHost,
+    [Parameter(ParameterSetName = 'Ssh')][ValidateRange(3, 2147483647)][int] $NativePollRead,
+    [Parameter(ParameterSetName = 'Ssh')][ValidateRange(3, 2147483647)][int] $NativePollWrite,
     [ValidatePattern('^S-1-5-21-(\d+-){2}\d+-\d+$')][string] $ExpectedDesktopSid,
     [ValidateRange(10, 1800)][int] $TestTimeoutSeconds = 300,
     [ValidateRange(60, 14400)][int] $SuiteTimeoutSeconds = 2400,
