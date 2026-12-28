@@ -559,6 +559,7 @@ impl MeasuredFontMetrics {
         self,
         dpi: u32,
         available_width: i32,
+        available_height: i32,
         show_safety: bool,
     ) -> EmptyStateContentMetrics {
         let available_width = available_width.max(0);
@@ -591,29 +592,36 @@ impl MeasuredFontMetrics {
             .empty_add_text_width
             .max(0)
             .saturating_add(scale_dip(24, dpi))
-            .max(scale_dip(112, dpi))
+            .max(scale_dip(128, dpi))
             .min(available_width);
-        let add_height = self
+        let minimum_add_height = self
             .empty_add_text_height
             .max(fallback_line_height)
             .saturating_add(scale_dip(10, dpi))
             .max(scale_dip(28, dpi));
         let gap = scale_dip(8, dpi);
         let safety_gap = scale_dip(12, dpi);
+        let text_and_gaps = instruction_height
+            .saturating_add(gap)
+            .saturating_add(if show_safety {
+                safety_gap.saturating_add(safety_height)
+            } else {
+                0
+            });
+        // Grow the sole empty-list action only from spare vertical space.
+        // Reserve the measured instructions and the existing outer margins first.
+        let room = available_height
+            .saturating_sub(text_and_gaps)
+            .saturating_sub(scale_dip(24, dpi));
+        let add_height = minimum_add_height.max(scale_dip(36, dpi).min(room));
         EmptyStateContentMetrics {
+            gap,
             safety_gap,
             instruction_height,
             safety_height,
             add_width,
             add_height,
-            total_height: instruction_height
-                .saturating_add(gap)
-                .saturating_add(add_height)
-                .saturating_add(if show_safety {
-                    safety_gap.saturating_add(safety_height)
-                } else {
-                    0
-                }),
+            total_height: text_and_gaps.saturating_add(add_height),
         }
     }
 
@@ -621,7 +629,7 @@ impl MeasuredFontMetrics {
         let content_width = self
             .empty_state_minimum_width(dpi)
             .saturating_sub(scale_dip(24, dpi));
-        self.empty_state_content_metrics(dpi, content_width, show_safety)
+        self.empty_state_content_metrics(dpi, content_width, 0, show_safety)
             .total_height
             .saturating_add(scale_dip(24, dpi))
             .saturating_add(self.list_header_height.max(0))
@@ -631,6 +639,7 @@ impl MeasuredFontMetrics {
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct EmptyStateContentMetrics {
+    gap: i32,
     safety_gap: i32,
     pub(super) instruction_height: i32,
     pub(super) safety_height: i32,
@@ -1772,7 +1781,7 @@ pub(super) fn calculate_drop_overlay_layout(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct EmptyStateLayout {
     pub(super) instruction: LayoutRect,
-    safety: LayoutRect,
+    pub(super) safety: LayoutRect,
     pub(super) add: LayoutRect,
 }
 
@@ -1795,11 +1804,12 @@ pub(super) fn calculate_empty_state_layout(
     let content_width = data
         .width
         .saturating_sub(horizontal_padding.saturating_mul(2));
-    let content = measured.empty_state_content_metrics(dpi, content_width, show_safety);
+    let content =
+        measured.empty_state_content_metrics(dpi, content_width, data.height, show_safety);
     let desired_instruction_height = content.instruction_height;
     let desired_button_height = content.add_height;
     let desired_safety_height = content.safety_height;
-    let desired_gap = scale_dip(8, dpi);
+    let desired_gap = content.gap;
     let desired_total = content.total_height;
     let top = data
         .y
