@@ -33,24 +33,14 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Select patched CPython
-        id: python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          # Classification must not bootstrap from proposed-tree inputs.
-          python-version: '3.15.3'
-          architecture: x64
-          freethreaded: false
-
       - name: Classify with protected policy
         id: classify
         shell: bash
         env:
+          POLICY_RUST: '1.101.0'
           EVENT_NAME: ${{ github.event_name }}
           EVENT_SHA: ${{ github.sha }}
           EVENT_BEFORE: ${{ github.event.before }}
-          DARKRENAMER_PYTHON: ${{ steps.python.outputs.python-path }}
-          PYTHON_JIT: '0'
         run: |
           set -euo pipefail
           docs_only=false
@@ -65,17 +55,16 @@ jobs:
           head="$(git rev-parse HEAD)"
           if [[ "$base" =~ ^[0-9a-f]{40}$ && "$head" == "$EVENT_SHA" ]] &&
              git merge-base --is-ancestor "$base" "$head"; then
-            policy="$(mktemp "$RUNNER_TEMP/darkrenamer-doc-policy.XXXXXXXX.py")"
-            runtime="$(mktemp "$RUNNER_TEMP/darkrenamer-doc-runtime.XXXXXXXX.py")"
-            decision="$(mktemp "$RUNNER_TEMP/darkrenamer-doc-decision.XXXXXXXX")"
-            trap 'rm -f "$policy" "$runtime" "$decision"' EXIT
-            if git show "$base:scripts/classify-ci-docs.py" > "$policy" &&
-               git show "$base:scripts/check-python-runtime.py" > "$runtime"; then
-              if "$DARKRENAMER_PYTHON" -I "$runtime" --exact 3.15.3 &&
-                 "$DARKRENAMER_PYTHON" -I "$policy" "$base" "$head" > "$decision" &&
-                 cmp -s "$decision" <(printf true); then
-                docs_only=true
-              fi
+            work="$(mktemp -d "$RUNNER_TEMP/darkrenamer-docs.XXXXXXXX")"
+            trap 'rm -rf -- "$work"' EXIT
+            if git show "$base:scripts/classify_ci_docs.rs" > "$work/policy.rs" &&
+               (cd "$work" &&
+                rustup run --install "$POLICY_RUST" rustc --version > version &&
+                grep -Eq "^rustc ${POLICY_RUST//./[.]} [(]" version &&
+                rustup run "$POLICY_RUST" rustc --edition=2024 policy.rs -o classify) &&
+               "$work/classify" "$base" "$head" > "$work/decision" &&
+               cmp -s "$work/decision" <(printf true); then
+              docs_only=true
             fi
           fi
           printf 'docs_only=%s\n' "$docs_only" >> "$GITHUB_OUTPUT"

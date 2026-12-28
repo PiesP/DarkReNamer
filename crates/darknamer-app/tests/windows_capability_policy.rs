@@ -121,19 +121,19 @@ fn ci_document_routing_preserves_required_gates_and_fails_closed() -> Result<(),
     workflow_policy::validate_ci_docs_routing()?;
     let original = include_str!("../../../.github/workflows/ci.yaml");
     for changed in [
-        original.replacen("python-version: '3.15.3'", "python-version-file: .python-version", 1),
+        original.replacen("POLICY_RUST: '1.101.0'", "POLICY_RUST: stable", 1),
         original.replacen(
             "      - name: Classify with protected policy\n",
             "      - name: Verify proposed runtime\n        run: python scripts/check-python-runtime.py\n\n      - name: Classify with protected policy\n",
             1,
         ),
         original.replacen(
-            "git show \"$base:scripts/check-python-runtime.py\" > \"$runtime\"",
-            "cp scripts/check-python-runtime.py \"$runtime\"",
+            r#"git show "$base:scripts/classify_ci_docs.rs" > "$work/policy.rs""#,
+            r#"cp scripts/classify_ci_docs.rs "$work/policy.rs""#,
             1,
         ),
         original.replacen(
-            "\"$DARKRENAMER_PYTHON\" -I \"$runtime\" --exact 3.15.3 &&",
+            r#"rustup run --install "$POLICY_RUST" rustc --version > version &&"#,
             "true &&",
             1,
         ),

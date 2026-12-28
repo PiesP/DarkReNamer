@@ -257,17 +257,16 @@ fi
 head="$(git rev-parse HEAD)"
 if [[ "$base" =~ ^[0-9a-f]{40}$ && "$head" == "$EVENT_SHA" ]] &&
    git merge-base --is-ancestor "$base" "$head"; then
-  policy="$(mktemp "$RUNNER_TEMP/darkrenamer-doc-policy.XXXXXXXX.py")"
-  runtime="$(mktemp "$RUNNER_TEMP/darkrenamer-doc-runtime.XXXXXXXX.py")"
-  decision="$(mktemp "$RUNNER_TEMP/darkrenamer-doc-decision.XXXXXXXX")"
-  trap 'rm -f "$policy" "$runtime" "$decision"' EXIT
-  if git show "$base:scripts/classify-ci-docs.py" > "$policy" &&
-     git show "$base:scripts/check-python-runtime.py" > "$runtime"; then
-    if "$DARKRENAMER_PYTHON" -I "$runtime" --exact 3.15.3 &&
-       "$DARKRENAMER_PYTHON" -I "$policy" "$base" "$head" > "$decision" &&
-       cmp -s "$decision" <(printf true); then
-      docs_only=true
-    fi
+  work="$(mktemp -d "$RUNNER_TEMP/darkrenamer-docs.XXXXXXXX")"
+  trap 'rm -rf -- "$work"' EXIT
+  if git show "$base:scripts/classify_ci_docs.rs" > "$work/policy.rs" &&
+     (cd "$work" &&
+      rustup run --install "$POLICY_RUST" rustc --version > version &&
+      grep -Eq "^rustc ${POLICY_RUST//./[.]} [(]" version &&
+      rustup run "$POLICY_RUST" rustc --edition=2024 policy.rs -o classify) &&
+     "$work/classify" "$base" "$head" > "$work/decision" &&
+     cmp -s "$work/decision" <(printf true); then
+    docs_only=true
   fi
 fi
 printf 'docs_only=%s\n' "$docs_only" >> "$GITHUB_OUTPUT""#;
@@ -322,7 +321,7 @@ if ($LASTEXITCODE -ne 0) { throw 'The protected linter preparer is missing.' }
             && classifier.condition.is_none()
             && classifier.outputs.get("docs_only").map(String::as_str)
                 == Some("${{ steps.classify.outputs.docs_only }}")
-            && classifier.steps.len() == 3
+            && classifier.steps.len() == 2
             && classifier
                 .steps
                 .iter()
@@ -330,17 +329,12 @@ if ($LASTEXITCODE -ne 0) { throw 'The protected linter preparer is missing.' }
                 .collect::<Vec<_>>()
                 == [
                     "Checkout source and history",
-                    "Select patched CPython",
                     "Classify with protected policy",
                 ]
             && classifier.env.is_empty(),
         format!("{PATH} classifier must run independently and emit one decision"),
     )?;
-    action_policy(
-        PATH,
-        classifier,
-        &["actions/checkout", "actions/setup-python"],
-    )?;
+    action_policy(PATH, classifier, &["actions/checkout"])?;
     checkout_is_read_only(PATH, classifier)?;
     let classifier_checkout = named_step(PATH, classifier, "Checkout source and history")?;
     require(
@@ -350,32 +344,12 @@ if ($LASTEXITCODE -ne 0) { throw 'The protected linter preparer is missing.' }
         format!("{PATH} classifier must fetch complete history"),
     )?;
     step_condition(PATH, classifier_checkout, None)?;
-    let classifier_python = named_step(PATH, classifier, "Select patched CPython")?;
-    step_condition(PATH, classifier_python, None)?;
-    require(
-        classifier_python.id.as_deref() == Some("python")
-            && classifier_python
-                .uses
-                .as_deref()
-                .is_some_and(|action| action.starts_with("actions/setup-python@"))
-            && classifier_python.run.is_none()
-            && classifier_python.env.is_empty()
-            && classifier_python.with.len() == 3
-            && with_is(
-                classifier_python,
-                "python-version",
-                include_str!("../../../../.python-version").trim(),
-            )
-            && with_is(classifier_python, "architecture", "x64")
-            && with_is(classifier_python, "freethreaded", "false"),
-        format!("{PATH} classifier must select patched CPython without proposed-tree inputs"),
-    )?;
     let classifier_script = named_step(PATH, classifier, "Classify with protected policy")?;
     step_condition(PATH, classifier_script, None)?;
     require(
         classifier_script.id.as_deref() == Some("classify")
             && classifier_script.shell.as_deref() == Some("bash")
-            && classifier_script.env.len() == 5
+            && classifier_script.env.len() == 4
             && [
                 ("EVENT_NAME", "${{ github.event_name }}"),
                 ("EVENT_SHA", "${{ github.sha }}"),
@@ -392,16 +366,12 @@ if ($LASTEXITCODE -ne 0) { throw 'The protected linter preparer is missing.' }
             })
             && classifier_script
                 .env
-                .get("DARKRENAMER_PYTHON")
+                .get("POLICY_RUST")
                 .map(Scalar::text)
                 .as_deref()
-                == Some("${{ steps.python.outputs.python-path }}")
-            && classifier_script
-                .env
-                .get("PYTHON_JIT")
-                .map(Scalar::text)
-                .as_deref()
-                == Some("0")
+                == include_str!("../../../../rust-toolchain.toml")
+                    .lines()
+                    .find_map(|line| line.strip_prefix("channel = \"")?.strip_suffix('"'))
             && classifier_script.run.as_deref().map(str::trim) == Some(CLASSIFIER_BOOTSTRAP),
         format!("{PATH} must classify complete trees with protected policy"),
     )?;
