@@ -3945,7 +3945,10 @@ try {
 """, encoding='utf-8')
         lease = self.desktop_lease()
         with vm.desktop_host_tool(REPOSITORY_ROOT) as host, vm.native_poll_channel(host) as pipes:
-            command = vm.ssh_core_invocation(host, args, vm.require_pwsh74(), lease, pipes)
+            # This fixture has no VM credentials. Hosted CI can install pwsh under a runner-owned prefix.
+            pwsh = shutil.which('pwsh')
+            self.assertIsNotNone(pwsh)
+            command = vm.ssh_core_invocation(host, args, pwsh, lease, pipes)
             with subprocess.Popen(command, cwd=self.root, pass_fds=pipes, text=True,
                                   env=vm.host_tools.child_environment(), stdout=subprocess.PIPE) as process:
                 try:
