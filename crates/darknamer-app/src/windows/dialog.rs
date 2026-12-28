@@ -28,6 +28,7 @@ use crate::prompt_preview::{
 use crate::rename::MAX_PATH_UNITS;
 use crate::scale_dip;
 use crate::semantic_palette;
+use crate::ui_layout::MIN_PROMPT_CONTENT_WIDTH_DIP;
 use crate::validate_combo_result;
 use darknamer_core::LegacyText;
 #[cfg(test)]
@@ -79,9 +80,9 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 
 use super::{
     ApartmentWindow, AppearanceResources, CallbackState, CallbackStateLease, OwnedFont,
-    SeparatorSurface, apply_auxiliary_dwm_title_frame, child, copy_clipboard, create_message_font,
-    draw_custom_button, draw_owner_separator, message, move_window_dip, query_high_contrast_active,
-    query_system_theme, show_message_now, try_app_state, wide,
+    SeparatorSurface, apply_auxiliary_dwm_title_frame, child, copy_clipboard, draw_custom_button,
+    draw_owner_separator, message, move_window_dip, query_high_contrast_active, query_system_theme,
+    show_message_now, try_app_state, wide,
 };
 use windows_sys::Win32::System::SystemServices::SS_NOPREFIX;
 use windows_sys::Win32::System::SystemServices::SS_OWNERDRAW;
@@ -1122,10 +1123,12 @@ pub(super) fn prompt_input_color(resources: &AppearanceResources, dc: HDC) -> LR
     resources.control_normal_brush() as LRESULT
 }
 
-fn recreate_prompt_font(state: &mut PromptState) {
-    let replacement = create_message_font(state.dpi);
+fn recreate_prompt_font(state: &mut PromptState) -> f64 {
+    // Use one settings snapshot for the font and the text layout budget.
+    let scale = super::query_system_text_scale_factor();
+    let replacement = super::menu::create_message_font_at_scale(state.dpi, scale);
     if replacement.is_null() {
-        return;
+        return 1.0;
     }
     for control in prompt_controls(state) {
         if !control.is_null() {
@@ -1134,6 +1137,7 @@ fn recreate_prompt_font(state: &mut PromptState) {
         }
     }
     state.font.replace(replacement);
+    scale
 }
 
 pub(super) fn measured_prompt_text(
@@ -1180,12 +1184,14 @@ fn measure_prompt_font(
     window: HWND,
     state: &PromptState,
     maximum_client: LayoutRect,
+    text_scale: f64,
 ) -> PromptFontMetrics {
     if state.font.as_raw().is_null() {
         return PromptFontMetrics::default();
     }
     let horizontal_padding = scale_dip(24, state.dpi);
-    let maximum_title_width = scale_dip(520, state.dpi)
+    let text_scale = if state.read_only { 1.0 } else { text_scale };
+    let maximum_title_width = crate::scale_for_system_text(scale_dip(520, state.dpi), text_scale)
         .min(maximum_client.width.saturating_sub(horizontal_padding))
         .max(1);
     // Measure against the actual one-third field budget, reserving both
@@ -1220,7 +1226,31 @@ fn measure_prompt_font(
     } else {
         LayoutRect::default()
     };
+    // A combo can change without relayout. Reserve its widest localized item,
+    // including choices that are not selected when the window first opens.
+    let text_width = |text: &str| {
+        super::measure_text(window, state.font.as_raw(), text, true).map_or(0, |(width, _)| width)
+    };
+    let choice_text_width = state.spec.choices.as_ref().map_or(0, |choices| {
+        choices
+            .items
+            .iter()
+            .map(|item| text_width(item))
+            .max()
+            .unwrap_or(0)
+    });
+    let button_text_width = if state.read_only {
+        0
+    } else {
+        text_width(Text::DialogConfirm.get()).max(text_width(Text::DialogCancel.get()))
+    };
     PromptFontMetrics {
+        choice_text_width,
+        button_text_width,
+        preview_min_width: crate::scale_for_system_text(
+            scale_dip(MIN_PROMPT_CONTENT_WIDTH_DIP, state.dpi),
+            text_scale,
+        ),
         title_width: title.width.max(details.width),
         title_height: title.height,
         label_width,
@@ -1416,7 +1446,28 @@ fn position_prompt(window: HWND, state: &PromptState, client: LayoutRect, center
     };
 }
 
-fn arrange_prompt(window: HWND, state: &mut PromptState, center_on_owner: bool) {
+fn reserve_validation_space(window: HWND, font: HFONT, layout: &mut PromptLayout, max_height: i32) {
+    if let Some(preview) = layout.preview {
+        // Size the slot once at the final wrapping width. Validation text is
+        // never filename-elided, and typing must not move the action buttons.
+        use crate::i18n::common::Text as Common;
+        let required = [
+            Common::ProposalLimit,
+            Common::FolderLimit,
+            Common::ProposalMemory,
+        ]
+        .into_iter()
+        .map(|reason| {
+            let hint = native_ui::prompt_preview_invalid(&reason.get());
+            measured_prompt_text(window, font, &hint, preview.width).height
+        })
+        .max()
+        .unwrap_or(0);
+        layout.reserve_preview_height(required, max_height);
+    }
+}
+
+fn arrange_prompt(window: HWND, state: &mut PromptState, center_on_owner: bool, text_scale: f64) {
     let fields = PromptFields {
         value_one: !state.spec.label_one.is_empty(),
         value_two: !state.spec.label_two.is_empty(),
@@ -1425,12 +1476,18 @@ fn arrange_prompt(window: HWND, state: &mut PromptState, center_on_owner: bool) 
     };
     let anchor = if center_on_owner { state.owner } else { window };
     let maximum_client = maximum_prompt_client(state, anchor);
-    let measured = measure_prompt_font(window, state, maximum_client);
-    let layout = if state.read_only {
+    let measured = measure_prompt_font(window, state, maximum_client, text_scale);
+    let mut layout = if state.read_only {
         calculate_read_only_prompt_layout(state.dpi, measured, maximum_client)
     } else {
         calculate_prompt_layout(state.dpi, measured, fields, maximum_client)
     };
+    reserve_validation_space(
+        window,
+        state.font.as_raw(),
+        &mut layout,
+        maximum_client.height,
+    );
     move_prompt_control(state.title, layout.title);
     // Keep wrapped labels intact when a narrow work area limits the field.
     let place_label = |control, mut rect: LayoutRect| {
@@ -1627,9 +1684,9 @@ pub(super) unsafe extern "system" fn prompt_proc(
                 state.creation_error = Some(error);
                 return -1;
             }
-            recreate_prompt_font(state);
+            let text_scale = recreate_prompt_font(state);
             apply_prompt_appearance(window, state);
-            arrange_prompt(window, state, true);
+            arrange_prompt(window, state, true, text_scale);
             let first = if !state.edit_one.is_null() {
                 state.edit_one
             } else {
@@ -1731,8 +1788,8 @@ pub(super) unsafe extern "system" fn prompt_proc(
                     )
                 };
             }
-            recreate_prompt_font(state);
-            arrange_prompt(window, state, false);
+            let text_scale = recreate_prompt_font(state);
+            arrange_prompt(window, state, false, text_scale);
             0
         }
         WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
@@ -1744,11 +1801,11 @@ pub(super) unsafe extern "system" fn prompt_proc(
             // SAFETY: window is the live prompt HWND.
             let dpi = unsafe { GetDpiForWindow(window) };
             state.dpi = if dpi == 0 { BASE_DPI } else { dpi };
-            recreate_prompt_font(state);
+            let text_scale = recreate_prompt_font(state);
             if message == WM_SETTINGCHANGE {
                 requery_prompt_appearance(window, state);
             }
-            arrange_prompt(window, state, false);
+            arrange_prompt(window, state, false, text_scale);
             0
         }
         WM_COMMAND => {
@@ -3761,6 +3818,61 @@ mod tests {
     }
 
     #[test]
+    fn enlarged_preview_fits_localized_limit_and_direction_errors() -> io::Result<()> {
+        use crate::i18n::{Language, with_language};
+        let owner = PromptTestOwner::create()?;
+        let mut font = OwnedFont::default();
+        font.replace(super::super::menu::create_message_font_at_scale(
+            BASE_DPI, 2.25,
+        ));
+        if font.as_raw().is_null() {
+            return Err(io::Error::other("missing test font"));
+        }
+        let bounds = LayoutRect {
+            width: 480,
+            height: 1000,
+            ..Default::default()
+        };
+        let metrics = PromptFontMetrics {
+            line_height: measured_prompt_text(owner.0, font.as_raw(), "Mg", bounds.width).height,
+            ..Default::default()
+        };
+        for language in [Language::Korean, Language::English, Language::Japanese] {
+            with_language(language, || {
+                let mut layout = calculate_prompt_layout(
+                    BASE_DPI,
+                    metrics,
+                    PromptFields {
+                        value_one: true,
+                        preview: true,
+                        ..Default::default()
+                    },
+                    bounds,
+                );
+                reserve_validation_space(owner.0, font.as_raw(), &mut layout, bounds.height);
+                let preview = layout.preview.unwrap_or_default();
+                for reason in [
+                    crate::i18n::common::Text::ProposalLimit.get(),
+                    Text::DispatchDeleteFromEnd.get(),
+                ] {
+                    let text = native_ui::prompt_preview_invalid(&reason);
+                    let measured =
+                        measured_prompt_text(owner.0, font.as_raw(), &text, preview.width);
+                    assert!(
+                        measured.height > 0 && measured.height <= preview.height,
+                        "{language:?}: {text}"
+                    );
+                }
+                assert!(
+                    preview.bottom() < layout.separator.y
+                        && layout.cancel.bottom() <= bounds.height
+                );
+            });
+        }
+        Ok(())
+    }
+
+    #[test]
     fn native_prompt_refresh_preserves_values_buttons_and_final_palette() -> io::Result<()> {
         let owner = PromptTestOwner::create()?;
         for theme in [
@@ -4349,6 +4461,7 @@ mod tests {
                 label_width: 0,
                 label_height: 0,
                 line_height: 18,
+                ..PromptFontMetrics::default()
             },
             maximum,
         );
@@ -4374,6 +4487,7 @@ mod tests {
                 label_width: 0,
                 label_height: 0,
                 line_height: 36,
+                ..PromptFontMetrics::default()
             },
             LayoutRect {
                 x: 0,
