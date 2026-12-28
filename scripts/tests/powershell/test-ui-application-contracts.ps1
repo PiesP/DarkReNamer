@@ -155,6 +155,12 @@ public static class DarkReNamerAcceptanceNativeOpen {
     }
 }
 public static class DarkReNamerVmAcceptanceNative {
+    public static string VisibleEnding;
+    public static string ReadVisibleApplyEnding(IntPtr edit, IntPtr dialog, uint pid, string document) {
+        if (edit.ToInt64() != 101 || dialog.ToInt64() != 10 || pid != 42 || document != "plan\nrevision")
+            throw new InvalidOperationException("Unexpected Apply preview binding.");
+        return VisibleEnding;
+    }
     public static string CancelMode = "normal";
     public static uint CancelProcessId;
     public static IntPtr FindUniqueDirectChildById(IntPtr main, int id, uint expectedPid) {
@@ -413,22 +419,20 @@ public static class DarkReNamerIconStatusObserver {
         }
         $calls.Add('keyboard')
     }
-    function Get-ObserverVisibleText { param($TextPattern)
-        if ($TextPattern -cne $body.text_pattern) { throw 'Visible tail read targeted another text provider.' }
-        $visible
-    }
     function Save-WindowScreenshot { param($ForegroundObservations, $Window, $Process, $ExpectedSession, $Root, $Leaf, $Label) $Leaf }
     $script:acceptanceForegroundObservations = [Collections.Generic.List[object]]::new()
     $confirmation = [Windows.Automation.AutomationElement]::new()
-    $body = @{ edit = [Windows.Automation.AutomationElement]::new(); text_pattern = 'confirmation-body' }
+    $body = @{ edit = [Windows.Automation.AutomationElement]::new(); text = "plan`r`nrevision" }
+    $body.edit.Current.NativeWindowHandle = 101
     $captures = [Collections.Generic.List[object]]::new()
     $calls = [Collections.Generic.List[string]]::new()
-    $arguments = @{ Confirmation = $confirmation; Application = @{ process = $null }; SessionId = 1;
+    $arguments = @{ Confirmation = $confirmation; Application = @{ process = @{Id=42} }; SessionId = 1;
         Body = $body; ExpectedEnding = '목록 버전: 5'; OutputRoot = 'fixture'; CaptureLeaf = 'bottom.png'; Captures = $captures }
-    $visible = '목록 버전:'
+    [DarkReNamerVmAcceptanceNative]::VisibleEnding = '목록 버전:'
     Assert-Fails { Get-ObserverConfirmationEnd @arguments } 'did not expose the technical ending'
     if ($captures.Count -ne 0) { throw 'Failed Ctrl+End published a success capture.' }
-    $visible = "계획 지문: abcd`n목록 버전: 5"
+    $visible = '목록 버전: 5'
+    [DarkReNamerVmAcceptanceNative]::VisibleEnding = $visible
     $result = Get-ObserverConfirmationEnd @arguments
     if (($calls -join ',') -cne 'focus,keyboard,focus,keyboard' -or
         $captures.Count -ne 1 -or $result.bottom_capture -cne 'bottom.png' -or

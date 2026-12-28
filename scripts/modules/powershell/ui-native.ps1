@@ -1425,6 +1425,41 @@ public static class DarkReNamerVmAcceptanceNative {
         return text.ToString();
     }
 
+    public static string ReadVisibleApplyEnding(IntPtr edit, IntPtr dialog, uint expectedProcessId, string document) {
+        uint processId;
+        StringBuilder className = new StringBuilder(128);
+        if (GetWindowThreadProcessId(edit, out processId) == 0 || processId != expectedProcessId
+            || GetParent(edit) != dialog || GetDlgCtrlID(edit) != 1104
+            || GetClassName(edit, className, className.Capacity) == 0
+            || !String.Equals(className.ToString(), "Edit", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Apply preview edit binding changed.");
+        // The UIA Document provider can reject GetVisibleRanges after scrolling.
+        // Bind native UTF-16 offsets to the complete read-only UIA document.
+        StringBuilder buffer = new StringBuilder(32769);
+        IntPtr result;
+        if (SendMessageTimeoutW(edit, 0x000D, new IntPtr(buffer.Capacity), buffer, 3, 500, out result) == IntPtr.Zero
+            || result.ToInt64() != buffer.Length || buffer.Length == 0)
+            throw new InvalidOperationException("Apply preview text read failed.");
+        string text = buffer.ToString();
+        if (!String.Equals(text.Replace("\r\n", "\n"), document, StringComparison.Ordinal))
+            throw new InvalidOperationException("Native Apply preview differs from its accessible document.");
+        Rect client;
+        if (!GetClientRect(edit, out client)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        int start = text.LastIndexOf('\n') + 1;
+        if (start == 0 || start == text.Length || text.Length - start > 128)
+            throw new InvalidOperationException("Invalid Apply revision line.");
+        for (int index = start; index < text.Length; index++) {
+            // EM_POSFROMCHAR returns two signed client coordinates for a standard Edit.
+            if (SendMessageTimeoutW(edit, 0x00D6, new IntPtr(index), IntPtr.Zero, 3, 500, out result) == IntPtr.Zero)
+                throw new InvalidOperationException("Cannot locate Apply revision text.");
+            int x = unchecked((short)result.ToInt64());
+            int y = unchecked((short)(result.ToInt64() >> 16));
+            if (x < client.Left || y < client.Top || x >= client.Right || y >= client.Bottom)
+                throw new InvalidOperationException("Apply revision text is outside the preview.");
+        }
+        return text.Substring(start);
+    }
+
     public static int[] TryReadScrollBarBounds(IntPtr window, int bar) {
         NativeScrollBarInfo info = new NativeScrollBarInfo {
             Size = (uint)Marshal.SizeOf(typeof(NativeScrollBarInfo)),

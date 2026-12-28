@@ -1695,8 +1695,10 @@ function Get-ObserverConfirmationEnd {
     Send-AcceptanceChord -Process $Application.process -ExpectedSession $SessionId `
         -Modifier 0x11 -VirtualKey 0x23 -Label "$label Ctrl+End" -ExtendedKey
     Start-Sleep -Milliseconds 150
-    $visible = Get-ObserverVisibleText -TextPattern $Body.text_pattern
-    if (-not $visible.EndsWith($ExpectedEnding, [StringComparison]::Ordinal)) {
+    $visible = [DarkReNamerVmAcceptanceNative]::ReadVisibleApplyEnding(
+        [IntPtr]$Body.edit.Current.NativeWindowHandle, [IntPtr]$Confirmation.Current.NativeWindowHandle,
+        [uint32]$Application.process.Id, (Normalize-ObserverText $Body.text))
+    if ($visible -cne $ExpectedEnding) {
         throw 'The expanded confirmation did not expose the technical ending after Ctrl+End.'
     }
     [void]$Captures.Add((Save-WindowScreenshot -ForegroundObservations $script:acceptanceForegroundObservations -Window $Confirmation -Process $Application.process -ExpectedSession $SessionId -Root $OutputRoot -Leaf $CaptureLeaf -Label $label))
