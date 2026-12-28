@@ -280,17 +280,17 @@ jobs:
           "DARKRENAMER_PYTHON=$env:DARKRENAMER_PYTHON" >> $env:GITHUB_ENV
           'PYTHON_JIT=0' >> $env:GITHUB_ENV
 
+      - name: Install pinned Rust toolchain
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && (needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
+        shell: pwsh
+        run: rustup toolchain install
+
       - *stage-lint-preparer
 
       - name: Test tooling
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.verify-python.outcome == 'success' && (needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
         shell: pwsh
         run: ./scripts/test-tooling.ps1 -Platform Windows -Scope $env:TOOLING_TEST_SCOPE
-
-      - name: Install pinned Rust toolchain
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && (needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
-        shell: pwsh
-        run: rustup toolchain install
 
       - name: Validate Windows tests and lints
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && (needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
@@ -317,6 +317,8 @@ jobs:
         run: |
           cargo build --release --locked --package darknamer-app --bin DarkReNamer
           if ($LASTEXITCODE -ne 0) { throw 'The Windows release build failed.' }
+          $env:DARKRENAMER_VERIFY_BUILT_BINARY = '1'
+          ./scripts/test-tooling.ps1 -Id measure-windows-binary
 
       - name: Windows verification not required for this change
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && needs.classify.result == 'success' && needs.classify.outputs.docs_only == 'true' }}

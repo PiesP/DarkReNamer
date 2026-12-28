@@ -811,8 +811,21 @@ second command or asset registry.
 | `run-windows-vm-tests.ps1`, `windows-vm-guest.ps1`, `windows-vm-acceptance.ps1`, `windows-vm-recovery-acceptance.ps1` / PowerShell modules | PowerShell 7.4+; verified checkout or bundle role closure, host transport or guest session | Launch/control bounded native, UI and recovery work, transfer private evidence, and clean owned resources; registered VM/observer tests cover contracts. Windows runtime acceptance still requires the prepared VM. |
 | `run-vm-automated-hosted.ps1` / PowerShell | Hosted Windows validation runner, authenticated candidate metadata and trusted source | Acquires/verifies handoff, invokes campaign and records gate outputs; `run-vm-automated-hosted` tests and `vm-acceptance.yaml` own this path. |
 | `prepare-release-cyclonedx.ps1`, `measure-windows-binary.ps1`, `validate-release-candidate-metadata.ps1`, `validate-release-handoff.ps1` / PowerShell | PowerShell 7.4+; candidate files, exact Git revision or workflow metadata | Write only requested new output, emit digest/measurement/verdict, or fail; release category tests and release workflows cover their callers. Candidate validation does not promote a release. |
-| `write-release-files.ps1` / PowerShell | PowerShell 7.4+ in the release candidate checkout; prepared handoff directory, source SHA, run ID/attempt, temporary root | Measures the prepared PE/PDB/archive, writes metrics and schema-2 handoff, embeds the tracked run instructions in the user ZIP, creates the support ZIP, then checksums only the finalized public ZIPs. The candidate workflow also requests a separate information-only footprint detail and measures a comparison-only combined ZIP outside the handoff. The registered release tests cover source/file binding, archive membership, actual CLI output and failure cleanup. |
+| `binary_measurement/main.rs` and `read-build-binary.ps1` / Rust and PowerShell | Pinned rustc, PowerShell 7.4+, EXE, PDB and optional symbols ZIP | The unprivileged build uses `measure-windows-binary.ps1 -UseBuildVerifier`. Rust validates the file formats and compares the full symbol contents. The adapter supplies a bounded raw DEFLATE stream and the shared writer emits the existing JSON. |
+| `write-release-files.ps1` / PowerShell | Pinned rustc and PowerShell 7.4+ in the release candidate checkout; prepared handoff directory, source SHA, run ID/attempt, temporary root | Measures the prepared PE/PDB/archive, writes metrics and schema-2 handoff, embeds the tracked run instructions in the user ZIP, creates the support ZIP, then checksums only the finalized public ZIPs. The candidate workflow also requests a separate information-only footprint detail and measures a comparison-only combined ZIP outside the handoff. The registered release tests cover source/file binding, archive membership, actual CLI output and failure cleanup. |
 | `get-release-product-notes.ps1` / PowerShell | PowerShell 7.4+; selected source and optional release tag | Reads the non-empty exact-version prepared section in `DISTRIBUTION.md`; candidate preparation checks it and promotion includes it alongside generated channel, provenance and support disclosures. |
+
+The registered `measure-windows-binary` and `write-release-files` suites
+need the selected Rust compiler. Windows CI installs it before running the
+tooling tests. Run both on a clean checkout with the existing tooling runner.
+After a Windows release build, compare both measurement modes on the actual
+EXE and PDB with
+`$env:DARKRENAMER_VERIFY_BUILT_BINARY = '1'` and
+`./scripts/test-tooling.ps1 -Id measure-windows-binary` in a fresh PowerShell session.
+The command creates a temporary symbol archive and checks exact JSON bytes.
+The independent reader needs no compiler. Its ZIP mode uses the adjacent
+`expand-bounded-candidate-archive.ps1` library. Its `-IdentityOnly` mode
+still works from the standalone frozen script on a validation host.
 
 Workflow inline code remains owned by each workflow. The remaining bounded
 blocks have these owners and review triggers:

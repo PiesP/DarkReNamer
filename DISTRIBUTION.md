@@ -248,6 +248,23 @@ dependencies included and development-only dependencies excluded. The metrics
 are information only; the workflow does not apply release size or
 dependency-count thresholds.
 
+The candidate build compiles the standalone measurement verifier from the
+checked-out Rust sources with the selected compiler in a fresh temporary
+directory. It checks the x64 PE32+ sections and RSDS record, MSF 7.00 PDB
+directory and Info stream, and matching GUID and age. The symbol ZIP must
+contain exactly one root `DarkReNamer.pdb`. The build compares the actual
+expanded bytes with the PDB and checks CRC32. A local ZIP64 length reservation
+is accepted only with matching small central sizes. The public package and
+handoff ZIP rules are unchanged.
+
+The writer compares the complete measurement JSON with a second reading by
+the independent PowerShell parser before generating package metadata.
+Both paths use a bounded raw decoder for compressed symbols so that a false
+declared length cannot conceal an extra byte. The handoff, attestation,
+promotion and VM validators retain the compiler-free reader and its SHA-256
+checks. Neither the verifier executable nor its temporary receipts enter the
+handoff. Never execute a validator supplied by a candidate archive.
+
 The candidate workflow also uploads a separate information-only footprint detail
 for 90 days. It records the measured PE section raw and virtual bytes, EXE/PDB/
 symbols ZIP hashes and lengths, source SHA, run/attempt, Rust/LLVM identity,

@@ -21,11 +21,12 @@ function Get-CandidateHandoffNames {
 }
 
 function Get-CandidateArchiveNames {
-    param([ValidateSet('Handoff', 'User', 'Support')][string] $Layout)
+    param([ValidateSet('Handoff', 'User', 'Support', 'Symbols')][string] $Layout)
     switch ($Layout) {
         'Handoff' { @(Get-CandidateHandoffNames) }
         'User' { @('DarkReNamer.exe', 'LICENSE', 'release-handoff.json',
             'RUN.txt', 'THIRD_PARTY_LICENSES.html', 'THIRD_PARTY_NOTICES.md') }
+        'Symbols' { @('DarkReNamer.pdb') }
         'Support' { @('DarkReNamer-debug-symbols.zip', 'DarkReNamer.cdx.json',
             'DISTRIBUTION.md', 'release-handoff.json', 'release-metrics.json') }
     }
@@ -44,17 +45,29 @@ function Read-CandidateBytes {
 }
 
 function Assert-CandidateExtraFields {
-    param([byte[]] $Bytes)
+    param([byte[]] $Bytes, $LocalZip64)
     $offset = 0
+    $foundZip64 = $false
     while ($offset -lt $Bytes.Length) {
         if ($Bytes.Length - $offset -lt 4) { throw 'Malformed candidate ZIP extra field.' }
         $tag = [BitConverter]::ToUInt16($Bytes, $offset)
         $length = [BitConverter]::ToUInt16($Bytes, $offset + 2)
         $offset += 4
-        if ($length -gt $Bytes.Length - $offset -or $tag -in @(1, 0x9901)) {
+        if ($length -gt $Bytes.Length - $offset -or $tag -eq 0x9901) {
             throw 'Unsupported candidate ZIP extra field (ZIP64/encryption or malformed).'
         }
+        if ($tag -eq 1) {
+            if ($null -eq $LocalZip64 -or $foundZip64 -or $length -ne 16 -or
+                [BitConverter]::ToUInt64($Bytes, $offset) -ne [uint64] $LocalZip64.Expanded -or
+                [BitConverter]::ToUInt64($Bytes, $offset + 8) -ne [uint64] $LocalZip64.Compressed) {
+                throw 'Unsupported candidate ZIP extra field (ZIP64/encryption or malformed).'
+            }
+            $foundZip64 = $true
+        }
         $offset += $length
+    }
+    if ($null -ne $LocalZip64 -and -not $foundZip64) {
+        throw 'Candidate ZIP local ZIP64 sizes are missing.'
     }
 }
 
@@ -80,6 +93,9 @@ function Get-BoundedCandidateDirectory {
     $directoryOffset = [long][BitConverter]::ToUInt32($tail, $end + 16)
     $endOffset = $Stream.Length - $tailLength + $end
     $names = @(Get-CandidateArchiveNames -Layout $Layout)
+    if ($Layout -eq 'Symbols' -and $count -ne 1) {
+        throw 'Debug-symbol archive must contain exactly DarkReNamer.pdb at its root.'
+    }
     if ([BitConverter]::ToUInt16($tail, $end + 4) -ne 0 -or
         [BitConverter]::ToUInt16($tail, $end + 6) -ne 0 -or
         [BitConverter]::ToUInt16($tail, $end + 8) -ne $count -or
@@ -109,8 +125,12 @@ function Get-BoundedCandidateDirectory {
             $attributes = [BitConverter]::ToUInt32($header, 38)
             $localOffset = [long][BitConverter]::ToUInt32($header, 42)
             $mode = ($attributes -shr 16) -band 0xf000
+            if ($Layout -eq 'Symbols' -and $expanded -ne $MaximumEntryBytes) {
+                throw 'Debug-symbol archive PDB length does not match PdbPath.'
+            }
             if ([BitConverter]::ToUInt32($header, 0) -ne 0x02014b50 -or
-                $version -gt 20 -or ($flags -band 0xf7f1) -ne 0 -or $method -notin @(0, 8) -or
+                ($version -gt 20 -and ($Layout -ne 'Symbols' -or $version -ne 45)) -or
+                ($flags -band 0xf7f1) -ne 0 -or $method -notin @(0, 8) -or
                 $nameLength -lt 1 -or $nameLength -gt 64 -or $extraLength -gt 1024 -or
                 $commentLength -gt 1024 -or [BitConverter]::ToUInt16($header, 34) -ne 0 -or
                 $mode -notin @(0, 0x8000) -or ($attributes -band 0x410) -ne 0 -or
@@ -125,13 +145,17 @@ function Get-BoundedCandidateDirectory {
             }
             $name = [Text.Encoding]::ASCII.GetString($nameBytes)
             if (-not $allowed.Contains($name) -or -not $seen.Add($name)) {
+                if ($Layout -eq 'Symbols') {
+                    throw 'Debug-symbol archive must contain exactly DarkReNamer.pdb at its root.'
+                }
                 throw 'Candidate ZIP contains an unexpected, colliding or duplicate name.'
             }
             Assert-CandidateExtraFields (Read-CandidateBytes $directory $extraLength)
             $null = Read-CandidateBytes $directory $commentLength
             $total += $expanded
             $entries.Add([pscustomobject]@{
-                Name = $name; Flags = $flags; Method = $method; Crc = [BitConverter]::ToUInt32($header, 16)
+                Name = $name; Version = $version; Flags = $flags; Method = $method
+                Crc = [BitConverter]::ToUInt32($header, 16)
                 Compressed = $compressed; Expanded = $expanded; LocalOffset = $localOffset
             })
         }
@@ -147,10 +171,16 @@ function Get-BoundedCandidateDirectory {
         }
         $Stream.Position = $entry.LocalOffset
         $header = Read-CandidateBytes $Stream 30
+        $localVersion = [BitConverter]::ToUInt16($header, 4)
+        $localCompressed = [BitConverter]::ToUInt32($header, 18)
+        $localExpanded = [BitConverter]::ToUInt32($header, 22)
+        # A streaming writer can reserve ZIP64 lengths in the local header of a small PDB.
+        $localZip64 = $Layout -eq 'Symbols' -and $localVersion -eq 45 -and
+            $localCompressed -eq [uint32]::MaxValue -and $localExpanded -eq [uint32]::MaxValue
         $nameLength = [BitConverter]::ToUInt16($header, 26)
         $extraLength = [BitConverter]::ToUInt16($header, 28)
         if ([BitConverter]::ToUInt32($header, 0) -ne 0x04034b50 -or
-            [BitConverter]::ToUInt16($header, 4) -gt 20 -or
+            (($localVersion -gt 20 -or $entry.Version -gt 20) -and -not $localZip64) -or
             [BitConverter]::ToUInt16($header, 6) -ne $entry.Flags -or
             [BitConverter]::ToUInt16($header, 8) -ne $entry.Method -or
             $nameLength -ne $entry.Name.Length -or $extraLength -gt 1024) {
@@ -159,11 +189,12 @@ function Get-BoundedCandidateDirectory {
         if ([Text.Encoding]::ASCII.GetString((Read-CandidateBytes $Stream $nameLength)) -cne $entry.Name) {
             throw 'Candidate ZIP local name disagrees with its bounded directory.'
         }
-        Assert-CandidateExtraFields (Read-CandidateBytes $Stream $extraLength)
+        $zip64Entry = if ($localZip64) { $entry } else { $null }
+        Assert-CandidateExtraFields (Read-CandidateBytes $Stream $extraLength) -LocalZip64 $zip64Entry
         if (($entry.Flags -band 8) -eq 0 -and
             ([BitConverter]::ToUInt32($header, 14) -ne $entry.Crc -or
-             [BitConverter]::ToUInt32($header, 18) -ne $entry.Compressed -or
-             [BitConverter]::ToUInt32($header, 22) -ne $entry.Expanded)) {
+             (-not $localZip64 -and
+              ($localCompressed -ne $entry.Compressed -or $localExpanded -ne $entry.Expanded)))) {
             throw 'Candidate ZIP local lengths or CRC disagree with its directory.'
         }
         if ($entry.Compressed -gt $directoryOffset - $Stream.Position) {
@@ -187,11 +218,22 @@ namespace DarkReNamer.Tooling {
     public sealed class CandidateSliceStream : Stream {
         private readonly Stream source;
         private readonly long length;
+        private readonly bool strictEnd;
         private long consumed;
-        public CandidateSliceStream(Stream source, long offset, long length) {
+        public CandidateSliceStream(Stream source, long offset, long length)
+            : this(source, offset, length, false) { }
+        public CandidateSliceStream(Stream source, long offset, long length, bool strictEnd) {
             this.source = source;
             this.length = length;
+            this.strictEnd = strictEnd;
             source.Position = offset;
+        }
+        private int BoundedCount(int requested) {
+            int count = (int)Math.Min(requested, length - consumed);
+            if (strictEnd && count == 0 && requested > 0) {
+                throw new InvalidDataException("Candidate ZIP compressed data ended before decompression finished.");
+            }
+            return count;
         }
         public override bool CanRead => true;
         public override bool CanSeek => false;
@@ -199,22 +241,22 @@ namespace DarkReNamer.Tooling {
         public override long Length => length;
         public override long Position { get => consumed; set => throw new NotSupportedException(); }
         public override int Read(byte[] buffer, int offset, int count) {
-            int read = source.Read(buffer, offset, (int)Math.Min(count, length - consumed));
+            int read = source.Read(buffer, offset, BoundedCount(count));
             consumed += read;
             return read;
         }
         public override int Read(Span<byte> buffer) {
-            int read = source.Read(buffer.Slice(0, (int)Math.Min(buffer.Length, length - consumed)));
+            int read = source.Read(buffer.Slice(0, BoundedCount(buffer.Length)));
             consumed += read;
             return read;
         }
         public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token) {
-            int read = await source.ReadAsync(buffer, offset, (int)Math.Min(count, length - consumed), token);
+            int read = await source.ReadAsync(buffer, offset, BoundedCount(count), token);
             consumed += read;
             return read;
         }
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default) {
-            int read = await source.ReadAsync(buffer.Slice(0, (int)Math.Min(buffer.Length, length - consumed)), token);
+            int read = await source.ReadAsync(buffer.Slice(0, BoundedCount(buffer.Length)), token);
             consumed += read;
             return read;
         }

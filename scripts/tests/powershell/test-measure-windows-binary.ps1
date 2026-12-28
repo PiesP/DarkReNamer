@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([switch] $UseBuildVerifier)
 
 . (Join-Path $PSScriptRoot '../support/paths.ps1')
 $toolingTestPaths = Get-ToolingTestPaths
@@ -8,6 +8,7 @@ $toolingScriptsRoot = $toolingTestPaths.ScriptsRoot
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+$options = @{ UseBuildVerifier = $UseBuildVerifier }
 $measurer = Join-Path $toolingScriptsRoot 'measure-windows-binary.ps1'
 if (-not (Test-Path -LiteralPath $measurer -PathType Leaf)) {
     throw "Windows binary measurer is missing: $measurer"
@@ -23,7 +24,7 @@ function Assert-MeasurerFails {
         [Parameter(Mandatory)][string] $OutputPath
     )
     try {
-        & $measurer `
+        & $measurer @options `
             -ExecutablePath $ExecutablePath `
             -PdbPath $PdbPath `
             -DebugSymbolsZipPath $SymbolsPath `
@@ -41,6 +42,34 @@ function Assert-MeasurerFails {
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) "darkrenamer-binary-measurement-$([Guid]::NewGuid())"
 try {
     New-Item -ItemType Directory -Path $testRoot | Out-Null
+    if (-not $UseBuildVerifier -and $env:DARKRENAMER_VERIFY_BUILT_BINARY -ceq '1') {
+        $releaseRoot = Join-Path (Split-Path -Parent $toolingScriptsRoot) 'target/release'
+        $realExe = Join-Path $releaseRoot 'DarkReNamer.exe'
+        $realPdb = Join-Path $releaseRoot 'DarkReNamer.pdb'
+        $realZip = Join-Path $testRoot 'symbols.zip'
+        Compress-Archive -LiteralPath $realPdb -DestinationPath $realZip
+        foreach ($identityOnly in $false, $true) {
+            $arguments = @{ ExecutablePath = $realExe; PdbPath = $realPdb; IdentityOnly = $identityOnly }
+            if (-not $identityOnly) { $arguments.DebugSymbolsZipPath = $realZip }
+            $reference = Join-Path $testRoot "reference-$identityOnly.json"
+            $rust = Join-Path $testRoot "rust-$identityOnly.json"
+            & $measurer @arguments -OutputPath $reference
+            & $measurer @arguments -OutputPath $rust -UseBuildVerifier
+            if ((Get-FileHash -LiteralPath $reference).Hash -cne (Get-FileHash -LiteralPath $rust).Hash) {
+                throw "Built Windows binary measurement differs (IdentityOnly=$identityOnly)."
+            }
+            Write-Host "Built Windows binary measurements match (IdentityOnly=$identityOnly)."
+        }
+    }
+
+    if ($UseBuildVerifier) {
+        $source = Join-Path $toolingScriptsRoot 'binary_measurement/main.rs'
+        $tests = Join-Path $testRoot 'binary-tests.exe'
+        & rustc --edition=2024 -D warnings --test $source -o $tests
+        if ($LASTEXITCODE -ne 0) { throw 'Binary verifier test compilation failed.' }
+        & $tests
+        if ($LASTEXITCODE -ne 0) { throw 'Binary verifier tests failed.' }
+    }
     $executable = Join-Path $testRoot 'DarkReNamer.exe'
     $pdb = Join-Path $testRoot 'DarkReNamer.pdb'
     $symbols = Join-Path $testRoot 'DarkReNamer-debug-symbols.zip'
@@ -49,7 +78,7 @@ try {
     Write-Bytes -Path $pdb -Bytes (New-PdbFixture)
     Compress-Archive -LiteralPath $pdb -DestinationPath $symbols
 
-    & $measurer `
+    & $measurer @options `
         -ExecutablePath $executable `
         -PdbPath $pdb `
         -DebugSymbolsZipPath $symbols `
@@ -57,7 +86,7 @@ try {
     $measurement = Get-Content -LiteralPath $output -Raw | ConvertFrom-Json
     $providerPrefix = 'Microsoft.PowerShell.Core\FileSystem::'
     $providerOutput = Join-Path $testRoot 'provider-measurement.json'
-    & $measurer `
+    & $measurer @options `
         -ExecutablePath ($providerPrefix + $executable) `
         -PdbPath ($providerPrefix + $pdb) `
         -DebugSymbolsZipPath ($providerPrefix + $symbols) `
@@ -97,7 +126,7 @@ try {
     }
 
     $identityOutput = Join-Path $testRoot 'identity.json'
-    & $measurer -ExecutablePath $executable -PdbPath $pdb `
+    & $measurer @options -ExecutablePath $executable -PdbPath $pdb `
         -OutputPath $identityOutput -IdentityOnly
     $identity = Get-Content -LiteralPath $identityOutput -Raw | ConvertFrom-Json
     if ($identity.executable.sha256 -cne $expectedExecutableHash -or
@@ -113,7 +142,7 @@ try {
     Set-UInt16LittleEndian -Bytes $consoleBytes -Offset 0xdc -Value 3
     Write-Bytes -Path $consoleExecutable -Bytes $consoleBytes
     $consoleOutput = Join-Path $testRoot 'console-identity.json'
-    & $measurer -ExecutablePath $consoleExecutable -PdbPath $pdb `
+    & $measurer @options -ExecutablePath $consoleExecutable -PdbPath $pdb `
         -OutputPath $consoleOutput -IdentityOnly
     if ((Get-Content -LiteralPath $consoleOutput -Raw | ConvertFrom-Json).pe.subsystem -cne 'windows-console') {
         throw 'Identity-only measurement rejected the matching console test binary.'
@@ -122,7 +151,7 @@ try {
     $differentIdentityPdb = Join-Path $testRoot 'identity-different.pdb'
     Write-Bytes -Path $differentIdentityPdb -Bytes (New-PdbFixture -Age 2)
     try {
-        & $measurer -ExecutablePath $consoleExecutable -PdbPath $differentIdentityPdb `
+        & $measurer @options -ExecutablePath $consoleExecutable -PdbPath $differentIdentityPdb `
             -OutputPath $mismatchedIdentity -IdentityOnly
         throw 'Identity-only measurement accepted mismatched PE/PDB GUID and age.'
     }
@@ -250,13 +279,40 @@ try {
     Assert-MeasurerFails -ExpectedFragment 'archive PDB length does not match PdbPath' `
         -ExecutablePath $executable -PdbPath $pdb -SymbolsPath $expandedSymbols `
         -OutputPath (Join-Path $testRoot 'expanded.json')
-    foreach ($length in @(128, 64 * 1024)) {
+    foreach ($length in @(128, (64 * 1024))) {
         Write-SymbolArchiveFixture -Path $expandedSymbols -Bytes ([byte[]]::new($length)) `
             -DeclaredLength (Get-Item -LiteralPath $pdb).Length
         Assert-MeasurerFails -ExpectedFragment 'archive expanded PDB' `
             -ExecutablePath $executable -PdbPath $pdb -SymbolsPath $expandedSymbols `
             -OutputPath (Join-Path $testRoot 'forged-length.json')
     }
+
+    # A length-limited decoder can expose just the correct prefix and CRC.
+    $original = [IO.File]::ReadAllBytes($pdb)
+    Write-SymbolArchiveFixture -Path $expandedSymbols -Bytes $original
+    $validArchive = [IO.File]::ReadAllBytes($expandedSymbols)
+    $crc = [BitConverter]::ToUInt32($validArchive, 14)
+    Write-SymbolArchiveFixture -Path $expandedSymbols -Bytes ([byte[]]($original + 42)) -DeclaredLength $original.Length
+    $forged = [IO.File]::ReadAllBytes($expandedSymbols)
+    $central = [BitConverter]::ToUInt32($forged, $forged.Length - 6)
+    Set-UInt32LittleEndian -Bytes $forged -Offset 14 -Value $crc
+    Set-UInt32LittleEndian -Bytes $forged -Offset ($central + 16) -Value $crc
+    Write-Bytes -Path $expandedSymbols -Bytes $forged
+    Assert-MeasurerFails -ExpectedFragment 'expanded PDB exceeds' `
+        -ExecutablePath $executable -PdbPath $pdb -SymbolsPath $expandedSymbols `
+        -OutputPath (Join-Path $testRoot 'forged-prefix.json')
+
+    # Preserve the declared PDB bytes but truncate the final DEFLATE block.
+    $central = [int][BitConverter]::ToUInt32($validArchive, $validArchive.Length - 6)
+    $short = [byte[]]($validArchive[0..($central - 2)] + $validArchive[$central..($validArchive.Length - 1)])
+    $compressed = [BitConverter]::ToUInt32($validArchive, 18) - 1
+    Set-UInt32LittleEndian -Bytes $short -Offset 18 -Value $compressed
+    Set-UInt32LittleEndian -Bytes $short -Offset ($central - 1 + 20) -Value $compressed
+    Set-UInt32LittleEndian -Bytes $short -Offset ($short.Length - 6) -Value ($central - 1)
+    Write-Bytes -Path $expandedSymbols -Bytes $short
+    Assert-MeasurerFails -ExpectedFragment 'compressed data ended' `
+        -ExecutablePath $executable -PdbPath $pdb -SymbolsPath $expandedSymbols `
+        -OutputPath (Join-Path $testRoot 'truncated-deflate.json')
 
     $oversizedPdbStream = [IO.File]::Open(
         $oversizedPdb,
@@ -299,4 +355,7 @@ finally {
     }
 }
 
-Write-Host 'Windows binary measurement tests passed.'
+if (-not $UseBuildVerifier) {
+    & $PSCommandPath -UseBuildVerifier
+}
+Write-Host "Windows binary measurement tests passed (UseBuildVerifier=$UseBuildVerifier)."
