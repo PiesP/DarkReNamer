@@ -54,7 +54,7 @@ pub(crate) use ui_layout::{
     calculate_prompt_layout, calculate_scrollbar_parts, clamp_appearance_dialog_scroll,
     decorative_separator_line, default_column_states, empty_state_safety_copy,
     main_layout_window_count, minimum_main_client_height_with_safety, minimum_main_client_width,
-    recommended_main_client_height_with_safety, scale_system_font_height,
+    recommended_main_client_height_with_safety, scale_for_system_text,
     status_column_width_after_resize,
 };
 pub use ui_layout::{
@@ -1699,21 +1699,21 @@ mod tests {
 
     #[test]
     fn system_text_scale_factor_scales_logfont_height_once() {
-        assert_eq!(scale_system_font_height(-12, 1.0), -12);
-        assert_eq!(scale_system_font_height(-12, 1.5), -18);
-        assert_eq!(scale_system_font_height(-12, 2.25), -27);
-        assert_eq!(scale_system_font_height(-13, 1.25), -16);
-        assert_eq!(scale_system_font_height(-13, 1.5), -20);
-        assert_eq!(scale_system_font_height(scale_dip(-12, 144), 1.5), -27);
+        assert_eq!(scale_for_system_text(-12, 1.0), -12);
+        assert_eq!(scale_for_system_text(-12, 1.5), -18);
+        assert_eq!(scale_for_system_text(-12, 2.25), -27);
+        assert_eq!(scale_for_system_text(-13, 1.25), -16);
+        assert_eq!(scale_for_system_text(-13, 1.5), -20);
+        assert_eq!(scale_for_system_text(scale_dip(-12, 144), 1.5), -27);
     }
 
     #[test]
     fn invalid_system_text_scale_factor_preserves_font_height() {
         for factor in [f64::NAN, f64::NEG_INFINITY, 0.0, 0.99, 2.26, f64::INFINITY] {
-            assert_eq!(scale_system_font_height(-12, factor), -12);
+            assert_eq!(scale_for_system_text(-12, factor), -12);
         }
-        assert_eq!(scale_system_font_height(i32::MAX, 2.25), i32::MAX);
-        assert_eq!(scale_system_font_height(i32::MIN, 2.25), i32::MIN);
+        assert_eq!(scale_for_system_text(i32::MAX, 2.25), i32::MAX);
+        assert_eq!(scale_for_system_text(i32::MIN, 2.25), i32::MIN);
     }
 
     #[test]
@@ -2333,16 +2333,24 @@ mod tests {
         assert!(!unavailable.custom_colors_enabled);
         assert_eq!(semantic_palette(unavailable.theme), None);
         assert_eq!(
-            dwm_frame_action(ResolvedTheme::NativeSystem, false),
+            dwm_frame_action(ResolvedTheme::NativeSystem, false, false),
             DwmFrameAction::None
         );
         assert_eq!(
-            dwm_frame_action(ResolvedTheme::Dark, false),
+            dwm_frame_action(ResolvedTheme::Dark, false, false),
             DwmFrameAction::SetDark(true)
         );
         assert_eq!(
-            dwm_frame_action(ResolvedTheme::NativeSystem, true),
+            dwm_frame_action(ResolvedTheme::NativeSystem, true, false),
             DwmFrameAction::SetDark(false)
+        );
+        assert_eq!(
+            dwm_frame_action(ResolvedTheme::Dark, true, true),
+            DwmFrameAction::SetDark(false)
+        );
+        assert_eq!(
+            dwm_frame_action(ResolvedTheme::NativeSystem, false, true),
+            DwmFrameAction::None
         );
         assert_eq!(theme_from_foreground(245, 245, 245), ResolvedTheme::Dark);
         assert_eq!(theme_from_foreground(24, 24, 24), ResolvedTheme::Light);
@@ -3393,6 +3401,93 @@ mod tests {
                 assert!(rect.width >= 0);
                 assert!(rect.height >= 0);
                 assert!(rect.right() <= layout.status_chrome.outer.right());
+            }
+        }
+    }
+
+    #[test]
+    fn compact_rails_use_only_spare_width_without_changing_density() {
+        for dpi in [96, 120, 144, 168, 192] {
+            let measured = MeasuredFontMetrics {
+                button_text_width: scale_dip(52, dpi),
+                status_column_minimum: scale_dip(146, dpi),
+                ..MeasuredFontMetrics::default()
+            };
+            for preference in [
+                RailDensityPreference::Automatic,
+                RailDensityPreference::Compact,
+            ] {
+                let min_width = minimum_main_client_width(
+                    dpi,
+                    measured,
+                    preference,
+                    measured.status_column_minimum,
+                );
+                let min_height = minimum_main_client_height(dpi, measured, preference);
+                let compact = measured.rail_metrics(RailDensity::Compact, dpi);
+                let tight = calculate_main_layout(min_width, min_height, dpi, measured, preference);
+                assert_eq!(tight.rail_width, compact.rail_width);
+                for extra in 0..=scale_dip(40, dpi) {
+                    let layout = calculate_main_layout(
+                        min_width + extra,
+                        min_height,
+                        dpi,
+                        measured,
+                        preference,
+                    );
+                    assert_eq!(layout.rail_mode, RailMode::Compact);
+                    assert!(layout.list.width >= tight.list.width);
+                    let inset = scale_dip(8, dpi).min(extra / 4);
+                    assert_eq!(layout.rail_width, compact.rail_width + 2 * inset);
+                    for b in layout.left_buttons.iter().chain(&layout.right_buttons) {
+                        assert_eq!(
+                            (b.x, b.width, b.height),
+                            (inset, compact.rail_width, compact.button_height)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn larger_text_reserves_primary_columns_and_keeps_the_prompt_label_on_one_line() {
+        for dpi in [96, 120, 144, 168, 192] {
+            let base = ui_layout::preferred_window_width(dpi, 1.0);
+            assert_eq!(base, scale_dip(960, dpi));
+            assert_eq!(ui_layout::preferred_window_width(dpi, f64::NAN), base);
+            for factor in [1.5, 2.25] {
+                let width = ui_layout::preferred_window_width(dpi, factor);
+                assert!(width > base);
+                let measured = PromptFontMetrics {
+                    label_width: scale_dip(152, dpi),
+                    label_height: scale_dip(36, dpi),
+                    line_height: scale_dip(36, dpi),
+                    ..PromptFontMetrics::default()
+                };
+                let layout = calculate_prompt_layout(
+                    dpi,
+                    measured,
+                    PromptFields {
+                        value_one: true,
+                        ..PromptFields::default()
+                    },
+                    LayoutRect {
+                        width,
+                        height: scale_dip(600, dpi),
+                        ..LayoutRect::default()
+                    },
+                );
+                assert!(
+                    layout
+                        .label_one
+                        .is_some_and(|label| label.width >= measured.label_width)
+                );
+                assert!(
+                    layout
+                        .edit_one
+                        .is_some_and(|edit| edit.width >= scale_dip(275, dpi))
+                );
             }
         }
     }

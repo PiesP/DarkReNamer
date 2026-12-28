@@ -295,9 +295,10 @@ pub(crate) enum DwmFrameAction {
 pub(crate) const fn dwm_frame_action(
     theme: ResolvedTheme,
     dark_frame_requested: bool,
+    remote_session: bool,
 ) -> DwmFrameAction {
     match theme {
-        ResolvedTheme::Dark => DwmFrameAction::SetDark(true),
+        ResolvedTheme::Dark => DwmFrameAction::SetDark(!remote_session),
         ResolvedTheme::Light => DwmFrameAction::SetDark(false),
         ResolvedTheme::NativeSystem if dark_frame_requested => DwmFrameAction::SetDark(false),
         ResolvedTheme::NativeSystem => DwmFrameAction::None,

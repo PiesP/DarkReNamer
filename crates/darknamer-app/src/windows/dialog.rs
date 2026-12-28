@@ -1188,8 +1188,11 @@ fn measure_prompt_font(
     let maximum_title_width = scale_dip(520, state.dpi)
         .min(maximum_client.width.saturating_sub(horizontal_padding))
         .max(1);
-    let maximum_label_width = scale_dip(138, state.dpi)
-        .min(maximum_title_width.saturating_sub(scale_dip(8, state.dpi)) / 3);
+    // Measure against the actual one-third field budget, reserving both
+    // the column gap and the label padding before wrapping long translations.
+    let maximum_label_width = (maximum_title_width.saturating_sub(scale_dip(8, state.dpi)) / 3)
+        .saturating_sub(scale_dip(8, state.dpi))
+        .max(1);
     let title = measured_prompt_text(
         window,
         state.font.as_raw(),
