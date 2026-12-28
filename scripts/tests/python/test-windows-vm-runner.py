@@ -1315,11 +1315,11 @@ class VmRunnerTests(unittest.TestCase):
             observed = vm.verify_virtual_execution_result(
                 self.root, manifest, result, 'ssh', 'a-vm-id', 'b' * 64)
             self.assertEqual(observed['metrics']['verified_files'], 100)
-            row['passed'] = True
-            with self.assertRaisesRegex(ValueError, 'test did not finish'):
-                vm.verify_virtual_execution_result(
-                    self.root, manifest, result, 'ssh', 'a-vm-id', 'b' * 64)
-            row['passed'] = 1
+            for mutation in ({'passed': True}, {'exit_code': False}):
+                with mock.patch.dict(row, mutation), self.assertRaisesRegex(
+                        ValueError, 'test did not finish'):
+                    vm.verify_virtual_execution_result(
+                        self.root, manifest, result, 'ssh', 'a-vm-id', 'b' * 64)
             stdout['bytes'] -= 1
             with self.assertRaisesRegex(ValueError, 'transcript size'):
                 vm.verify_virtual_execution_result(
@@ -1497,6 +1497,20 @@ class VmRunnerTests(unittest.TestCase):
                 'ssh', None, 'a' * 64)
             self.assertEqual(observed['filtered_out'], 3)
             self.assertEqual(observed['scenarios'], 12)
+            extra = self.output_artifact(
+                'extra.stdout.txt', b'test other ... ok\n' + self.refresh_profile_output(v4=True).encode())
+            row = self.result['tests'][0]
+            for target, mutation, error in (
+                    (self.result, {'schema_version': True}, 'selection'),
+                    (row, {'exit_code': False}, 'incomplete'),
+                    (row, {'passed': True}, 'incomplete'),
+                    (row, {'ignored': 0.0}, 'incomplete'),
+                    (row, {'stdout': extra}, 'exact ignored test')):
+                with self.subTest(field=list(mutation)), mock.patch.dict(target, mutation), \
+                        self.assertRaisesRegex(ValueError, error):
+                    vm.verify_refresh_profile_result(
+                        self.root, self.manifest, self.result, 'hidden-visible',
+                        'ssh', None, 'a' * 64)
             original_job = copy.deepcopy(self.result['process_job_cleanup'][0])
             for mutation in ({'pid': 4321},
                              {'process_start_time_utc_ticks': '638975000000000001'},

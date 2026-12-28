@@ -340,6 +340,15 @@ def argument_parser():
     return parser
 
 
+def native_diagnostics(args):
+    # Some verification-only callers supply a partial Namespace.
+    return (getattr(args, 'profile_refresh_stages', False),
+            getattr(args, 'profile_runtime_model', False),
+            getattr(args, 'focused_icon_tests', False),
+            getattr(args, 'focused_refresh_tests', False),
+            getattr(args, 'virtual_execution_count', None) is not None)
+
+
 def parse_arguments(argv=None):
     parser = argument_parser()
     raw_arguments = list(sys.argv[1:] if argv is None else argv)
@@ -360,9 +369,7 @@ def parse_arguments(argv=None):
     args.candidate_mode = all(value is not None for value in candidate_values)
     if args.private_symbol_output is not None and args.candidate_mode:
         parser.error('--private-symbol-output requires source-built mode, not exact-candidate mode.')
-    if sum(bool(value) for value in (args.profile_refresh_stages, args.profile_runtime_model,
-                                      args.focused_icon_tests, args.focused_refresh_tests,
-                                      args.virtual_execution_count is not None)) > 1:
+    if sum(native_diagnostics(args)) > 1:
         parser.error('Only one fixed native diagnostic selector may be used.')
     if args.baseline_repetitions is not None and (
             not (args.profile_refresh_stages or args.profile_runtime_model) or
@@ -376,61 +383,36 @@ def parse_arguments(argv=None):
         parser.error('--focused-icon-case requires --focused-icon-tests.')
     if args.focused_refresh_case and not args.focused_refresh_tests:
         parser.error('--focused-refresh-case requires --focused-refresh-tests.')
-    if args.focused_icon_tests and args.focused_refresh_tests:
-        parser.error('Only one fixed focused native test selector may be used.')
     if (args.virtual_execution_count is None) != (args.virtual_execution_iteration is None):
         parser.error('Virtual execution requires both count and iteration.')
+    fixed_core = (not args.candidate_mode and args.task_kind == 'core' and
+                  args.acceptance_profile_id == V2_PROFILE_ID and not supplied('--test-timeout-seconds'))
+    desktop_requirement = None
     if args.virtual_execution_count is not None:
-        if (args.profile_refresh_stages or args.profile_runtime_model or
-                args.focused_icon_tests or args.focused_refresh_tests or
-                args.native_test_profile or args.candidate_mode or args.task_kind != 'core' or
-                args.acceptance_profile_id != V2_PROFILE_ID or args.prepare_only or
-                supplied('--test-timeout-seconds') or args.expected_vm_id is None):
+        if not fixed_core or args.prepare_only or args.expected_vm_id is None:
             parser.error('Virtual execution requires source-built v2 core mode and exact VM identity.')
         args.test_timeout_seconds = 1200
-    if args.focused_icon_tests or args.focused_refresh_tests:
+    elif args.focused_icon_tests or args.focused_refresh_tests:
         label = 'Focused icon tests' if args.focused_icon_tests else 'Focused refresh tests'
-        if (args.profile_refresh_stages or args.profile_runtime_model or not args.native_test_profile or
-                args.candidate_mode or args.task_kind != 'core' or
-                args.acceptance_profile_id != V2_PROFILE_ID or
-                supplied('--test-timeout-seconds') or args.prepare_only):
+        if not fixed_core or not args.native_test_profile or args.prepare_only:
             parser.error(label + ' require one explicit native profile and source-built v2 core mode.')
-        if (args.desktop_mode != 'rdp' or
-                (supplied('--desktop-scale') and args.desktop_scale != 100) or
-                (supplied('--desktop-width') and args.desktop_width != 1366) or
-                (supplied('--desktop-height') and args.desktop_height != 768)):
-            parser.error(label + ' require the prepared 1366x768 96-DPI RDP desktop.')
-        args.test_timeout_seconds = 600
-        args.desktop_scale = 100
-        args.desktop_width = 1366
-        args.desktop_height = 768
-    if args.profile_refresh_stages:
-        if (args.candidate_mode or args.task_kind != 'core' or
-                args.acceptance_profile_id != V2_PROFILE_ID or supplied('--test-timeout-seconds')):
+        desktop_requirement = label + ' require'
+    elif args.profile_refresh_stages:
+        if not fixed_core:
             parser.error('The refresh diagnostic requires source-built core mode and its fixed timeout.')
-        if (args.desktop_mode != 'rdp' or
-                (supplied('--desktop-scale') and args.desktop_scale != 100) or
-                (supplied('--desktop-width') and args.desktop_width != 1366) or
-                (supplied('--desktop-height') and args.desktop_height != 768)):
-            parser.error('The refresh diagnostic requires the prepared 1366x768 96-DPI RDP desktop.')
-        args.test_timeout_seconds = 600
-        args.desktop_scale = 100
-        args.desktop_width = 1366
-        args.desktop_height = 768
-    if args.profile_runtime_model:
-        if (args.candidate_mode or args.task_kind != 'core' or args.prepare_only or
-                args.acceptance_profile_id != V2_PROFILE_ID or args.expected_vm_id is None or
-                supplied('--test-timeout-seconds')):
+        desktop_requirement = 'The refresh diagnostic requires'
+    elif args.profile_runtime_model:
+        if not fixed_core or args.prepare_only or args.expected_vm_id is None:
             parser.error('Runtime model baseline requires source-built core v2 mode, exact VM identity and its fixed timeout.')
+        desktop_requirement = 'Runtime model baseline requires'
+    if desktop_requirement:
         if (args.desktop_mode != 'rdp' or
                 (supplied('--desktop-scale') and args.desktop_scale != 100) or
                 (supplied('--desktop-width') and args.desktop_width != 1366) or
                 (supplied('--desktop-height') and args.desktop_height != 768)):
-            parser.error('Runtime model baseline requires the prepared 1366x768 96-DPI RDP desktop.')
-        args.test_timeout_seconds = 1200
-        args.desktop_scale = 100
-        args.desktop_width = 1366
-        args.desktop_height = 768
+            parser.error(desktop_requirement + ' the prepared 1366x768 96-DPI RDP desktop.')
+        args.test_timeout_seconds = 1200 if args.profile_runtime_model else 600
+        args.desktop_scale, args.desktop_width, args.desktop_height = 100, 1366, 768
     ui_options = any((
         args.acceptance_manifest is not None,
         args.acceptance_mode is not None,
@@ -484,14 +466,8 @@ def parse_arguments(argv=None):
         parser.error('recovery observer options require --task-kind recovery.')
     if args.task_kind != 'ui' and ui_options:
         parser.error('UI observer options require --task-kind ui.')
-    if args.profile_runtime_model and (ui_options or recovery_options):
-        parser.error('Runtime model baseline does not accept observer options.')
-    if args.profile_refresh_stages and (ui_options or recovery_options or args.prepare_only):
+    if args.profile_refresh_stages and args.prepare_only:
         parser.error('The refresh diagnostic does not accept observer or prepare-only options.')
-    if args.virtual_execution_count is not None and (ui_options or recovery_options):
-        parser.error('Virtual execution does not accept UI or recovery observer options.')
-    if (args.focused_icon_tests or args.focused_refresh_tests) and (ui_options or recovery_options):
-        parser.error('Focused native tests do not accept observer options.')
     if args.candidate_mode:
         if not re.fullmatch(r'[0-9a-f]{40}', args.candidate_source_sha):
             parser.error('--candidate-source-sha must be a lowercase full Git SHA.')
@@ -718,37 +694,37 @@ def controller_task_arguments(root, args, path_converter=str):
     return arguments
 
 
-def controller_invocation(root, args, defaults=None, pwsh=None, desktop_sid=None):
-    script = root / 'run-windows-vm-tests.ps1'
-    expected_bundle_manifest_sha256 = getattr(
-        args, 'expected_bundle_manifest_sha256', None) or sha256(root / 'bundle.json')
-    common = [
-        '-TestTimeoutSeconds', str(args.test_timeout_seconds),
-        '-ExpectedBundleManifestSha256', expected_bundle_manifest_sha256,
-        *controller_task_arguments(root, args),
-    ]
-    if (getattr(args, 'profile_refresh_stages', False) or
-            getattr(args, 'profile_runtime_model', False) or
-            getattr(args, 'focused_icon_tests', False) or
-            getattr(args, 'focused_refresh_tests', False) or
-            getattr(args, 'virtual_execution_count', None) is not None):
-        common += ['-SuiteTimeoutSeconds', str(args.test_timeout_seconds)]
-    if desktop_sid:
-        common += ['-ExpectedDesktopSid', desktop_sid]
-    if args.expected_vm_id:
-        common += ['-ExpectedGuestVmId', args.expected_vm_id]
-    if args.ssh_host:
-        executable = pwsh or require_pwsh74()
-        return [
-            executable, '-NoLogo', '-NoProfile', '-NonInteractive', '-File', str(script),
-            '-BundleRoot', str(root), '-SshHost', args.ssh_host, *common,
-        ]
+def direct_target(root, args, defaults):
     if defaults is None:
         raise ValueError('PowerShell Direct invocation requires Windows host defaults.')
     windows_root = winpath(root)
     if windows_root.startswith('\\\\'):
         raise RuntimeError('PowerShell Direct output must be on a Windows drive, not a WSL network path.')
     helper = args.credential_helper or defaults['helper']
+    return windows_root, helper
+
+
+def controller_invocation(root, args, defaults=None, pwsh=None, desktop_sid=None):
+    script = root / 'run-windows-vm-tests.ps1'
+    expected_bundle_manifest_sha256 = getattr(
+        args, 'expected_bundle_manifest_sha256', None) or sha256(root / 'bundle.json')
+    diagnostic = any(native_diagnostics(args))
+    if args.ssh_host:
+        command = [
+            pwsh or require_pwsh74(), '-NoLogo', '-NoProfile', '-NonInteractive', '-File', str(script),
+            '-BundleRoot', str(root), '-SshHost', args.ssh_host,
+            '-TestTimeoutSeconds', str(args.test_timeout_seconds),
+            '-ExpectedBundleManifestSha256', expected_bundle_manifest_sha256,
+            *controller_task_arguments(root, args),
+        ]
+        if diagnostic:
+            command += ['-SuiteTimeoutSeconds', str(args.test_timeout_seconds)]
+        if desktop_sid:
+            command += ['-ExpectedDesktopSid', desktop_sid]
+        if args.expected_vm_id:
+            command += ['-ExpectedGuestVmId', args.expected_vm_id]
+        return command
+    windows_root, helper = direct_target(root, args, defaults)
     task_arguments = controller_task_arguments(root, args, winpath)
     transport = (
         '& ' + psquote(winpath(script)) + ' -BundleRoot ' + psquote(windows_root)
@@ -756,11 +732,7 @@ def controller_invocation(root, args, defaults=None, pwsh=None, desktop_sid=None
         + (' -ExpectedVmId ' + psquote(args.expected_vm_id) if args.expected_vm_id else '')
         + ' -TestTimeoutSeconds ' + str(args.test_timeout_seconds)
         + (' -SuiteTimeoutSeconds ' + str(args.test_timeout_seconds)
-           if (getattr(args, 'profile_refresh_stages', False) or
-               getattr(args, 'profile_runtime_model', False) or
-               getattr(args, 'focused_icon_tests', False) or
-               getattr(args, 'focused_refresh_tests', False) or
-               getattr(args, 'virtual_execution_count', None) is not None) else '')
+           if diagnostic else '')
         + ''.join(' ' + (value if value.startswith('-') else psquote(value))
                   for value in task_arguments)
         + (' -ExpectedDesktopSid ' + psquote(desktop_sid) if desktop_sid else '')
@@ -1085,13 +1057,9 @@ def ssh_core_invocation(host, args, pwsh, lease, pipes):
 
 
 def direct_core_invocation(host, root, args, defaults, lease):
-    if defaults is None:
-        raise ValueError('PowerShell Direct invocation requires Windows host defaults.')
-    windows_root = winpath(root)
-    if windows_root.startswith('\\\\'):
-        raise RuntimeError('PowerShell Direct output must be on a Windows drive, not a WSL network path.')
+    windows_root, helper = direct_target(root, args, defaults)
     command = [str(host), 'direct-core', '--bundle-root', windows_root,
-               '--vm-name', args.vm_name, '--credential-helper', args.credential_helper or defaults['helper'],
+               '--vm-name', args.vm_name, '--credential-helper', helper,
                '--test-timeout-seconds', str(args.test_timeout_seconds),
                '--expected-desktop-sid', lease['expectedGuestSid'],
                '--manifest', args.expected_bundle_manifest_sha256]
@@ -1106,12 +1074,8 @@ def direct_core_invocation(host, root, args, defaults, lease):
 
 def run_controller(root, args, defaults=None, pwsh=None, *, desktop_host=None):
     output = root if args.task_kind == 'core' else root / 'observer-output'
-    suite_timeout = (args.test_timeout_seconds if (getattr(args, 'profile_refresh_stages', False) or
-                            getattr(args, 'profile_runtime_model', False) or
-                            getattr(args, 'focused_icon_tests', False) or
-                            getattr(args, 'focused_refresh_tests', False) or
-                            getattr(args, 'virtual_execution_count', None) is not None)
-                     else CONTROLLER_SUITE_TIMEOUT_SECONDS)
+    diagnostic = any(native_diagnostics(args))
+    suite_timeout = args.test_timeout_seconds if diagnostic else CONTROLLER_SUITE_TIMEOUT_SECONDS
     native = desktop_host is not None and args.ssh_host
     with native_control_channel(desktop_host, args) if native else nullcontext(()) as pipes:
         def command(lease):
@@ -1128,12 +1092,7 @@ def run_controller(root, args, defaults=None, pwsh=None, *, desktop_host=None):
         )
         if completed.returncode:
             raise subprocess.CalledProcessError(completed.returncode, completed.args)
-    if (desktop and args.task_kind == 'core' and
-            not getattr(args, 'profile_refresh_stages', False) and
-            not getattr(args, 'profile_runtime_model', False) and
-            not getattr(args, 'focused_icon_tests', False) and
-            not getattr(args, 'focused_refresh_tests', False) and
-            getattr(args, 'virtual_execution_count', None) is None):
+    if desktop and args.task_kind == 'core' and not diagnostic:
         result = read_json_strict(root / 'result.json', maximum_bytes=CORE_RESULT_MAXIMUM_BYTES)
         if result.get('gui', {}).get('window_dpi') != desktop['expectedDpi']:
             raise ValueError('Production window DPI differs from the requested RDP scale.')
@@ -3029,6 +2988,34 @@ def verify_refresh_profile_records(output, order, expected_version=None):
     return records
 
 
+def _single_diagnostic_test(root, manifest, result, diagnostic, *, named_row,
+                            selection_error, rows_error, status_error):
+    actual = result.get('diagnostic')
+    if (type(result.get('schema_version')) is not int or result['schema_version'] != 1 or
+            any(result.get(key) != manifest[key] for key in
+                ('source_sha', 'source_state', 'target')) or
+            actual != diagnostic or
+            any(type(actual[key]) is not type(value) for key, value in diagnostic.items()) or
+            result.get('gui') is not None or result.get('status') != 'passed'):
+        raise ValueError(selection_error)
+    rows = result.get('tests')
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise ValueError(rows_error)
+    row = rows[0]
+    binary = manifest['test_binaries'][0]
+    expected = {'exit_code': 0, 'passed': 1, 'failed': 0, 'ignored': 0}
+    if (row.get('file') != binary['file'] or row.get('sha256') != binary['sha256'] or
+            (named_row and row.get('test_name') != diagnostic['test_name']) or
+            row.get('status') != 'passed' or row.get('failure_reason') is not None or
+            row.get('job_cleanup') is not True or
+            any(type(row.get(k)) is not int or row[k] != v for k, v in expected.items())):
+        raise ValueError(status_error)
+    verify_virtual_execution_job(row, result.get('process_job_cleanup'))
+    for record in (binary, manifest['application'], manifest['runner']):
+        checked_artifact(root, record)
+    return row, binary
+
+
 def verify_refresh_profile_result(root, manifest, result, order, transport_kind,
                                   expected_vm_id, profile_sha256):
     if (manifest.get('diagnostic') != {
@@ -3039,66 +3026,71 @@ def verify_refresh_profile_result(root, manifest, result, order, transport_kind,
             len(manifest.get('test_binaries', [])) != 1 or
             manifest['test_binaries'][0].get('name') != 'darknamer_app'):
         raise ValueError('The fixed optimized test bundle is invalid.')
-    if (result.get('schema_version') != 1 or
-            any(result.get(key) != manifest[key] for key in
-                ('source_sha', 'source_state', 'target')) or
-            result.get('diagnostic') != {
-                'kind': 'profile-refresh-stages', 'order': order,
-                'test_name': REFRESH_PROFILE_TEST, 'test_profile': 'release',
-                'record_schema_version': REFRESH_PROFILE_RECORD_SCHEMA_VERSION} or
-            result.get('gui') is not None or result.get('status') != 'passed'):
-        raise ValueError('Refresh result does not match the fixed diagnostic selection.')
-    rows = result.get('tests')
-    if not isinstance(rows, list) or len(rows) != 1:
-        raise ValueError('Refresh result must contain exactly one native test binary.')
-    row = rows[0]
-    binary = manifest['test_binaries'][0]
-    if (row.get('file') != binary['file'] or row.get('sha256') != binary['sha256'] or
-            row.get('status') != 'passed' or row.get('job_cleanup') is not True or
-            row.get('exit_code') != 0 or
-            [row.get(key) for key in ('passed', 'failed', 'ignored')] != [1, 0, 0]):
-        raise ValueError('Refresh native test result is incomplete.')
-    verify_virtual_execution_job(row, result.get('process_job_cleanup'))
-    checked_artifact(root, binary)
-    checked_artifact(root, manifest['application'])
-    checked_artifact(root, manifest['runner'])
-    output_bytes = 0
-    for channel in ('stdout', 'stderr'):
-        record = row.get(channel)
-        if (not isinstance(record, dict) or type(record.get('bytes')) is not int or
-                record['bytes'] < 0 or record['bytes'] > TEST_OUTPUT_CHANNEL_MAXIMUM_BYTES or
-                output_bytes > REFRESH_PROFILE_OUTPUT_MAXIMUM_BYTES - record['bytes']):
-            raise ValueError('Refresh diagnostic output exceeds its bound.')
-        path = checked_artifact(root, record)
-        if path.stat().st_size != record['bytes']:
-            raise ValueError('Refresh diagnostic output size differs from its record.')
-        output_bytes += record['bytes']
-    output = (root / row['stdout']['file']).read_text(encoding='utf-8-sig', errors='replace')
-    summaries = re.findall(
-        r'^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; '
-        r'\d+ measured; (\d+) filtered out;', output, re.MULTILINE)
+    diagnostic = {'kind': 'profile-refresh-stages', 'order': order,
+                  'test_name': REFRESH_PROFILE_TEST, 'test_profile': 'release',
+                  'record_schema_version': REFRESH_PROFILE_RECORD_SCHEMA_VERSION}
+    row, binary = _single_diagnostic_test(
+        root, manifest, result, diagnostic, named_row=False,
+        selection_error='Refresh result does not match the fixed diagnostic selection.',
+        rows_error='Refresh result must contain exactly one native test binary.',
+        status_error='Refresh native test result is incomplete.')
+    output, output_bytes = _checked_native_diagnostic_output(
+        root, row, 0, REFRESH_PROFILE_OUTPUT_MAXIMUM_BYTES,
+        bound_error='Refresh diagnostic output exceeds its bound.',
+        size_error='Refresh diagnostic output size differs from its record.')
+    summaries = _native_libtest_summaries(output)
     if (len(summaries) != 1 or summaries[0][0:4] != ('ok', '1', '0', '0') or
             int(summaries[0][4]) < 1 or
+            re.findall(r'(?m)^test (\S+) \.\.\. ', output) != [REFRESH_PROFILE_TEST] or
             output.count('test ' + REFRESH_PROFILE_TEST + ' ... ') != 1 or
             re.search(r'(?m)^ok\r?$', output) is None):
         raise ValueError('Refresh diagnostic did not execute the exact ignored test.')
     records = verify_refresh_profile_records(
         output, order, expected_version=manifest['diagnostic']['record_schema_version'])
-    transport = result.get('transport')
-    if (not isinstance(transport, dict) or transport.get('task_kind') != 'core' or
-            transport.get('status') != 'collected' or
-            transport.get('guest_cleanup') is not True):
-        raise ValueError('Refresh diagnostic transport did not finish with clean collection.')
-    verify_controller_cleanup(transport.get('raw_cleanup'), profile_id=V2_PROFILE_ID,
-                              profile_sha256=profile_sha256)
-    verify_current_anchor_from_bundle(root, manifest, transport)
-    _verify_v2_result_owned_binding(result, transport)
-    verify_transport_binding(transport, transport_kind, expected_vm_id)
+    _verify_native_diagnostic_transport(
+        root, manifest, result, transport_kind, expected_vm_id, profile_sha256,
+        'Refresh diagnostic transport did not finish with clean collection.')
     return {'order': order, 'status': 'passed', 'test_binary_sha256': binary['sha256'],
             'stdout_sha256': row['stdout']['sha256'],
             'stderr_sha256': row['stderr']['sha256'],
             'filtered_out': int(summaries[0][4]), 'output_bytes': output_bytes,
             'scenarios': len(records)}
+
+
+def _verify_native_diagnostic_transport(root, manifest, result, transport_kind,
+                                        expected_vm_id, profile_sha256, cleanup_error):
+    transport = result.get('transport')
+    if (not isinstance(transport, dict) or transport.get('task_kind') != 'core' or
+            transport.get('status') != 'collected' or
+            transport.get('guest_cleanup') is not True):
+        raise ValueError(cleanup_error)
+    verify_controller_cleanup(transport.get('raw_cleanup'), profile_id=V2_PROFILE_ID,
+                              profile_sha256=profile_sha256)
+    verify_current_anchor_from_bundle(root, manifest, transport)
+    _verify_v2_result_owned_binding(result, transport)
+    verify_transport_binding(transport, transport_kind, expected_vm_id)
+
+
+def _checked_native_diagnostic_output(root, row, output_bytes, output_limit, *,
+                                      bound_error, size_error):
+    for channel in ('stdout', 'stderr'):
+        record = row.get(channel)
+        if (not isinstance(record, dict) or type(record.get('bytes')) is not int or
+                record['bytes'] < 0 or record['bytes'] > TEST_OUTPUT_CHANNEL_MAXIMUM_BYTES or
+                output_bytes > output_limit - record['bytes']):
+            raise ValueError(bound_error)
+        path = checked_artifact(root, record)
+        if path.stat().st_size != record['bytes']:
+            raise ValueError(size_error)
+        output_bytes += record['bytes']
+    output = (root / row['stdout']['file']).read_text(encoding='utf-8-sig', errors='replace')
+    return output, output_bytes
+
+
+def _native_libtest_summaries(output):
+    return re.findall(
+        r'^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; '
+        r'\d+ measured; (\d+) filtered out;', output, re.MULTILINE)
 
 
 def verify_focused_icon_result(root, manifest, result, transport_kind,
@@ -3245,57 +3237,25 @@ def verify_runtime_model_result(root, manifest, result, transport_kind,
             len(manifest.get('test_binaries', [])) != 1 or
             manifest['test_binaries'][0].get('name') != 'darknamer_app'):
         raise ValueError('Runtime model source-built bundle selection is invalid.')
-    if (type(result.get('schema_version')) is not int or result['schema_version'] != 1 or
-            any(result.get(key) != manifest[key] for key in
-                ('source_sha', 'source_state', 'target')) or
-            result.get('diagnostic') != diagnostic or result.get('gui') is not None or
-            result.get('status') != 'passed'):
-        raise ValueError('Runtime model result selection is invalid.')
-    rows = result.get('tests')
-    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
-        raise ValueError('Runtime model requires one exact native test result.')
-    row = rows[0]
-    binary = manifest['test_binaries'][0]
-    if (row.get('file') != binary['file'] or row.get('sha256') != binary['sha256'] or
-            row.get('test_name') != RUNTIME_MODEL_TEST or row.get('status') != 'passed' or
-            row.get('job_cleanup') is not True or type(row.get('exit_code')) is not int or
-            row['exit_code'] != 0 or row.get('failure_reason') is not None or
-            any(type(row.get(key)) is not int for key in ('passed', 'failed', 'ignored')) or
-            [row.get(key) for key in ('passed', 'failed', 'ignored')] != [1, 0, 0]):
-        raise ValueError('Runtime model test status, counts, or binary identity is invalid.')
-    verify_virtual_execution_job(row, result.get('process_job_cleanup'))
-    for record in (binary, manifest['application'], manifest['runner']):
-        checked_artifact(root, record)
-    output_bytes = 0
-    for channel in ('stdout', 'stderr'):
-        record = row.get(channel)
-        if (not isinstance(record, dict) or type(record.get('bytes')) is not int or
-                record['bytes'] < 0 or record['bytes'] > TEST_OUTPUT_CHANNEL_MAXIMUM_BYTES or
-                output_bytes > REFRESH_PROFILE_OUTPUT_MAXIMUM_BYTES - record['bytes']):
-            raise ValueError('Runtime model output is missing or exceeds its bound.')
-        path = checked_artifact(root, record)
-        if path.stat().st_size != record['bytes']:
-            raise ValueError('Runtime model transcript size differs from its record.')
-        output_bytes += record['bytes']
-    output = (root / row['stdout']['file']).read_text(encoding='utf-8-sig', errors='replace')
-    summary = re.findall(
-        r'^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; '
-        r'\d+ measured; (\d+) filtered out;', output, re.MULTILINE)
+    row, binary = _single_diagnostic_test(
+        root, manifest, result, diagnostic, named_row=True,
+        selection_error='Runtime model result selection is invalid.',
+        rows_error='Runtime model requires one exact native test result.',
+        status_error='Runtime model test status, counts, or binary identity is invalid.')
+    output, output_bytes = _checked_native_diagnostic_output(
+        root, row, 0, REFRESH_PROFILE_OUTPUT_MAXIMUM_BYTES,
+        bound_error='Runtime model output is missing or exceeds its bound.',
+        size_error='Runtime model transcript size differs from its record.')
+    summary = _native_libtest_summaries(output)
     names = re.findall(r'(?m)^test (\S+) \.\.\. ', output)
     if (len(summary) != 1 or summary[0][:4] != ('ok', '1', '0', '0') or
             int(summary[0][4]) < 1 or names != [RUNTIME_MODEL_TEST] or
             re.search(r'(?m)^ok\r?$', output) is None):
         raise ValueError('Runtime model did not run the exact ignored test.')
     records = verify_runtime_model_records(output)
-    transport = result.get('transport')
-    if (not isinstance(transport, dict) or transport.get('task_kind') != 'core' or
-            transport.get('status') != 'collected' or transport.get('guest_cleanup') is not True):
-        raise ValueError('Runtime model transport did not finish cleanly.')
-    verify_controller_cleanup(transport.get('raw_cleanup'), profile_id=V2_PROFILE_ID,
-                              profile_sha256=profile_sha256)
-    verify_current_anchor_from_bundle(root, manifest, transport)
-    _verify_v2_result_owned_binding(result, transport)
-    verify_transport_binding(transport, transport_kind, expected_vm_id)
+    _verify_native_diagnostic_transport(
+        root, manifest, result, transport_kind, expected_vm_id, profile_sha256,
+        'Runtime model transport did not finish cleanly.')
     return {'status': 'passed', 'source_sha': manifest['source_sha'],
             'test_binary_sha256': binary['sha256'], 'test_profile': 'release',
             'stdout_file': row['stdout']['file'], 'stdout_sha256': row['stdout']['sha256'],
@@ -3423,27 +3383,11 @@ def verify_virtual_execution_result(root, manifest, result, transport_kind,
             len(manifest.get('test_binaries', [])) != 1 or
             manifest['test_binaries'][0].get('name') != 'rename_windows_backend'):
         raise ValueError('The source-bound virtual execution bundle is invalid.')
-    if (type(result.get('schema_version')) is not int or result['schema_version'] != 1 or
-            any(result.get(key) != manifest[key] for key in
-                ('source_sha', 'source_state', 'target')) or
-            result.get('diagnostic') != diagnostic or result.get('gui') is not None or
-            result.get('status') != 'passed'):
-        raise ValueError('Virtual execution result differs from its fixed selection.')
-    rows = result.get('tests')
-    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
-        raise ValueError('Virtual execution requires one test binary result.')
-    row = rows[0]
-    binary = manifest['test_binaries'][0]
-    if (row.get('file') != binary['file'] or row.get('sha256') != binary['sha256'] or
-            row.get('test_name') != VIRTUAL_EXECUTION_TEST or row.get('status') != 'passed' or
-            row.get('job_cleanup') is not True or row.get('exit_code') != 0 or
-            row.get('failure_reason') is not None or
-            any(type(row.get(key)) is not int for key in ('passed', 'failed', 'ignored')) or
-            [row.get(key) for key in ('passed', 'failed', 'ignored')] != [1, 0, 0]):
-        raise ValueError('Virtual execution test did not finish with clean job ownership.')
-    verify_virtual_execution_job(row, result.get('process_job_cleanup'))
-    for record in (binary, manifest['application'], manifest['runner']):
-        checked_artifact(root, record)
+    row, binary = _single_diagnostic_test(
+        root, manifest, result, diagnostic, named_row=True,
+        selection_error='Virtual execution result differs from its fixed selection.',
+        rows_error='Virtual execution requires one test binary result.',
+        status_error='Virtual execution test did not finish with clean job ownership.')
     total_output = 0
     for channel in ('stdout', 'stderr'):
         record = row.get(channel)
@@ -3456,9 +3400,7 @@ def verify_virtual_execution_result(root, manifest, result, transport_kind,
     if total_output > TEST_OUTPUT_AGGREGATE_MAXIMUM_BYTES:
         raise ValueError('Virtual execution output exceeds its aggregate bound.')
     output = (root / row['stdout']['file']).read_text(encoding='utf-8-sig', errors='replace')
-    summary = re.findall(
-        r'^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; '
-        r'\d+ measured; (\d+) filtered out;', output, re.MULTILINE)
+    summary = _native_libtest_summaries(output)
     names = re.findall(r'(?m)^test (\S+) \.\.\. ', output)
     if (len(summary) != 1 or summary[0][:4] != ('ok', '1', '0', '0') or
             int(summary[0][4]) < 1 or names != [VIRTUAL_EXECUTION_TEST]):
@@ -3466,15 +3408,9 @@ def verify_virtual_execution_result(root, manifest, result, transport_kind,
     metrics = verify_virtual_execution_lines(
         output, source_sha=manifest['source_sha'], count=diagnostic['count'],
         iteration=diagnostic['iteration'])
-    transport = result.get('transport')
-    if (not isinstance(transport, dict) or transport.get('task_kind') != 'core' or
-            transport.get('status') != 'collected' or transport.get('guest_cleanup') is not True):
-        raise ValueError('Virtual execution transport did not finish cleanly.')
-    verify_controller_cleanup(transport.get('raw_cleanup'), profile_id=V2_PROFILE_ID,
-                              profile_sha256=profile_sha256)
-    verify_current_anchor_from_bundle(root, manifest, transport)
-    _verify_v2_result_owned_binding(result, transport)
-    verify_transport_binding(transport, transport_kind, expected_vm_id)
+    _verify_native_diagnostic_transport(
+        root, manifest, result, transport_kind, expected_vm_id, profile_sha256,
+        'Virtual execution transport did not finish cleanly.')
     return {'status': 'passed', 'test_binary_sha256': binary['sha256'],
             'stdout_sha256': row['stdout']['sha256'], 'metrics': metrics}
 
@@ -3525,20 +3461,11 @@ def verify_focused_native_result(root, manifest, result, transport_kind,
                 type(row.get('exit_code')) is not int or
                 any(type(row.get(key)) is not int for key in ('passed', 'failed', 'ignored'))):
             raise ValueError('Focused native test artifact, counts, or job cleanup is invalid.')
-        for channel in ('stdout', 'stderr'):
-            record = row.get(channel)
-            if (not isinstance(record, dict) or type(record.get('bytes')) is not int or
-                    record['bytes'] < 0 or record['bytes'] > TEST_OUTPUT_CHANNEL_MAXIMUM_BYTES or
-                    output_bytes > output_limit - record['bytes']):
-                raise ValueError('Focused native output exceeds its bound.')
-            path = checked_artifact(root, record)
-            if path.stat().st_size != record['bytes']:
-                raise ValueError('Focused native output size differs from its record.')
-            output_bytes += record['bytes']
-        output = (root / row['stdout']['file']).read_text(encoding='utf-8-sig', errors='replace')
-        summaries = re.findall(
-            r'^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; '
-            r'\d+ measured; (\d+) filtered out;', output, re.MULTILINE)
+        output, output_bytes = _checked_native_diagnostic_output(
+            root, row, output_bytes, output_limit,
+            bound_error='Focused native output exceeds its bound.',
+            size_error='Focused native output size differs from its record.')
+        summaries = _native_libtest_summaries(output)
         if len(summaries) != 1:
             raise ValueError('Focused native output has no unique libtest summary.')
         outcome, passed, failed, ignored, filtered = summaries[0]
@@ -3564,15 +3491,9 @@ def verify_focused_native_result(root, manifest, result, transport_kind,
     succeeded = not failed_case and len(rows) == len(expected_names) and result['status'] == 'passed'
     if not succeeded and (not failed_case or result['status'] != 'failed'):
         raise ValueError('Focused native execution did not finish its fixed case inventory.')
-    transport = result.get('transport')
-    if (not isinstance(transport, dict) or transport.get('task_kind') != 'core' or
-            transport.get('status') != 'collected' or transport.get('guest_cleanup') is not True):
-        raise ValueError('Focused native transport did not finish with clean collection.')
-    verify_controller_cleanup(transport.get('raw_cleanup'), profile_id=V2_PROFILE_ID,
-                              profile_sha256=profile_sha256)
-    verify_current_anchor_from_bundle(root, manifest, transport)
-    _verify_v2_result_owned_binding(result, transport)
-    verify_transport_binding(transport, transport_kind, expected_vm_id)
+    _verify_native_diagnostic_transport(
+        root, manifest, result, transport_kind, expected_vm_id, profile_sha256,
+        'Focused native transport did not finish with clean collection.')
     return {'status': 'passed' if succeeded else 'failed', 'passed': passed_total,
             'failed': failed_total, 'filtered_out': filtered_total,
             'test_profile': diagnostic['test_profile'],
@@ -3667,6 +3588,82 @@ def copy_frozen_native_attempt(repo, prepared, attempt, frozen, source_sha, labe
         raise RuntimeError('The copied optimized diagnostic bundle changed.')
 
 
+def _run_native_baseline_attempt(repo, args, prepared, manifest, frozen, symbol_files,
+                                 defaults, pwsh, attempts, attempt, *,
+                                 profile_sha256, repetition, order=None):
+    runtime_model = order is None
+    bundle_sha256 = frozen[Path('bundle.json')]
+    if runtime_model:
+        checkout_label = 'Runtime model baseline checkout'
+        label = 'optimized runtime model baseline repetition ' + str(repetition)
+        record = {'repetition': repetition}
+    else:
+        checkout_label = 'Refresh diagnostic checkout'
+        label = 'optimized refresh diagnostic ' + order
+        args.refresh_profile_order = order
+        args.expected_bundle_manifest_sha256 = bundle_sha256
+        record = {'order': order}
+    record.update(path=str(attempt), status='running',
+                  attempt_started_at_utc=native_baseline_timestamp())
+    if not runtime_model and repetition is not None:
+        record['repetition'] = repetition
+    attempts_path = attempt.parent / 'attempts.json'
+    attempts.append(record)
+    attempts_path.write_text(json.dumps(attempts, indent=2) + '\n')
+
+    def check_symbols():
+        if symbol_files is not None:
+            frozen_private_symbol_files(args.private_symbol_output, manifest,
+                                        bundle_sha256, symbol_files)
+
+    try:
+        copy_frozen_native_attempt(repo, prepared, attempt, frozen,
+                                   manifest['source_sha'], checkout_label)
+        check_symbols()
+        if runtime_model:
+            args.expected_bundle_manifest_sha256 = bundle_sha256
+        record['controller_started_at_utc'] = native_baseline_timestamp()
+        attempts_path.write_text(json.dumps(attempts, indent=2) + '\n')
+        try:
+            run_controller(attempt, args, defaults, pwsh)
+        finally:
+            record['controller_finished_at_utc'] = native_baseline_timestamp()
+        check_symbols()
+        if clean_source_identity(repo, checkout_label)[1] != manifest['source_sha']:
+            raise RuntimeError('Checkout changed during the optimized diagnostic pass.')
+        result = read_json_strict(attempt / 'result.json', CORE_RESULT_MAXIMUM_BYTES)
+        transport_kind = 'ssh' if args.ssh_host else 'powershell_direct'
+        if runtime_model:
+            observed = verify_runtime_model_result(
+                attempt, manifest, result, transport_kind, args.expected_vm_id, profile_sha256)
+            # Retain the verified measurements if the final symbol check fails.
+            (attempt / 'validation-result.json').write_text(json.dumps(observed, indent=2) + '\n')
+            check_symbols()
+            record.update(status='passed', test_binary_sha256=observed['test_binary_sha256'],
+                          stdout_sha256=observed['stdout_sha256'], records=observed['records'])
+        else:
+            record.update(verify_refresh_profile_result(
+                attempt, manifest, result, order, transport_kind, args.expected_vm_id, profile_sha256))
+            check_symbols()
+    except Exception as error:
+        record['status'] = 'failed'
+        record['error_type'] = type(error).__name__
+        record['error_message'] = str(error)[:512]
+        try:
+            check_symbols()
+        except Exception as symbol_error:
+            record['private_symbol_error_type'] = type(symbol_error).__name__
+            record['private_symbol_error_message'] = str(symbol_error)[:512]
+        print('FAIL: ' + label + '; evidence=' + str(attempt) + '; reason=' + str(error),
+              file=sys.stderr, flush=True)
+        return 1
+    finally:
+        record['attempt_finished_at_utc'] = native_baseline_timestamp()
+        attempts_path.write_text(json.dumps(attempts, indent=2) + '\n')
+    print('PASS: ' + label + '; evidence=' + str(attempt), flush=True)
+    return 0
+
+
 def run_runtime_model_repetitions(repo, args, tooling):
     root, defaults, pwsh = prepare_transport(repo, args)
     root = resolve_prepare_output_root(repo, root)
@@ -3698,54 +3695,10 @@ def run_runtime_model_repetitions(repo, args, tooling):
     attempts = []
     for repetition in range(1, 7):
         attempt = root / ('run-%02d' % repetition)
-        record = {'repetition': repetition, 'path': str(attempt), 'status': 'running',
-                  'attempt_started_at_utc': native_baseline_timestamp()}
-        attempts.append(record)
-        (root / 'attempts.json').write_text(json.dumps(attempts, indent=2) + '\n')
-        try:
-            copy_frozen_native_attempt(repo, prepared, attempt, frozen,
-                                       manifest['source_sha'], 'Runtime model baseline checkout')
-            frozen_private_symbol_files(args.private_symbol_output, manifest,
-                                        frozen[Path('bundle.json')], symbol_files)
-            args.expected_bundle_manifest_sha256 = frozen[Path('bundle.json')]
-            record['controller_started_at_utc'] = native_baseline_timestamp()
-            (root / 'attempts.json').write_text(json.dumps(attempts, indent=2) + '\n')
-            try:
-                run_controller(attempt, args, defaults, pwsh)
-            finally:
-                record['controller_finished_at_utc'] = native_baseline_timestamp()
-            frozen_private_symbol_files(args.private_symbol_output, manifest,
-                                        frozen[Path('bundle.json')], symbol_files)
-            if clean_source_identity(repo, 'Runtime model baseline checkout')[1] != manifest['source_sha']:
-                raise RuntimeError('Checkout changed during the optimized diagnostic pass.')
-            result = read_json_strict(attempt / 'result.json', CORE_RESULT_MAXIMUM_BYTES)
-            observed = verify_runtime_model_result(
-                attempt, manifest, result, 'ssh' if args.ssh_host else 'powershell_direct',
-                args.expected_vm_id, profile_sha256)
-            (attempt / 'validation-result.json').write_text(json.dumps(observed, indent=2) + '\n')
-            frozen_private_symbol_files(args.private_symbol_output, manifest,
-                                        frozen[Path('bundle.json')], symbol_files)
-            record.update(status='passed', test_binary_sha256=observed['test_binary_sha256'],
-                          stdout_sha256=observed['stdout_sha256'], records=observed['records'])
-        except Exception as error:
-            record['status'] = 'failed'
-            record['error_type'] = type(error).__name__
-            record['error_message'] = str(error)[:512]
-            try:
-                frozen_private_symbol_files(args.private_symbol_output, manifest,
-                                            frozen[Path('bundle.json')], symbol_files)
-            except Exception as symbol_error:
-                record['private_symbol_error_type'] = type(symbol_error).__name__
-                record['private_symbol_error_message'] = str(symbol_error)[:512]
-            print('FAIL: optimized runtime model baseline repetition ' + str(repetition) +
-                  '; evidence=' + str(attempt) + '; reason=' + str(error),
-                  file=sys.stderr, flush=True)
+        if _run_native_baseline_attempt(
+                repo, args, prepared, manifest, frozen, symbol_files, defaults, pwsh,
+                attempts, attempt, profile_sha256=profile_sha256, repetition=repetition):
             return 1
-        finally:
-            record['attempt_finished_at_utc'] = native_baseline_timestamp()
-            (root / 'attempts.json').write_text(json.dumps(attempts, indent=2) + '\n')
-        print('PASS: optimized runtime model baseline repetition ' + str(repetition) +
-              '; evidence=' + str(attempt), flush=True)
     return 0
 
 
@@ -3797,58 +3750,11 @@ def run_refresh_profile(repo, args, tooling):
         attempt = root / (
             'pass-%02d-%s' % (index, order) if count == 1 else
             'run-%02d-pass-%02d-%s' % (repetition, index, order))
-        args.refresh_profile_order = order
-        args.expected_bundle_manifest_sha256 = frozen[Path('bundle.json')]
-        record = {'order': order, 'path': str(attempt), 'status': 'running',
-                  'attempt_started_at_utc': native_baseline_timestamp()}
-        if count != 1:
-            record['repetition'] = repetition
-        attempts.append(record)
-        (root / 'attempts.json').write_text(json.dumps(attempts, indent=2) + '\n')
-        try:
-            copy_frozen_native_attempt(repo, prepared, attempt, frozen,
-                                       manifest['source_sha'], 'Refresh diagnostic checkout')
-            if symbol_files is not None:
-                frozen_private_symbol_files(args.private_symbol_output, manifest,
-                                            frozen[Path('bundle.json')], symbol_files)
-            record['controller_started_at_utc'] = native_baseline_timestamp()
-            (root / 'attempts.json').write_text(json.dumps(attempts, indent=2) + '\n')
-            try:
-                run_controller(attempt, args, defaults, pwsh)
-            finally:
-                record['controller_finished_at_utc'] = native_baseline_timestamp()
-            if symbol_files is not None:
-                frozen_private_symbol_files(args.private_symbol_output, manifest,
-                                            frozen[Path('bundle.json')], symbol_files)
-            if clean_source_identity(repo, 'Refresh diagnostic checkout')[1] != manifest['source_sha']:
-                raise RuntimeError('Checkout changed during the optimized diagnostic pass.')
-            result = read_json_strict(attempt / 'result.json', CORE_RESULT_MAXIMUM_BYTES)
-            record.update(verify_refresh_profile_result(
-                attempt, manifest, result, order,
-                'ssh' if args.ssh_host else 'powershell_direct', args.expected_vm_id,
-                profile_sha256))
-            if symbol_files is not None:
-                frozen_private_symbol_files(args.private_symbol_output, manifest,
-                                            frozen[Path('bundle.json')], symbol_files)
-        except Exception as error:
-            record['status'] = 'failed'
-            record['error_type'] = type(error).__name__
-            record['error_message'] = str(error)[:512]
-            if symbol_files is not None:
-                try:
-                    frozen_private_symbol_files(args.private_symbol_output, manifest,
-                                                frozen[Path('bundle.json')], symbol_files)
-                except Exception as symbol_error:
-                    record['private_symbol_error_type'] = type(symbol_error).__name__
-                    record['private_symbol_error_message'] = str(symbol_error)[:512]
-            print('FAIL: optimized refresh diagnostic ' + order + '; evidence=' +
-                  str(attempt) + '; reason=' + str(error), file=sys.stderr, flush=True)
+        if _run_native_baseline_attempt(
+                repo, args, prepared, manifest, frozen, symbol_files, defaults, pwsh,
+                attempts, attempt, profile_sha256=profile_sha256,
+                repetition=repetition if count != 1 else None, order=order):
             return 1
-        finally:
-            record['attempt_finished_at_utc'] = native_baseline_timestamp()
-            (root / 'attempts.json').write_text(json.dumps(attempts, indent=2) + '\n')
-        print('PASS: optimized refresh diagnostic ' + order + '; evidence=' + str(attempt),
-              flush=True)
     return 0
 
 

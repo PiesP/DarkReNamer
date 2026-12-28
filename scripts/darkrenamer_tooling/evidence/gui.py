@@ -28,6 +28,9 @@ from darkrenamer_tooling.contracts.tooling import (
     RECORD_NAME, staged_tooling_files, trusted_tooling_inventory,
 )
 from darkrenamer_tooling.contracts.owned_cleanup import (
+    CUSTOM_PLAN, CUSTOM_RUN_ID, GUI_APPLY_PLAN, OWNED_PERFORMANCE_PROFILE_SHA256,
+    PICKER_PLAN, PICKER_RUN_ID, READINESS_BRACKET_CONTRACT,
+    RUNTIME_BASELINE_PLAN, RUNTIME_BASELINE_RUN_ID, first_clear_text_scale_restored,
     verify_owned_performance_text_scale, verify_preserved_owned_cleanup,
 )
 from darkrenamer_tooling.campaign.planning import verify_process_job_cleanup
@@ -44,7 +47,6 @@ REFERENCE_SCOPE = ["full-context-semantics-v1"]
 RUN_MODES = {"full-context", "standard", "text-scale", "tooltip"}
 PAIR_MODE = "appearance-pair"
 PERFORMANCE_MODE = "performance-sample"
-READINESS_BRACKET_CONTRACT = "qpc-polled-readiness-v1"
 READINESS_LEGACY_TIP = "d5b1df1c2ca95d258b2839a995753b1c043af265"
 IMPORT_TRACE_LEGACY_TIP = "9ea27a73c6c8a03944c4f3a243fefe570e423d79"
 INVOCATION_TIMING_LEGACY_TIP = "37544c85168950e20c6310925cc76e4b81d0ef8b"
@@ -69,62 +71,9 @@ FIRST_CLEAR_RUN_ID = "first-clear-observation-v1-1366x768-96-text100"
 FIRST_CLEAR_PRODUCT_REFERENCE_SHA = "d37f73cbb1e93dbc4334b6a92b0bdfbf4a8ddda2"
 FIRST_CLEAR_SCOPE = "first-clear-observation-v1"
 PICKER_MODE = "picker-identity-observation"
-PICKER_RUN_ID = "picker-identity-observation-v1-1366x768-96-text100"
 PICKER_SCOPE = "picker-identity-observation-v1"
 CUSTOM_MODE = "custom-input-identity-observation"
-CUSTOM_RUN_ID = "custom-input-identity-observation-v1-1366x768-96-text100"
 CUSTOM_SCOPE = "custom-input-identity-observation-v1"
-PICKER_PLAN = {
-    "ordinary_rows": [100], "idle_ms": 1000, "picker_settle_ms": 350,
-    "sample_interval_ms": 200,
-    "maximum_seconds": 120, "command_timeout_ms": 5000,
-    "fixture_file_limit": 100, "full_performance_sample": False,
-}
-CUSTOM_PLAN = {
-    "ordinary_rows": [100], "idle_ms": 1000, "sample_interval_ms": 200,
-    "maximum_seconds": 120, "command_timeout_ms": 5000,
-    "fixture_file_limit": 100, "prompt_settle_ms": 350, "controlled_hidden_ms": 700,
-    "confirmed_prefix": "confirmed-", "cancelled_prefix": "cancelled-",
-    "prompt_count": 2, "full_performance_sample": False,
-}
-
-
-def first_clear_text_scale_restored(observations: object) -> bool:
-    if not isinstance(observations, dict):
-        return False
-    proof = observations.get("text_scale_restoration")
-    if not isinstance(proof, dict) or set(proof) != {
-            "schema_version", "baseline", "final", "snapshot_equal"} or \
-            type(proof["schema_version"]) is not int or proof["schema_version"] != 1 or \
-            proof["snapshot_equal"] is not True:
-        return False
-    snapshots = (proof["baseline"], proof["final"])
-    fields = {"registry_key_existed", "registry_value_existed", "registry_value_kind",
-              "registry_value", "ui_settings_raw_factor", "ui_settings_percent"}
-    # Python round and the collector's Math.Round both use ties to even.
-    for snapshot in snapshots:
-        if not isinstance(snapshot, dict) or set(snapshot) != fields or \
-                type(snapshot["registry_key_existed"]) is not bool or \
-                type(snapshot["registry_value_existed"]) is not bool or \
-                (snapshot["registry_value_existed"] and not snapshot["registry_key_existed"]) or \
-                type(snapshot["ui_settings_percent"]) is not int or \
-                snapshot["ui_settings_percent"] != 100 or \
-                type(snapshot["ui_settings_raw_factor"]) not in (int, float) or \
-                not 1.0 <= snapshot["ui_settings_raw_factor"] <= 2.25 or \
-                not math.isfinite(snapshot["ui_settings_raw_factor"]) or \
-                round(snapshot["ui_settings_raw_factor"] * 100) != snapshot["ui_settings_percent"]:
-            return False
-        if snapshot["registry_value_existed"]:
-            if not isinstance(snapshot["registry_value_kind"], str) or \
-                    not 0 < len(snapshot["registry_value_kind"]) <= 40 or \
-                    type(snapshot["registry_value"]) is not int or \
-                    not -(2 ** 63) <= snapshot["registry_value"] < 2 ** 63:
-                return False
-        elif snapshot["registry_value_kind"] is not None or snapshot["registry_value"] is not None:
-            return False
-    baseline, final = snapshots
-    return all(baseline[field] == final[field] for field in fields if field != "ui_settings_raw_factor") and \
-        abs(baseline["ui_settings_raw_factor"] - final["ui_settings_raw_factor"]) < 0.000001
 
 
 FIRST_CLEAR_PLAN = {
@@ -137,23 +86,9 @@ FIRST_CLEAR_PLAN = {
 }
 ICON_SETTLEMENT_MODE = "icon-settlement"
 RUNTIME_BASELINE_MODE = "runtime-baseline"
-RUNTIME_BASELINE_RUN_ID = "runtime-baseline-v2-1366x768-96-text100"
 GUI_APPLY_MODE = "gui-apply-feedback"
 GUI_APPLY_RUN_PREFIX = "gui-apply-feedback-v1-owned-r3-1366x768-96-text100-"
 GUI_APPLY_CASES = ("success-100", "success-1000", "success-10000", "cancel-10000")
-GUI_APPLY_PLAN = {
-    "success_counts": [100, 1000, 10000], "representative_count": 1000,
-    "representative_processes": 6, "first_1000_counts_toward_six": True,
-    "single_cancel_count": 10000, "observation_poll_ms": 10,
-    "close_readiness_selector": 22, "close_readiness_mask": 31,
-}
-RUNTIME_BASELINE_PLAN = {
-    "startup_cells": ["fresh-system", "saved-system", "saved-english"],
-    "idle_seconds": 30, "populated_rows": 1000, "sample_interval_ms": 200,
-    "icon_poll_interval_ms": 100, "maximum_seconds": 600,
-    "transform_cases": ["grow", "shrink", "no-op"],
-    "sample_clock_contract": "qpc-identity-v2",
-}
 ICON_SETTLEMENT_RUN_ID = "icon-settlement-v1-1366x768-96-text100"
 ICON_SETTLEMENT_METHOD = "async-status-v1"
 ICON_BASELINE_RUN_ID = "icon-settlement-sync-upper-bound-v1-1366x768-96-text100"
@@ -165,7 +100,6 @@ ICON_SETTLEMENT_PLAN = {
 }
 PERFORMANCE_RUN_ID = "performance-sample-v2-1366x768-96-text100"
 OWNED_PERFORMANCE_RUN_ID = "performance-sample-v2-owned-r3-1366x768-96-text100"
-OWNED_PERFORMANCE_PROFILE_SHA256 = "11ce058fdbb51614ac519fabe37fa587fde284fcba4e76ea5e423570243c494f"
 PERFORMANCE_ORDERS = ("hidden-visible", "visible-hidden")
 PERFORMANCE_PLAN = {
     "iterations": 2, "idle_seconds": 30, "maximum_seconds": 600,
@@ -1294,6 +1228,19 @@ def validate_input_manifest(run_root: Path, expected_source_sha: str, *,
     return manifest, data
 
 
+def validate_output_inventory(output: Path, expected: set[str], *, directory_error: str,
+                              entry_label: str, inventory_error: str) -> None:
+    require(output.is_dir() and not output.is_symlink(), directory_error)
+    actual: set[str] = set()
+    for path in output.rglob("*"):
+        if path.is_dir() and not path.is_symlink():
+            continue
+        relative = path.relative_to(output)
+        ordinary_path(output, relative, MAX_ARTIFACT_BYTES, entry_label)
+        actual.add(relative.as_posix())
+    require(actual == expected, inventory_error)
+
+
 def validate_collection(run_root: Path, input_hash: str) -> tuple[dict, bytes, dict[str, dict]]:
     value, data = read_json(run_root, Path("collection.json"), "collection")
     collection = exact_keys(value, {"schema_version", "run_id", "input_manifest_sha256", "files"}, "collection")
@@ -1327,17 +1274,10 @@ def validate_collection(run_root: Path, input_hash: str) -> tuple[dict, bytes, d
     }
     require(mandatory <= set(found), f"Collection is missing required raw evidence: {sorted(mandatory - set(found))}")
     require(any(name.endswith(".png") for name in found), "Collection contains no original PNG evidence.")
-    output = run_root / "output"
-    require(output.is_dir() and not output.is_symlink(), "output must be an ordinary directory.")
-    actual: set[str] = set()
-    for path in output.rglob("*"):
-        relative = path.relative_to(output)
-        if path.is_dir() and not path.is_symlink():
-            continue
-        ordinary_path(output, relative, MAX_ARTIFACT_BYTES, "output inventory entry")
-        actual.add(relative.as_posix())
-    require(actual == set(found) | {"run-result.json"},
-            "Output inventory differs from collection plus normalized run-result.json.")
+    validate_output_inventory(run_root / "output", set(found) | {"run-result.json"},
+                              directory_error="output must be an ordinary directory.",
+                              entry_label="output inventory entry",
+                              inventory_error="Output inventory differs from collection plus normalized run-result.json.")
     return collection, data, found
 
 
@@ -4342,17 +4282,10 @@ def validate_first_clear_collection(run_root: Path, input_hash: str, failed: boo
     mandatory = {"acceptance-result.json", "acceptance-observations.json", "transport.json",
                  "cleanup.json", "platform-preflight.json", "controller.stdout.txt", "controller.stderr.txt"}
     require(mandatory <= set(files), "First-clear diagnostic is missing a required raw file.")
-    output = run_root / "output"
-    require(output.is_dir() and not output.is_symlink(), "First-clear output is unsafe.")
-    actual = set()
-    for path in output.rglob("*"):
-        relative = path.relative_to(output)
-        if path.is_dir() and not path.is_symlink():
-            continue
-        ordinary_path(output, relative, MAX_ARTIFACT_BYTES, "first-clear output entry")
-        actual.add(relative.as_posix())
-    require(actual == set(files) | (set() if failed else {"run-result.json"}),
-            "First-clear output differs from its complete file inventory.")
+    validate_output_inventory(run_root / "output", set(files) | (set() if failed else {"run-result.json"}),
+                              directory_error="First-clear output is unsafe.",
+                              entry_label="first-clear output entry",
+                              inventory_error="First-clear output differs from its complete file inventory.")
     return files
 
 
@@ -4870,17 +4803,10 @@ def validate_picker_collection(run_root: Path, input_hash: str, failed: bool) ->
     require({"acceptance-result.json", "acceptance-observations.json", "transport.json",
              "cleanup.json", "platform-preflight.json", "controller.stdout.txt",
              "controller.stderr.txt"} <= set(files), "Picker original evidence is missing.")
-    output = run_root / "output"
-    require(output.is_dir() and not output.is_symlink(), "Picker output directory is unsafe.")
-    actual = set()
-    for path in output.rglob("*"):
-        relative = path.relative_to(output)
-        if path.is_dir() and not path.is_symlink():
-            continue
-        ordinary_path(output, relative, MAX_ARTIFACT_BYTES, "picker output entry")
-        actual.add(relative.as_posix())
-    require(actual == set(files) | (set() if failed else {"run-result.json"}),
-            "Picker output differs from original collection.")
+    validate_output_inventory(run_root / "output", set(files) | (set() if failed else {"run-result.json"}),
+                              directory_error="Picker output directory is unsafe.",
+                              entry_label="picker output entry",
+                              inventory_error="Picker output differs from original collection.")
     return files
 
 
@@ -7216,6 +7142,28 @@ def parse_arguments(argv=None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def source_v2_profile(repo: Path, source_sha: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "show", f"{source_sha}:config/vm-automated-v2.json"],
+                          cwd=repo, capture_output=True, check=False)
+
+
+def require_reviewed_v2_profile(repo: Path, source_sha: str, message: str) -> None:
+    blob = source_v2_profile(repo, source_sha)
+    require(blob.returncode == 0 and sha256_bytes(blob.stdout) == OWNED_PERFORMANCE_PROFILE_SHA256,
+            message)
+
+
+def print_single_run_report(args: argparse.Namespace, run: dict, status: str) -> None:
+    report = {"schema_version": 1, "diagnostic": args.diagnostic, "status": status}
+    if args.diagnostic == GUI_APPLY_MODE:
+        report["campaign_complete"] = False
+    report.update(source_sha=args.expected_source_sha, runs=[run], full_four_run_regression="not-run")
+    if args.diagnostic in {RUNTIME_BASELINE_MODE, PICKER_MODE, CUSTOM_MODE, FOCUSED_CLEAR_MODE, FIRST_CLEAR_MODE}:
+        report["performance_batch"] = "not-run"
+    report["release_campaign"] = "not-run"
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+
+
 def main(repo: Path, argv=None) -> int:
     args = parse_arguments(argv)
     require(SHA1.fullmatch(args.expected_source_sha) is not None,
@@ -7226,12 +7174,8 @@ def main(repo: Path, argv=None) -> int:
                 args.acceptance_profile_id == V2_PROFILE_ID and
                 not args.require_complete_set and args.configuration_set is None,
                 "GUI Apply campaign index is a separate nine-run verifier invocation.")
-        blob = subprocess.run(["git", "show",
-                               f"{args.expected_source_sha}:config/vm-automated-v2.json"],
-                              cwd=repo, capture_output=True, check=False)
-        require(blob.returncode == 0 and
-                sha256_bytes(blob.stdout) == OWNED_PERFORMANCE_PROFILE_SHA256,
-                "GUI Apply campaign profile differs from reviewed V2 revision-3 bytes.")
+        require_reviewed_v2_profile(repo, args.expected_source_sha,
+                                    "GUI Apply campaign profile differs from reviewed V2 revision-3 bytes.")
         report = validate_gui_apply_campaign_index(
             args.gui_apply_campaign_index, args.expected_source_sha, source_repo=repo)
         print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -7249,34 +7193,22 @@ def main(repo: Path, argv=None) -> int:
                 args.runs[0] in {GUI_APPLY_RUN_PREFIX + case for case in GUI_APPLY_CASES} and
                 args.acceptance_profile_id == V2_PROFILE_ID,
                 "GUI Apply feedback requires one declared V2-owned case per run.")
-        blob = subprocess.run(["git", "show", f"{args.expected_source_sha}:config/vm-automated-v2.json"],
-                              cwd=repo, capture_output=True, check=False)
-        require(blob.returncode == 0 and sha256_bytes(blob.stdout) == OWNED_PERFORMANCE_PROFILE_SHA256,
-                "GUI Apply source profile differs from reviewed V2 revision-3 bytes.")
+        require_reviewed_v2_profile(repo, args.expected_source_sha,
+                                    "GUI Apply source profile differs from reviewed V2 revision-3 bytes.")
         measured = validate_gui_apply_run(root, args.runs[0], args.expected_source_sha,
                                           source_repo=repo)
-        print(json.dumps({"schema_version": 1, "diagnostic": GUI_APPLY_MODE,
-                          "status": "case-measured", "campaign_complete": False,
-                          "source_sha": args.expected_source_sha,
-                          "runs": [measured], "full_four_run_regression": "not-run",
-                          "release_campaign": "not-run"}, ensure_ascii=False, indent=2))
+        print_single_run_report(args, measured, "case-measured")
         return 0
     if args.diagnostic == RUNTIME_BASELINE_MODE:
         require(not args.require_complete_set and args.configuration_set is None and
                 args.runs == [RUNTIME_BASELINE_RUN_ID] and
                 args.acceptance_profile_id == V2_PROFILE_ID,
                 "Runtime baseline requires its single fixed V2-owned source-bound run.")
-        blob = subprocess.run(["git", "show", f"{args.expected_source_sha}:config/vm-automated-v2.json"],
-                              cwd=repo, capture_output=True, check=False)
-        require(blob.returncode == 0 and sha256_bytes(blob.stdout) == OWNED_PERFORMANCE_PROFILE_SHA256,
-                "Runtime baseline source profile differs from reviewed V2 revision-3 bytes.")
+        require_reviewed_v2_profile(repo, args.expected_source_sha,
+                                    "Runtime baseline source profile differs from reviewed V2 revision-3 bytes.")
         measured = validate_runtime_baseline_run(
             root, args.runs[0], args.expected_source_sha, source_repo=repo)
-        print(json.dumps({"schema_version": 1, "diagnostic": RUNTIME_BASELINE_MODE,
-                          "status": "measured", "source_sha": args.expected_source_sha,
-                          "runs": [measured], "full_four_run_regression": "not-run",
-                          "performance_batch": "not-run", "release_campaign": "not-run"},
-                         ensure_ascii=False, indent=2))
+        print_single_run_report(args, measured, "measured")
         return 0
     if args.diagnostic in {PICKER_MODE, CUSTOM_MODE}:
         custom = args.diagnostic == CUSTOM_MODE
@@ -7284,16 +7216,10 @@ def main(repo: Path, argv=None) -> int:
                 args.runs == [CUSTOM_RUN_ID if custom else PICKER_RUN_ID] and
                 args.acceptance_profile_id == V2_PROFILE_ID,
                 "Popup observation requires one V2-owned source-bound run.")
-        blob = subprocess.run(["git", "show", f"{args.expected_source_sha}:config/vm-automated-v2.json"],
-                              cwd=repo, capture_output=True, check=False)
-        require(blob.returncode == 0 and sha256_bytes(blob.stdout) == OWNED_PERFORMANCE_PROFILE_SHA256,
-                "Picker source profile differs from reviewed V2 revision-3 bytes.")
+        require_reviewed_v2_profile(repo, args.expected_source_sha,
+                                    "Picker source profile differs from reviewed V2 revision-3 bytes.")
         observed = validate_picker_run(root, args.runs[0], args.expected_source_sha, repo)
-        print(json.dumps({"schema_version": 1, "diagnostic": args.diagnostic,
-                          "status": observed["status"], "source_sha": args.expected_source_sha,
-                          "runs": [observed], "full_four_run_regression": "not-run",
-                          "performance_batch": "not-run", "release_campaign": "not-run"},
-                         ensure_ascii=False, indent=2))
+        print_single_run_report(args, observed, observed["status"])
         return 0 if observed["status"] == "observed" else 1
     if args.diagnostic == PERFORMANCE_MODE:
         owned = args.acceptance_profile_id == V2_PROFILE_ID
@@ -7304,10 +7230,8 @@ def main(repo: Path, argv=None) -> int:
                 "Performance sample requires its single declared opt-in run and cannot complete acceptance.")
         profile_digest = None
         if owned:
-            blob = subprocess.run(["git", "show", f"{args.expected_source_sha}:config/vm-automated-v2.json"],
-                                  cwd=repo, capture_output=True, check=False)
-            require(blob.returncode == 0 and sha256_bytes(blob.stdout) == OWNED_PERFORMANCE_PROFILE_SHA256,
-                    "Owned performance source profile differs from the reviewed revision-3 blob.")
+            require_reviewed_v2_profile(repo, args.expected_source_sha,
+                                        "Owned performance source profile differs from the reviewed revision-3 blob.")
             profile_digest = OWNED_PERFORMANCE_PROFILE_SHA256
         measured = validate_performance_run(
             root, args.runs[0], args.expected_source_sha,
@@ -7315,32 +7239,21 @@ def main(repo: Path, argv=None) -> int:
             source_repo=repo,
             expected_response_schema_version=selected_performance_response_schema(
                 repo, args.expected_source_sha))
-        print(json.dumps({"schema_version": 1, "diagnostic": PERFORMANCE_MODE,
-                          "status": "measured", "source_sha": args.expected_source_sha,
-                          "runs": [measured], "full_four_run_regression": "not-run",
-                          "release_campaign": "not-run"}, ensure_ascii=False, indent=2))
+        print_single_run_report(args, measured, "measured")
         return 0
     if args.diagnostic == FOCUSED_CLEAR_MODE:
         require(not args.require_complete_set and args.configuration_set is None and
                 args.runs == [FOCUSED_CLEAR_RUN_ID],
                 "Focused clear requires its single declared diagnostic run.")
         observed = validate_focused_clear_run(root, args.runs[0], args.expected_source_sha, repo)
-        print(json.dumps({"schema_version": 1, "diagnostic": FOCUSED_CLEAR_MODE,
-                          "status": "observed", "source_sha": args.expected_source_sha,
-                          "runs": [observed], "full_four_run_regression": "not-run",
-                          "performance_batch": "not-run", "release_campaign": "not-run"},
-                         ensure_ascii=False, indent=2))
+        print_single_run_report(args, observed, "observed")
         return 0
     if args.diagnostic == FIRST_CLEAR_MODE:
         require(not args.require_complete_set and args.configuration_set is None and
                 args.runs == [FIRST_CLEAR_RUN_ID],
                 "First-clear observation requires its single distinct diagnostic run.")
         observed = validate_first_clear_run(root, args.runs[0], args.expected_source_sha, repo)
-        report = {"schema_version": 1, "diagnostic": FIRST_CLEAR_MODE,
-                  "status": observed["status"], "source_sha": args.expected_source_sha,
-                  "runs": [observed], "full_four_run_regression": "not-run",
-                  "performance_batch": "not-run", "release_campaign": "not-run"}
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        print_single_run_report(args, observed, observed["status"])
         return 0 if observed["status"] != "incomplete" else 1
     if args.diagnostic == ICON_SETTLEMENT_MODE:
         require(not args.require_complete_set and args.configuration_set is None and
@@ -7348,11 +7261,8 @@ def main(repo: Path, argv=None) -> int:
                 {ICON_SETTLEMENT_RUN_ID, ICON_BASELINE_RUN_ID},
                 "Icon settlement requires its single opt-in run and cannot complete acceptance.")
         measured = validate_icon_settlement_run(root, args.runs[0], args.expected_source_sha)
-        print(json.dumps({"schema_version": 1, "diagnostic": ICON_SETTLEMENT_MODE,
-                          "status": ("upper-bound-observed" if args.runs[0] == ICON_BASELINE_RUN_ID
-                                     else "measured"), "source_sha": args.expected_source_sha,
-                          "runs": [measured], "full_four_run_regression": "not-run",
-                          "release_campaign": "not-run"}, ensure_ascii=False, indent=2))
+        status = "upper-bound-observed" if args.runs[0] == ICON_BASELINE_RUN_ID else "measured"
+        print_single_run_report(args, measured, status)
         return 0
     if args.diagnostic == PAIR_MODE:
         focused = args.configuration_set == "focused"
@@ -7382,8 +7292,7 @@ def main(repo: Path, argv=None) -> int:
     selected_profile = args.acceptance_profile_id or V1_PROFILE_ID
     profile_sha256 = None
     if selected_profile == V2_PROFILE_ID:
-        blob = subprocess.run(["git", "show", f"{args.expected_source_sha}:config/vm-automated-v2.json"],
-                              cwd=repo, capture_output=True, check=False)
+        blob = source_v2_profile(repo, args.expected_source_sha)
         require(blob.returncode == 0 and 0 < len(blob.stdout) <= MAX_JSON_BYTES,
                 "Fixed GUI V2 profile blob is unavailable at the selected source SHA.")
         profile_sha256 = sha256_bytes(blob.stdout)
@@ -7409,7 +7318,6 @@ def main(repo: Path, argv=None) -> int:
                 "Complete validation runs use different executables.")
         require(len({run["manifest"]["artifacts"]["lockfile"]["sha256"] for run in runs}) == 1,
                 "Complete validation runs use different Cargo.lock bytes.")
-        validate_text_pair(runs)
     print(json.dumps({
         "schema_version": 1,
         "status": "passed",

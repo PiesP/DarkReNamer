@@ -1255,7 +1255,7 @@ try {
         try {
             foreach ($source in @(
                 @{ Leaf = 'controller-entry.psm1'; Polls = 3 },
-                @{ Leaf = 'controller-rescue.ps1'; Polls = 2 }
+                @{ Leaf = 'controller-rescue.ps1'; Polls = 1 }
             )) {
                 $path = Join-Path (Get-ToolingTestPaths).ScriptsRoot ('modules/powershell/' + $source.Leaf)
                 $tokens = $null; $errors = $null
@@ -1270,8 +1270,11 @@ try {
                     throw "Expected $($source.Polls) task polls in $($source.Leaf)."
                 }
                 foreach ($poll in $polls) {
-                    $arguments = @($root, 'missing-terminal-result')
-                    if ($poll.ScriptBlock.ParamBlock.Parameters.Count -eq 4) { $arguments += @(1024, 100) }
+                    $arguments = @('missing-terminal-result', 'text-scale-rescue-result.json')
+                    if ($source.Leaf -ceq 'controller-entry.psm1') {
+                        $arguments = @($root, 'missing-terminal-result')
+                        if ($poll.ScriptBlock.ParamBlock.Parameters.Count -eq 4) { $arguments += @(1024, 100) }
+                    }
                     foreach ($terminalResult in @($null, [uint32]0)) {
                         $probe = [pscustomobject]@{ reads = 0 }
                         $observed = & ($poll.ScriptBlock.GetScriptBlock()) @arguments
@@ -1801,31 +1804,43 @@ try {
             }
             $script:DrVmV2RescueAttempts = 0
             $script:DrVmV2RescueExecutions = [Collections.Generic.List[object]]::new()
-            $probe = [pscustomobject]@{
-                registered=$false;started=$false;polls=0;copies=0;sleeps=0;clock_reads=0
-                mode='v2-passed';arguments='';result_leaf='';observer_path='';bundle_path='';input_sha256=''
+            foreach ($kind in @('text-scale', 'high-contrast')) {
+                $probe = [pscustomobject]@{
+                    registered=$false;started=$false;polls=0;copies=0;sleeps=0;clock_reads=0
+                    mode='v2-passed';arguments='';result_leaf='';observer_path='';bundle_path='';input_sha256=''
+                }
+                $name = "rescue-v2-$kind"
+                $trusted = Join-Path (Join-Path $env:ProgramData 'DarkReNamerVmRuns') ($name + '-trusted')
+                $out = Join-Path $trusted 'out'
+                [void](New-Item -ItemType Directory -Path $out -Force)
+                $observer = Join-Path $trusted 'windows-vm-acceptance.ps1'
+                [IO.File]::WriteAllText($observer,'source-bound observer fixture')
+                $snapshotLeaf = if ($kind -ceq 'text-scale') { 'text-scale-snapshot.json' } else { 'high-contrast-restore.json' }
+                [IO.File]::WriteAllText((Join-Path $out $snapshotLeaf),'{}')
+                $hostOut = Join-Path $root "rescue-host-v2-$kind"
+                [void](New-Item -ItemType Directory -Path $hostOut)
+                $arguments = @{
+                    Session=$session;GuestRoot=(Join-Path $root 'rescue-guest');DesktopSid='fixture-sid'
+                    DesktopSessionId=7;TaskName=$name;TestTimeoutSeconds=60;SuiteTimeoutSeconds=120
+                    ObserverSha256=(Get-LowerSha256 -Path $observer)
+                    BundleRecords=@([pscustomobject]@{file='fixture';sha256=('a' * 64)})
+                    HostOutputRoot=$hostOut;AcceptanceProfileId='vm-automated-v2-owned-resources'
+                    EngineEvidence=[pscustomobject]@{version='7.4.0';edition='Core';effective_policy='RemoteSigned'}
+                }
+                if ($kind -ceq 'text-scale') {
+                    Invoke-AcceptanceTextScaleRescue @arguments -InputManifestSha256 ('c' * 64) -Appearance system
+                }
+                else { Invoke-AcceptanceHighContrastRescue @arguments }
+                $receipt = $script:DrVmV2RescueExecutions[$script:DrVmV2RescueExecutions.Count - 1]
+                $resultLeaf = "$kind-rescue-result.json"
+                if ($receipt.kind -cne $kind -or $receipt.result_file -cne $resultLeaf -or
+                    $receipt.result_sha256 -cne (Get-LowerSha256 -Path (Join-Path $hostOut $resultLeaf)) -or
+                    $receipt.task_execution.observer_lifecycle.pid -ne 901) {
+                    throw 'V2 rescue lost its separate task execution receipt.'
+                }
             }
-            $name = 'rescue-v2-text-scale'
-            $trusted = Join-Path (Join-Path $env:ProgramData 'DarkReNamerVmRuns') ($name + '-trusted')
-            $out = Join-Path $trusted 'out'
-            [void](New-Item -ItemType Directory -Path $out -Force)
-            $observer = Join-Path $trusted 'windows-vm-acceptance.ps1'
-            [IO.File]::WriteAllText($observer,'source-bound observer fixture')
-            [IO.File]::WriteAllText((Join-Path $out 'text-scale-snapshot.json'),'{}')
-            $hostOut = Join-Path $root 'rescue-host-v2'
-            [void](New-Item -ItemType Directory -Path $hostOut)
-            Invoke-AcceptanceTextScaleRescue -Session $session -GuestRoot (Join-Path $root 'rescue-guest') `
-                -DesktopSid 'fixture-sid' -DesktopSessionId 7 -TaskName $name -TestTimeoutSeconds 60 `
-                -SuiteTimeoutSeconds 120 -ObserverSha256 (Get-LowerSha256 -Path $observer) `
-                -BundleRecords @([pscustomobject]@{file='fixture';sha256=('a' * 64)}) `
-                -InputManifestSha256 ('c' * 64) -Appearance system -HostOutputRoot $hostOut `
-                -AcceptanceProfileId vm-automated-v2-owned-resources `
-                -EngineEvidence ([pscustomobject]@{version='7.4.0';edition='Core';effective_policy='RemoteSigned'})
-            if ($script:DrVmV2RescueAttempts -ne 1 -or
-                $script:DrVmV2RescueExecutions.Count -ne 1 -or
-                $script:DrVmV2RescueExecutions[0].kind -cne 'text-scale' -or
-                $script:DrVmV2RescueExecutions[0].task_execution.observer_lifecycle.pid -ne 901) {
-                throw 'V2 rescue lost its separate task execution receipt.'
+            if ($script:DrVmV2RescueAttempts -ne 2 -or $script:DrVmV2RescueExecutions.Count -ne 2) {
+                throw 'V2 rescue attempts and receipts must cover both rescue kinds.'
             }
             if ($runspace.RunspaceStateInfo.State -ne [Management.Automation.Runspaces.RunspaceState]::BeforeOpen) {
                 throw 'The rescue fixture unexpectedly opened a remote session.'

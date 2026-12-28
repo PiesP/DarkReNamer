@@ -992,12 +992,13 @@ python3 scripts/update-tooling-bundle.py
 python3 scripts/update-tooling-bundle.py --check
 ```
 
-The four PowerShell `.ps1.in` entrypoint templates retain their own public
-parameters and workload flow. Their repeated pre-verification helpers come from
-`scripts/powershell-bootstrap-helpers.ps1.in`; the three guest-side wrappers also
-share `scripts/powershell-verified-tooling-initializer.ps1.in`. The host
-initializer remains in its template because it verifies a fixed loader path and
-accepts multiple roles. The generator rejects unregistered implementation files;
+The five PowerShell entrypoint templates retain their own public parameters.
+The generator binds each wrapper to a fixed command and ordered module list.
+All five use `scripts/powershell-bootstrap-helpers.ps1.in`. Both host commands
+use `scripts/powershell-controller-body.ps1.in` with its fixed loader path and
+multiple roles. The three guest commands use `scripts/powershell-observer-body.ps1.in`
+and `scripts/powershell-verified-tooling-initializer.ps1.in`.
+The generator rejects unregistered implementation files;
 it does not discover new executable roles. Run the tooling gate after refreshing pins. Tooling checks
 exercise closure rejection and command compatibility; native execution and the
 source-bound VM campaign remain separate validation steps below.
