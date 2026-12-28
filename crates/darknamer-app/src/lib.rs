@@ -3013,6 +3013,7 @@ mod tests {
             empty_safety_wrapped_height: 0,
             drop_overlay_text_width: 420,
             drop_overlay_text_height: 34,
+            status_column_minimum: 146,
         };
 
         let compact = measured.rail_metrics(RailDensity::Compact, 96);
@@ -3392,6 +3393,65 @@ mod tests {
                 assert!(rect.width >= 0);
                 assert!(rect.height >= 0);
                 assert!(rect.right() <= layout.status_chrome.outer.right());
+            }
+        }
+    }
+
+    #[test]
+    fn comfortable_workspace_spends_only_surplus_space_on_insets() {
+        let preference = RailDensityPreference::Automatic;
+        for dpi in [96, 120, 144, 168, 192] {
+            let measured = MeasuredFontMetrics {
+                button_text_width: scale_dip(52, dpi),
+                button_text_height: scale_dip(30, dpi),
+                status_column_minimum: scale_dip(146, dpi),
+                ..MeasuredFontMetrics::default()
+            };
+            let width = minimum_main_client_width(
+                dpi,
+                measured,
+                preference,
+                measured.status_column_minimum,
+            );
+            let height = recommended_main_client_height(dpi, measured, preference);
+            let tight = calculate_main_layout(width, height, dpi, measured, preference);
+            let metrics = measured.rail_metrics(RailDensity::Comfortable, dpi);
+            assert_eq!(tight.rail_width, metrics.rail_width);
+            assert_eq!(tight.left_buttons[0].y, 0);
+            let large = calculate_main_layout(
+                scale_dip(960, dpi),
+                scale_dip(540, dpi),
+                dpi,
+                measured,
+                preference,
+            );
+            assert_eq!(large.status_chrome.outer.height, scale_dip(28, dpi));
+            for rail in [&large.left_buttons, &large.right_buttons] {
+                assert_eq!(rail[0].y, scale_dip(8, dpi));
+                for button in rail {
+                    assert_eq!(button.x, scale_dip(8, dpi));
+                    assert_eq!(button.width, scale_dip(78, dpi));
+                    assert_eq!(button.height, scale_dip(44, dpi));
+                    assert_eq!(button.width + 2 * button.x, large.rail_width);
+                }
+            }
+            let mut previous_width = metrics.rail_width;
+            for extra in 0..=scale_dip(100, dpi) {
+                let layout =
+                    calculate_main_layout(width + extra, height + extra, dpi, measured, preference);
+                assert_eq!(layout.rail_mode, RailMode::Comfortable);
+                assert!(layout.list.width >= tight.list.width);
+                assert!(layout.left_buttons[0].width >= previous_width);
+                previous_width = layout.left_buttons[0].width;
+                assert!(
+                    layout
+                        .left_buttons
+                        .iter()
+                        .chain(&layout.right_buttons)
+                        .all(|b| b.width >= metrics.rail_width
+                            && b.height >= metrics.button_height
+                            && b.bottom() <= layout.list.height)
+                );
             }
         }
     }
@@ -5291,6 +5351,7 @@ mod tests {
             (288, 438),
         ] {
             let measured = MeasuredFontMetrics {
+                status_column_minimum: status_width,
                 button_text_width: scale_dip(52, dpi),
                 ..MeasuredFontMetrics::default()
             };

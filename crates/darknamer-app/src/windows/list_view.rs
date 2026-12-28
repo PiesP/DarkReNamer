@@ -814,7 +814,7 @@ pub(super) fn native_status_column_minimum_px(state: &AppState) -> i32 {
     native_status_column_minimum_px_for(state.list_window, state.font.as_raw(), state.dpi)
 }
 
-fn native_status_column_minimum_px_for(list_window: HWND, font: HFONT, dpi: u32) -> i32 {
+pub(super) fn native_status_column_minimum_px_for(list_window: HWND, font: HFONT, dpi: u32) -> i32 {
     let measured = preview_status_labels()
         .into_iter()
         .chain(core::iter::once(NATIVE_STATUS_COLUMN.localized_label()))

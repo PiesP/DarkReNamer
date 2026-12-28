@@ -464,6 +464,7 @@ pub struct UiMetrics {
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct MeasuredFontMetrics {
+    pub(crate) status_column_minimum: i32,
     pub(crate) list_header_height: i32,
     pub(crate) button_text_width: i32,
     pub(crate) button_text_height: i32,
@@ -1540,7 +1541,17 @@ pub(crate) fn calculate_main_layout_with_safety(
 ) -> MainLayout {
     let width = client_width.max(0);
     let height = client_height.max(0);
+    // Only use space above the recommended size, so the footer cannot
+    // displace a rail or truncate the empty-state instructions.
+    let recommended =
+        recommended_main_client_height_with_safety(dpi, measured, preference, show_empty_safety);
     let status_height = measured.status_height(dpi).min(height);
+    let status_height = status_height.saturating_add(
+        height
+            .saturating_sub(recommended)
+            .max(0)
+            .min(scale_dip(28, dpi).saturating_sub(status_height).max(0)),
+    );
     let rail_height = height.saturating_sub(status_height);
 
     let selected = preference.candidates().iter().copied().find_map(|density| {
@@ -1549,9 +1560,50 @@ pub(crate) fn calculate_main_layout_with_safety(
         if rails_width.saturating_add(2) >= width {
             return None;
         }
-        let left = calculate_command_rail_layout(&LEFT_RAIL, rail_height, metrics).ok()?;
-        let right = calculate_command_rail_layout(&RIGHT_RAIL, rail_height, metrics).ok()?;
-        Some((density, metrics.rail_width, left, right))
+        // Select density before spending spare pixels on spacing. Keep the measured
+        // label, empty state and default list columns intact at the resize floor.
+        let mut metrics = metrics;
+        let mut inset = 0;
+        if density == RailDensity::Comfortable {
+            let minimum = minimum_main_client_width(
+                dpi,
+                measured,
+                preference,
+                measured.status_column_minimum,
+            );
+            let spare = width.saturating_sub(minimum).max(0) / 2;
+            let target_inset = scale_dip(8, dpi);
+            inset = target_inset.min(spare / 2);
+            // Keep odd spare pixels in the list until both insets fit.
+            let growth = (spare - 2 * target_inset).max(0);
+            metrics.rail_width = metrics
+                .rail_width
+                .saturating_add(growth)
+                .min(metrics.rail_width.max(scale_dip(78, dpi)));
+            let required = required_command_rail_height(&LEFT_RAIL, metrics)
+                .ok()?
+                .max(required_command_rail_height(&RIGHT_RAIL, metrics).ok()?);
+            let extra = rail_height.saturating_sub(required).max(0);
+            metrics.rail_top_padding = scale_dip(8, dpi).min(extra / 2);
+            let count =
+                i32::try_from(LEFT_RAIL.command_count().max(RIGHT_RAIL.command_count())).ok()?;
+            let growth = (extra - 2 * metrics.rail_top_padding).checked_div(count)?;
+            metrics.button_height = metrics
+                .button_height
+                .saturating_add(growth)
+                .min(metrics.button_height.max(scale_dip(44, dpi)));
+        }
+        let mut left = calculate_command_rail_layout(&LEFT_RAIL, rail_height, metrics).ok()?;
+        let mut right = calculate_command_rail_layout(&RIGHT_RAIL, rail_height, metrics).ok()?;
+        for button in left.iter_mut().chain(&mut right) {
+            button.x = inset;
+        }
+        Some((
+            density,
+            metrics.rail_width.saturating_add(2 * inset),
+            left,
+            right,
+        ))
     });
 
     let (rail_mode, rail_width, left_buttons, right_buttons) = match selected {
