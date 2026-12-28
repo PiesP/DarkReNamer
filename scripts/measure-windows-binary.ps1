@@ -7,7 +7,8 @@ param(
     [string] $DebugSymbolsZipPath,
     [Parameter(Mandatory)]
     [string] $OutputPath,
-    [switch] $IdentityOnly
+    [switch] $IdentityOnly,
+    [switch] $UseBuildVerifier
 )
 
 Set-StrictMode -Version Latest
@@ -228,6 +229,45 @@ function Get-PdbIdentity {
     }
 }
 
+function Assert-DebugSymbolArchiveExpansion {
+    param([IO.FileStream] $Stream, [long] $PdbBytes)
+
+    . (Join-Path $PSScriptRoot 'expand-bounded-candidate-archive.ps1') -LibraryOnly
+    $entry = Get-BoundedCandidateDirectory -Stream $Stream -MaximumEntryBytes $PdbBytes `
+        -MaximumExpandedBytes $PdbBytes -Layout Symbols
+    Initialize-CandidateSliceStream
+
+    # ZipArchiveEntry.Open can stop at the declared length before the decoder reaches its end.
+    $compressedStream = [DarkReNamer.Tooling.CandidateSliceStream]::new(
+        $Stream, $entry.DataOffset, $entry.Compressed, ($entry.Method -eq 8))
+    try {
+        $expandedStream = if ($entry.Method -eq 8) {
+            [IO.Compression.DeflateStream]::new($compressedStream, [IO.Compression.CompressionMode]::Decompress, $true)
+        }
+        else { $compressedStream }
+        try {
+            $buffer = [byte[]]::new(64 * 1024)
+            [long] $remaining = $PdbBytes
+            while ($true) {
+                $readSize = [int] [Math]::Min($buffer.Length, $remaining + 1)
+                $read = $expandedStream.Read($buffer, 0, $readSize)
+                if ($read -eq 0) { break }
+                if ($read -gt $remaining) {
+                    throw 'Debug-symbol archive expanded PDB exceeds PdbPath length.'
+                }
+                $remaining -= $read
+            }
+            if ($remaining -ne 0) {
+                throw 'Debug-symbol archive expanded PDB length does not match PdbPath.'
+            }
+        }
+        finally {
+            if ($expandedStream -ne $compressedStream) { $expandedStream.Dispose() }
+        }
+    }
+    finally { $compressedStream.Dispose() }
+}
+
 $resolvedExecutable = Resolve-RequiredFile -Path $ExecutablePath -Label 'ExecutablePath'
 $resolvedPdb = Resolve-RequiredFile -Path $PdbPath -Label 'PdbPath'
 if (-not $IdentityOnly -and [string]::IsNullOrEmpty($DebugSymbolsZipPath)) {
@@ -255,224 +295,246 @@ foreach ($input in $resolvedExecutable, $resolvedPdb, $resolvedSymbols) {
 }
 
 $executableInfo = Get-Item -LiteralPath $resolvedExecutable
-if ($executableInfo.Length -le 0 -or $executableInfo.Length -gt $maximumPeBytes) {
-    throw "Executable size must be from 1 through $maximumPeBytes bytes."
+if ($UseBuildVerifier) {
+    $pdbInfo = Get-Item -LiteralPath $resolvedPdb
+    $symbolsInfo = if ($IdentityOnly) { $null } else { Get-Item -LiteralPath $resolvedSymbols }
+    $parsed = & (Join-Path $PSScriptRoot 'read-build-binary.ps1') `
+        -Executable $resolvedExecutable -Pdb $resolvedPdb -Symbols $resolvedSymbols
+    $sections = [Collections.Generic.List[object]]::new([object[]]$parsed.Sections)
+    $textSections = @($sections | Where-Object name -ceq '.text')
+    $subsystem = $parsed.Subsystem
+    $pdbIdentity = $parsed.Identity
+    $pdbHash = (Get-FileHash -LiteralPath $resolvedPdb -Algorithm SHA256).Hash.ToLowerInvariant()
 }
-$bytes = [IO.File]::ReadAllBytes($resolvedExecutable)
-if ($bytes.LongLength -lt 64 -or $bytes[0] -ne 0x4d -or $bytes[1] -ne 0x5a) {
-    throw 'Executable must begin with an MZ header.'
-}
-
-$peOffset = [long] (Read-UInt32LittleEndian -Bytes $bytes -Offset 0x3c -Location 'DOS e_lfanew')
-if ($peOffset + 24 -gt $bytes.LongLength) {
-    throw 'The PE header is outside the executable.'
-}
-if ($bytes[[int] $peOffset] -ne 0x50 -or
-    $bytes[[int] ($peOffset + 1)] -ne 0x45 -or
-    $bytes[[int] ($peOffset + 2)] -ne 0 -or
-    $bytes[[int] ($peOffset + 3)] -ne 0) {
-    throw 'Executable does not contain a valid PE signature.'
-}
-
-$machine = Read-UInt16LittleEndian -Bytes $bytes -Offset ($peOffset + 4) -Location 'COFF machine'
-if ($machine -ne 0x8664) {
-    throw 'Executable machine must be x86_64 (0x8664).'
-}
-$sectionCount = [int] (Read-UInt16LittleEndian -Bytes $bytes -Offset ($peOffset + 6) -Location 'COFF section count')
-if ($sectionCount -le 0 -or $sectionCount -gt 96) {
-    throw 'PE section count must be from 1 through 96.'
-}
-$optionalHeaderSize = [long] (Read-UInt16LittleEndian -Bytes $bytes -Offset ($peOffset + 20) -Location 'COFF optional-header size')
-if ($optionalHeaderSize -lt 112) {
-    throw 'PE optional header is too small for the fixed PE32+ fields.'
-}
-$optionalHeaderOffset = $peOffset + 24
-if ($optionalHeaderOffset + $optionalHeaderSize -gt $bytes.LongLength) {
-    throw 'The PE optional header is outside the executable.'
-}
-$optionalMagic = Read-UInt16LittleEndian -Bytes $bytes -Offset $optionalHeaderOffset -Location 'PE optional-header magic'
-if ($optionalMagic -ne 0x20b) {
-    throw 'Executable optional header must be PE32+ (0x20b).'
-}
-$subsystem = Read-UInt16LittleEndian -Bytes $bytes -Offset ($optionalHeaderOffset + 68) -Location 'PE subsystem'
-if ($subsystem -ne 2 -and -not ($IdentityOnly -and $subsystem -eq 3)) {
-    throw 'Executable subsystem must be Windows GUI (2).'
-}
-
-$sectionTableOffset = $optionalHeaderOffset + $optionalHeaderSize
-$sectionTableBytes = [long] $sectionCount * 40
-if ($sectionTableOffset + $sectionTableBytes -gt $bytes.LongLength) {
-    throw 'The PE section table is outside the executable.'
-}
-$observedNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-$sections = [Collections.Generic.List[object]]::new($sectionCount)
-$sectionRecords = [Collections.Generic.List[object]]::new($sectionCount)
-foreach ($index in 0..($sectionCount - 1)) {
-    $offset = $sectionTableOffset + ([long] $index * 40)
-    $name = Get-SectionName -Bytes $bytes -Offset $offset
-    if (-not $observedNames.Add($name)) {
-        throw "PE section names must be unique; duplicate: $name"
+else {
+    # The independent reader remains available on hosts without a compiler.
+    if ($executableInfo.Length -le 0 -or $executableInfo.Length -gt $maximumPeBytes) {
+        throw "Executable size must be from 1 through $maximumPeBytes bytes."
     }
-    $virtualBytes = [long] (Read-UInt32LittleEndian -Bytes $bytes -Offset ($offset + 8) -Location "PE section $name virtual size")
-    $virtualAddress = [long] (Read-UInt32LittleEndian -Bytes $bytes -Offset ($offset + 12) -Location "PE section $name virtual address")
-    $rawBytes = [long] (Read-UInt32LittleEndian -Bytes $bytes -Offset ($offset + 16) -Location "PE section $name raw size")
-    $rawOffset = [long] (Read-UInt32LittleEndian -Bytes $bytes -Offset ($offset + 20) -Location "PE section $name raw offset")
-    if ($rawBytes -gt 0 -and ($rawOffset -le 0 -or $rawOffset + $rawBytes -gt $bytes.LongLength)) {
-        throw "PE section $name raw data is outside the executable."
+    $bytes = [IO.File]::ReadAllBytes($resolvedExecutable)
+    if ($bytes.LongLength -lt 64 -or $bytes[0] -ne 0x4d -or $bytes[1] -ne 0x5a) {
+        throw 'Executable must begin with an MZ header.'
     }
-    $sections.Add([pscustomobject][ordered]@{
-        name = $name
-        virtual_bytes = $virtualBytes
-        raw_bytes = $rawBytes
-    })
-    $sectionRecords.Add([pscustomobject]@{
-        name = $name
-        virtual_bytes = $virtualBytes
-        virtual_address = $virtualAddress
-        raw_bytes = $rawBytes
-        raw_offset = $rawOffset
-    })
-}
-$textSections = @($sections | Where-Object name -ceq '.text')
-if ($textSections.Count -ne 1) {
-    throw "Executable must contain exactly one .text section; observed $($textSections.Count)."
-}
-if ($textSections[0].raw_bytes -le 0) {
-    throw 'Executable .text section must contain raw data.'
-}
 
-$dataDirectoryCount = [long] (Read-UInt32LittleEndian `
-    -Bytes $bytes `
-    -Offset ($optionalHeaderOffset + 108) `
-    -Location 'PE data-directory count')
-if ($dataDirectoryCount -lt 7 -or $optionalHeaderSize -lt 168) {
-    throw 'Executable must contain a PE debug data-directory entry.'
-}
-$debugDirectoryRva = [long] (Read-UInt32LittleEndian `
-    -Bytes $bytes `
-    -Offset ($optionalHeaderOffset + 160) `
-    -Location 'PE debug-directory RVA')
-$debugDirectoryBytes = [long] (Read-UInt32LittleEndian `
-    -Bytes $bytes `
-    -Offset ($optionalHeaderOffset + 164) `
-    -Location 'PE debug-directory size')
-if ($debugDirectoryRva -le 0 -or $debugDirectoryBytes -lt 28 -or $debugDirectoryBytes % 28 -ne 0) {
-    throw 'PE debug directory must contain complete entries.'
-}
-$debugDirectoryOffset = $null
-foreach ($section in $sectionRecords) {
-    $mappedBytes = [Math]::Max($section.virtual_bytes, $section.raw_bytes)
-    if ($debugDirectoryRva -ge $section.virtual_address -and
-        $debugDirectoryRva + $debugDirectoryBytes -le $section.virtual_address + $mappedBytes) {
-        $sectionDelta = $debugDirectoryRva - $section.virtual_address
-        $candidateOffset = $section.raw_offset + $sectionDelta
-        if ($sectionDelta + $debugDirectoryBytes -le $section.raw_bytes -and
-            $candidateOffset + $debugDirectoryBytes -le $bytes.LongLength) {
-            $debugDirectoryOffset = $candidateOffset
-            break
+    $peOffset = [long] (Read-UInt32LittleEndian -Bytes $bytes -Offset 0x3c -Location 'DOS e_lfanew')
+    if ($peOffset + 24 -gt $bytes.LongLength) {
+        throw 'The PE header is outside the executable.'
+    }
+    if ($bytes[[int] $peOffset] -ne 0x50 -or
+        $bytes[[int] ($peOffset + 1)] -ne 0x45 -or
+        $bytes[[int] ($peOffset + 2)] -ne 0 -or
+        $bytes[[int] ($peOffset + 3)] -ne 0) {
+        throw 'Executable does not contain a valid PE signature.'
+    }
+
+    $machine = Read-UInt16LittleEndian -Bytes $bytes -Offset ($peOffset + 4) -Location 'COFF machine'
+    if ($machine -ne 0x8664) {
+        throw 'Executable machine must be x86_64 (0x8664).'
+    }
+    $sectionCount = [int] (Read-UInt16LittleEndian -Bytes $bytes -Offset ($peOffset + 6) -Location 'COFF section count')
+    if ($sectionCount -le 0 -or $sectionCount -gt 96) {
+        throw 'PE section count must be from 1 through 96.'
+    }
+    $optionalHeaderSize = [long] (Read-UInt16LittleEndian -Bytes $bytes -Offset ($peOffset + 20) -Location 'COFF optional-header size')
+    if ($optionalHeaderSize -lt 112) {
+        throw 'PE optional header is too small for the fixed PE32+ fields.'
+    }
+    $optionalHeaderOffset = $peOffset + 24
+    if ($optionalHeaderOffset + $optionalHeaderSize -gt $bytes.LongLength) {
+        throw 'The PE optional header is outside the executable.'
+    }
+    $optionalMagic = Read-UInt16LittleEndian -Bytes $bytes -Offset $optionalHeaderOffset -Location 'PE optional-header magic'
+    if ($optionalMagic -ne 0x20b) {
+        throw 'Executable optional header must be PE32+ (0x20b).'
+    }
+    $subsystem = Read-UInt16LittleEndian -Bytes $bytes -Offset ($optionalHeaderOffset + 68) -Location 'PE subsystem'
+    if ($subsystem -ne 2 -and -not ($IdentityOnly -and $subsystem -eq 3)) {
+        throw 'Executable subsystem must be Windows GUI (2).'
+    }
+
+    $sectionTableOffset = $optionalHeaderOffset + $optionalHeaderSize
+    $sectionTableBytes = [long] $sectionCount * 40
+    if ($sectionTableOffset + $sectionTableBytes -gt $bytes.LongLength) {
+        throw 'The PE section table is outside the executable.'
+    }
+    $observedNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $sections = [Collections.Generic.List[object]]::new($sectionCount)
+    $sectionRecords = [Collections.Generic.List[object]]::new($sectionCount)
+    foreach ($index in 0..($sectionCount - 1)) {
+        $offset = $sectionTableOffset + ([long] $index * 40)
+        $name = Get-SectionName -Bytes $bytes -Offset $offset
+        if (-not $observedNames.Add($name)) {
+            throw "PE section names must be unique; duplicate: $name"
+        }
+        $virtualBytes = [long] (Read-UInt32LittleEndian -Bytes $bytes -Offset ($offset + 8) -Location "PE section $name virtual size")
+        $virtualAddress = [long] (Read-UInt32LittleEndian -Bytes $bytes -Offset ($offset + 12) -Location "PE section $name virtual address")
+        $rawBytes = [long] (Read-UInt32LittleEndian -Bytes $bytes -Offset ($offset + 16) -Location "PE section $name raw size")
+        $rawOffset = [long] (Read-UInt32LittleEndian -Bytes $bytes -Offset ($offset + 20) -Location "PE section $name raw offset")
+        if ($rawBytes -gt 0 -and ($rawOffset -le 0 -or $rawOffset + $rawBytes -gt $bytes.LongLength)) {
+            throw "PE section $name raw data is outside the executable."
+        }
+        $sections.Add([pscustomobject][ordered]@{
+            name = $name
+            virtual_bytes = $virtualBytes
+            raw_bytes = $rawBytes
+        })
+        $sectionRecords.Add([pscustomobject]@{
+            name = $name
+            virtual_bytes = $virtualBytes
+            virtual_address = $virtualAddress
+            raw_bytes = $rawBytes
+            raw_offset = $rawOffset
+        })
+    }
+    $textSections = @($sections | Where-Object name -ceq '.text')
+    if ($textSections.Count -ne 1) {
+        throw "Executable must contain exactly one .text section; observed $($textSections.Count)."
+    }
+    if ($textSections[0].raw_bytes -le 0) {
+        throw 'Executable .text section must contain raw data.'
+    }
+
+    $dataDirectoryCount = [long] (Read-UInt32LittleEndian `
+        -Bytes $bytes `
+        -Offset ($optionalHeaderOffset + 108) `
+        -Location 'PE data-directory count')
+    if ($dataDirectoryCount -lt 7 -or $optionalHeaderSize -lt 168) {
+        throw 'Executable must contain a PE debug data-directory entry.'
+    }
+    $debugDirectoryRva = [long] (Read-UInt32LittleEndian `
+        -Bytes $bytes `
+        -Offset ($optionalHeaderOffset + 160) `
+        -Location 'PE debug-directory RVA')
+    $debugDirectoryBytes = [long] (Read-UInt32LittleEndian `
+        -Bytes $bytes `
+        -Offset ($optionalHeaderOffset + 164) `
+        -Location 'PE debug-directory size')
+    if ($debugDirectoryRva -le 0 -or $debugDirectoryBytes -lt 28 -or $debugDirectoryBytes % 28 -ne 0) {
+        throw 'PE debug directory must contain complete entries.'
+    }
+    $debugDirectoryOffset = $null
+    foreach ($section in $sectionRecords) {
+        $mappedBytes = [Math]::Max($section.virtual_bytes, $section.raw_bytes)
+        if ($debugDirectoryRva -ge $section.virtual_address -and
+            $debugDirectoryRva + $debugDirectoryBytes -le $section.virtual_address + $mappedBytes) {
+            $sectionDelta = $debugDirectoryRva - $section.virtual_address
+            $candidateOffset = $section.raw_offset + $sectionDelta
+            if ($sectionDelta + $debugDirectoryBytes -le $section.raw_bytes -and
+                $candidateOffset + $debugDirectoryBytes -le $bytes.LongLength) {
+                $debugDirectoryOffset = $candidateOffset
+                break
+            }
         }
     }
-}
-if ($null -eq $debugDirectoryOffset) {
-    throw 'PE debug directory is not backed by executable section data.'
-}
-$codeViewIdentities = [Collections.Generic.List[object]]::new()
-foreach ($index in 0..([int] ($debugDirectoryBytes / 28) - 1)) {
-    $entryOffset = [long] $debugDirectoryOffset + ([long] $index * 28)
-    $type = Read-UInt32LittleEndian -Bytes $bytes -Offset ($entryOffset + 12) -Location 'PE debug-directory type'
-    if ($type -ne 2) {
-        continue
+    if ($null -eq $debugDirectoryOffset) {
+        throw 'PE debug directory is not backed by executable section data.'
     }
-    $dataBytes = [long] (Read-UInt32LittleEndian -Bytes $bytes -Offset ($entryOffset + 16) -Location 'PE CodeView size')
-    $dataOffset = [long] (Read-UInt32LittleEndian -Bytes $bytes -Offset ($entryOffset + 24) -Location 'PE CodeView file offset')
-    if ($dataBytes -lt 24 -or $dataOffset -le 0 -or $dataOffset + $dataBytes -gt $bytes.LongLength) {
-        throw 'PE CodeView record is outside the executable.'
+    $codeViewIdentities = [Collections.Generic.List[object]]::new()
+    foreach ($index in 0..([int] ($debugDirectoryBytes / 28) - 1)) {
+        $entryOffset = [long] $debugDirectoryOffset + ([long] $index * 28)
+        $type = Read-UInt32LittleEndian -Bytes $bytes -Offset ($entryOffset + 12) -Location 'PE debug-directory type'
+        if ($type -ne 2) {
+            continue
+        }
+        $dataBytes = [long] (Read-UInt32LittleEndian -Bytes $bytes -Offset ($entryOffset + 16) -Location 'PE CodeView size')
+        $dataOffset = [long] (Read-UInt32LittleEndian -Bytes $bytes -Offset ($entryOffset + 24) -Location 'PE CodeView file offset')
+        if ($dataBytes -lt 24 -or $dataOffset -le 0 -or $dataOffset + $dataBytes -gt $bytes.LongLength) {
+            throw 'PE CodeView record is outside the executable.'
+        }
+        if ($bytes[[int] $dataOffset] -ne 0x52 -or
+            $bytes[[int] ($dataOffset + 1)] -ne 0x53 -or
+            $bytes[[int] ($dataOffset + 2)] -ne 0x44 -or
+            $bytes[[int] ($dataOffset + 3)] -ne 0x53) {
+            throw 'PE CodeView record must use the RSDS format.'
+        }
+        $guidBytes = [byte[]]::new(16)
+        [Array]::Copy($bytes, [int] ($dataOffset + 4), $guidBytes, 0, 16)
+        $codeViewIdentities.Add([pscustomobject][ordered]@{
+            guid = ([Guid]::new($guidBytes)).ToString('D').ToLowerInvariant()
+            age = [long] (Read-UInt32LittleEndian -Bytes $bytes -Offset ($dataOffset + 20) -Location 'PE CodeView age')
+        })
     }
-    if ($bytes[[int] $dataOffset] -ne 0x52 -or
-        $bytes[[int] ($dataOffset + 1)] -ne 0x53 -or
-        $bytes[[int] ($dataOffset + 2)] -ne 0x44 -or
-        $bytes[[int] ($dataOffset + 3)] -ne 0x53) {
-        throw 'PE CodeView record must use the RSDS format.'
+    if ($codeViewIdentities.Count -ne 1) {
+        throw "Executable must contain exactly one RSDS CodeView identity; observed $($codeViewIdentities.Count)."
     }
-    $guidBytes = [byte[]]::new(16)
-    [Array]::Copy($bytes, [int] ($dataOffset + 4), $guidBytes, 0, 16)
-    $codeViewIdentities.Add([pscustomobject][ordered]@{
-        guid = ([Guid]::new($guidBytes)).ToString('D').ToLowerInvariant()
-        age = [long] (Read-UInt32LittleEndian -Bytes $bytes -Offset ($dataOffset + 20) -Location 'PE CodeView age')
-    })
-}
-if ($codeViewIdentities.Count -ne 1) {
-    throw "Executable must contain exactly one RSDS CodeView identity; observed $($codeViewIdentities.Count)."
-}
 
-$pdbInfo = Get-Item -LiteralPath $resolvedPdb
-$symbolsInfo = if ($IdentityOnly) { $null } else { Get-Item -LiteralPath $resolvedSymbols }
-if ($pdbInfo.Length -le 0) {
-    throw 'PdbPath must not be empty.'
-}
-if ($pdbInfo.Length -gt $maximumPdbBytes) {
-    throw "PdbPath must not exceed $maximumPdbBytes bytes."
-}
-if (-not $IdentityOnly -and $symbolsInfo.Length -le 0) {
-    throw 'DebugSymbolsZipPath must not be empty.'
-}
-if (-not $IdentityOnly -and $symbolsInfo.Length -gt $maximumSymbolsZipBytes) {
-    throw "DebugSymbolsZipPath must not exceed $maximumSymbolsZipBytes bytes."
-}
-$pdbHash = (Get-FileHash -LiteralPath $resolvedPdb -Algorithm SHA256).Hash.ToLowerInvariant()
-$pdbIdentity = Get-PdbIdentity -Path $resolvedPdb
-if ($pdbIdentity.guid -cne $codeViewIdentities[0].guid -or
-    $pdbIdentity.age -ne $codeViewIdentities[0].age) {
-    throw 'PDB GUID and age do not match the executable CodeView identity.'
-}
-if (-not $IdentityOnly) {
-$archive = [IO.Compression.ZipFile]::OpenRead($resolvedSymbols)
-try {
-    $entries = @($archive.Entries)
-    if ($entries.Count -ne 1 -or $entries[0].FullName -cne 'DarkReNamer.pdb') {
-        throw 'Debug-symbol archive must contain exactly DarkReNamer.pdb at its root.'
+    $pdbInfo = Get-Item -LiteralPath $resolvedPdb
+    $symbolsInfo = if ($IdentityOnly) { $null } else { Get-Item -LiteralPath $resolvedSymbols }
+    if ($pdbInfo.Length -le 0) {
+        throw 'PdbPath must not be empty.'
     }
-    if ($entries[0].Length -ne $pdbInfo.Length) {
-        throw 'Debug-symbol archive PDB length does not match PdbPath.'
+    if ($pdbInfo.Length -gt $maximumPdbBytes) {
+        throw "PdbPath must not exceed $maximumPdbBytes bytes."
     }
-    $entryStream = $entries[0].Open()
-    try {
-        $sha256 = [Security.Cryptography.IncrementalHash]::CreateHash(
-            [Security.Cryptography.HashAlgorithmName]::SHA256
-        )
+    if (-not $IdentityOnly -and $symbolsInfo.Length -le 0) {
+        throw 'DebugSymbolsZipPath must not be empty.'
+    }
+    if (-not $IdentityOnly -and $symbolsInfo.Length -gt $maximumSymbolsZipBytes) {
+        throw "DebugSymbolsZipPath must not exceed $maximumSymbolsZipBytes bytes."
+    }
+    $pdbHash = (Get-FileHash -LiteralPath $resolvedPdb -Algorithm SHA256).Hash.ToLowerInvariant()
+    $pdbIdentity = Get-PdbIdentity -Path $resolvedPdb
+    if ($pdbIdentity.guid -cne $codeViewIdentities[0].guid -or
+        $pdbIdentity.age -ne $codeViewIdentities[0].age) {
+        throw 'PDB GUID and age do not match the executable CodeView identity.'
+    }
+    if (-not $IdentityOnly) {
+        $archiveStream = [IO.File]::Open($resolvedSymbols, [IO.FileMode]::Open,
+            [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        $archive = $null
         try {
-            $buffer = [byte[]]::new(64 * 1024)
-            $expandedBytes = [long] 0
-            while ($true) {
-                $remaining = [Math]::Min($buffer.Length, $pdbInfo.Length - $expandedBytes + 1)
-                $read = $entryStream.Read($buffer, 0, [int] $remaining)
-                if ($read -eq 0) { break }
-                $expandedBytes += $read
-                if ($expandedBytes -gt $pdbInfo.Length) {
-                    throw 'Debug-symbol archive expanded PDB exceeds PdbPath length.'
+            $archive = [IO.Compression.ZipArchive]::new($archiveStream, [IO.Compression.ZipArchiveMode]::Read, $true)
+            # Bound directory allocation before .NET materializes untrusted entries.
+            Assert-DebugSymbolArchiveExpansion -Stream $archiveStream -PdbBytes $pdbInfo.Length
+            $entries = @($archive.Entries)
+            if ($entries.Count -ne 1 -or $entries[0].FullName -cne 'DarkReNamer.pdb') {
+                throw 'Debug-symbol archive must contain exactly DarkReNamer.pdb at its root.'
+            }
+            if ($entries[0].Length -ne $pdbInfo.Length) {
+                throw 'Debug-symbol archive PDB length does not match PdbPath.'
+            }
+            $entryStream = $entries[0].Open()
+            try {
+                $sha256 = [Security.Cryptography.IncrementalHash]::CreateHash(
+                    [Security.Cryptography.HashAlgorithmName]::SHA256
+                )
+                try {
+                    $buffer = [byte[]]::new(64 * 1024)
+                    $expandedBytes = [long] 0
+                    while ($true) {
+                        $remaining = [Math]::Min($buffer.Length, $pdbInfo.Length - $expandedBytes + 1)
+                        $read = $entryStream.Read($buffer, 0, [int] $remaining)
+                        if ($read -eq 0) { break }
+                        $expandedBytes += $read
+                        if ($expandedBytes -gt $pdbInfo.Length) {
+                            throw 'Debug-symbol archive expanded PDB exceeds PdbPath length.'
+                        }
+                        $sha256.AppendData($buffer, 0, $read)
+                    }
+                    if ($expandedBytes -ne $pdbInfo.Length) {
+                        throw 'Debug-symbol archive expanded PDB length does not match PdbPath.'
+                    }
+                    $entryHashBytes = $sha256.GetHashAndReset()
                 }
-                $sha256.AppendData($buffer, 0, $read)
+                finally {
+                    $sha256.Dispose()
+                }
             }
-            if ($expandedBytes -ne $pdbInfo.Length) {
-                throw 'Debug-symbol archive expanded PDB length does not match PdbPath.'
+            finally {
+                $entryStream.Dispose()
             }
-            $entryHashBytes = $sha256.GetHashAndReset()
         }
         finally {
-            $sha256.Dispose()
+            try {
+                if ($null -ne $archive) { $archive.Dispose() }
+            }
+            finally { $archiveStream.Dispose() }
+        }
+        $entryHash = [Convert]::ToHexString($entryHashBytes).ToLowerInvariant()
+        if ($entryHash -cne $pdbHash) {
+            throw 'Debug-symbol archive does not contain the PdbPath bytes.'
         }
     }
-    finally {
-        $entryStream.Dispose()
-    }
-}
-finally {
-    $archive.Dispose()
-}
-$entryHash = [Convert]::ToHexString($entryHashBytes).ToLowerInvariant()
-if ($entryHash -cne $pdbHash) {
-    throw 'Debug-symbol archive does not contain the PdbPath bytes.'
-}
 }
 
 $measurement = if ($IdentityOnly) {

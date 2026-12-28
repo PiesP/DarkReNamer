@@ -247,6 +247,18 @@ try {
         }
     }
     Assert-NoGeneratedFiles -HandoffRoot $handoffRoot
+    Write-TestText -Path (Join-Path $fakeWriterRoot 'measure-windows-binary.ps1') -Content @'
+param($ExecutablePath, $PdbPath, $DebugSymbolsZipPath, $OutputPath, [switch] $UseBuildVerifier)
+[IO.File]::WriteAllText($OutputPath, $(if ($UseBuildVerifier) { '{"a":1}' } else { '{"a":2}' }))
+'@
+    try {
+        & $fakeWriter @arguments
+        throw 'Writer accepted inconsistent measurement outputs.'
+    }
+    catch {
+        if ($_.Exception.Message -notlike '*binary measurements disagree*') { throw }
+    }
+    Assert-NoGeneratedFiles -HandoffRoot $handoffRoot
 
     $exeBytes = [IO.File]::ReadAllBytes($executablePath)
     $exeBytes[0] = 0
@@ -256,7 +268,17 @@ try {
     [IO.File]::WriteAllBytes($executablePath, (New-PeFixture))
 
     Write-TestText -Path $measurementPath -Content "preexisting measurement`n"
-    Assert-WriterFails -ExpectedFragment 'OutputPath already exists' -Arguments $arguments -MeasurementPath $measurementPath
+    try {
+        & $writer @arguments
+        throw 'Writer accepted a pre-existing measurement.'
+    }
+    catch {
+        if ($_.Exception.Message -notlike '*OutputPath already exists*') { throw }
+    }
+    if ([IO.File]::ReadAllText($measurementPath) -cne "preexisting measurement`n") {
+        throw 'Writer changed an existing measurement.'
+    }
+    Remove-Item -LiteralPath $measurementPath
     Assert-NoGeneratedFiles -HandoffRoot $handoffRoot
 
     $rustcFails = $true

@@ -77,20 +77,38 @@ function Write-DarkReNamerReleaseFiles {
     $binaryMeasurementPath = Join-Path `
         $TemporaryRoot `
         "darkrenamer-release-binary-$RunId-$RunAttempt.json"
+    if (Test-Path -LiteralPath $binaryMeasurementPath) {
+        throw 'OutputPath already exists; binary measurement never overwrites a destination.'
+    }
+    # Only the unprivileged build compiles a verifier. Keep both receipts
+    # outside the handoff and require identical bytes before using the result.
+    $work = Join-Path $TemporaryRoot ("darkrenamer-release-binary-" + [Guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Path $work -ErrorAction Stop
+    $inputs = @()
     try {
-        & (Join-Path $PSScriptRoot 'measure-windows-binary.ps1') `
-            -ExecutablePath $executablePath `
-            -PdbPath $pdbPath `
-            -DebugSymbolsZipPath $symbolsPath `
-            -OutputPath $binaryMeasurementPath
-        $binaryMeasurement = Get-Content `
-            -LiteralPath $binaryMeasurementPath `
-            -Raw | ConvertFrom-Json
+        foreach ($source in $executablePath, $pdbPath, $symbolsPath) {
+            $inputs += [IO.File]::OpenRead($source)
+        }
+        $rustPath = Join-Path $work 'darkrenamer-release-binary.json'
+        $referencePath = Join-Path $work 'independent.json'
+        $measure = Join-Path $PSScriptRoot 'measure-windows-binary.ps1'
+        $files = @{
+            ExecutablePath = $executablePath
+            PdbPath = $pdbPath
+            DebugSymbolsZipPath = $symbolsPath
+        }
+        & $measure @files -OutputPath $rustPath -UseBuildVerifier
+        $binaryMeasurement = Get-Content -LiteralPath $rustPath -Raw | ConvertFrom-Json
+        & $measure @files -OutputPath $referencePath
+        if ((Get-FileHash -LiteralPath $rustPath -Algorithm SHA256).Hash -cne
+            (Get-FileHash -LiteralPath $referencePath -Algorithm SHA256).Hash) {
+            throw 'Rust and independent binary measurements disagree.'
+        }
+        Write-Host 'Rust and independent PE, PDB and ZIP measurements match.'
     }
     finally {
-        if (Test-Path -LiteralPath $binaryMeasurementPath) {
-            Remove-Item -LiteralPath $binaryMeasurementPath
-        }
+        foreach ($stream in $inputs) { $stream.Dispose() }
+        Remove-Item -LiteralPath $work -Recurse -Force
     }
     $rustcVersion = (& rustc --version).Trim()
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($rustcVersion)) {

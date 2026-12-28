@@ -411,8 +411,8 @@ if ($LASTEXITCODE -ne 0) { throw 'The protected linter preparer is missing.' }
             "pr-gate/windows",
             &[
                 "Report the Windows JavaScript Action runtime",
-                "Test tooling",
                 "Install pinned Rust toolchain",
+                "Test tooling",
                 "Validate Windows tests and lints",
                 "Test optimized workspace artifacts",
                 "Build the compatibility executable",
@@ -508,6 +508,13 @@ if ($LASTEXITCODE -ne 0) { throw 'The protected linter preparer is missing.' }
             format!("{PATH} must stage the reviewed linter preparer before {platform} tooling"),
         )?;
         let tooling = named_step(PATH, job, "Test tooling")?;
+        require(
+            job.steps
+                .iter()
+                .take_while(|s| s.name != tooling.name)
+                .any(|s| s.name.as_deref() == Some("Install pinned Rust toolchain")),
+            format!("{PATH} must provision Rust before {platform} tooling"),
+        )?;
         let command = format!(
             "./scripts/test-tooling.ps1 -Platform {platform} -Scope $env:TOOLING_TEST_SCOPE"
         );
@@ -566,6 +573,8 @@ if ($LASTEXITCODE -ne 0) { throw 'The protected linter preparer is missing.' }
             "cargo test --workspace --all-targets --all-features --locked -- --nocapture",
             "cargo test --release --workspace --all-targets --all-features --locked -- --nocapture",
             "cargo build --release --locked --package darknamer-app --bin DarkReNamer",
+            "$env:DARKRENAMER_VERIFY_BUILT_BINARY = '1'",
+            "./scripts/test-tooling.ps1 -Id measure-windows-binary",
         ],
         &[],
     )?;
