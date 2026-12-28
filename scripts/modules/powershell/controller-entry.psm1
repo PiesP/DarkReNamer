@@ -1520,7 +1520,7 @@ function Complete-DrControllerV2TaskExecution {
     param($Session,$TaskName,$RunnerSid,$SessionId,$Engine,$CompletedTicks,$TaskResult,$Result)
     $lifecycle = $Result.observer_lifecycle
     if ($null -eq $Engine -or $null -eq $lifecycle -or
-        $lifecycle.pid -isnot [long] -or $lifecycle.pid -le 0 -or
+        ($lifecycle.pid -isnot [int] -and $lifecycle.pid -isnot [long]) -or $lifecycle.pid -le 0 -or
         $lifecycle.pid -gt [uint32]::MaxValue -or
         $lifecycle.start_time_utc_ticks -isnot [string] -or
         $lifecycle.start_time_utc_ticks -cnotmatch '^[1-9][0-9]{0,18}$' -or

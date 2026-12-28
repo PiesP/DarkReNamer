@@ -3053,6 +3053,45 @@ while (-not [IO.File]::Exists($ReleasePath)) { Start-Sleep -Milliseconds 50 }
     if ($controllerEntryErrors.Count -ne 0) {
         throw 'The controller entrypoint must parse before its cleanup contract is exercised.'
     }
+    $taskDefinitions = @($controllerEntryAst.FindAll({
+        param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -ceq 'Complete-DrControllerV2TaskExecution'
+    }, $true))
+    if ($taskDefinitions.Count -ne 1) { throw 'Expected one controller task binding guard.' }
+    & {
+        . ([scriptblock]::Create($taskDefinitions[0].Extent.Text))
+        $taskName = 'DarkReNamerTests-' + 'a' * 32
+        $engine = [pscustomobject]@{ action_executable='C:\vm\pwsh.exe'
+            action_arguments='-File ' + $taskName + ' -AcceptanceProfileId vm-automated-v2-owned-resources'
+            registered_last_run_time_ticks=10L }
+        $life = [pscustomobject]@{ pid=42; start_time_utc_ticks='100'; session_id=2
+            owner_sid='S-1-5-21-1-2-3-1001'; image_path=$engine.action_executable
+            command_line=$engine.action_executable + ' ' + $engine.action_arguments }
+        $binding = @{Session='fixture';TaskName=$taskName;RunnerSid=$life.owner_sid;SessionId=2
+            Engine=$engine;CompletedTicks=11L;TaskResult=0;Result=[pscustomobject]@{observer_lifecycle=$life}}
+        $requests = [Collections.Generic.List[object]]::new()
+        function Invoke-Command {
+            param($Session, $ArgumentList, $ScriptBlock)
+            $requests.Add($ArgumentList)
+            $true
+        }
+        foreach ($value in @([int]42, [long]42)) {
+            $life.pid = $value
+            $requests.Clear()
+            $observed = Complete-DrControllerV2TaskExecution @binding
+            if (!$observed.observer_lifetime_absent -or $requests.Count -ne 2 -or
+                $requests[0][0] -cne $life.command_line -or $requests[1] -ne 42) {
+                throw 'The exact task command and PID must both be checked.'
+            }
+        }
+        $requests.Clear()
+        foreach ($invalid in @($null, $true, '42', 42.0, 0, -1, 4294967296L)) {
+            $life.pid = $invalid
+            Assert-Fails { Complete-DrControllerV2TaskExecution @binding } 'did not bind its original process lifetime'
+        }
+        if ($requests.Count) { throw 'Invalid observer PID reached a guest request.' }
+    }
     $identityDefinitions = @($controllerEntryAst.FindAll({
         param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
