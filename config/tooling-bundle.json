@@ -180,7 +180,7 @@
       "bundle": "tooling-vm-launcher.py",
       "kind": "python",
       "module": "darkrenamer_tooling.vm.launcher",
-      "sha256": "97c50c58860e02c1e917996a7f3b2655e3c524ce7c6580adc8c5200a3f724544",
+      "sha256": "0e2a50dee6df33bbc331d1b984e7c6a4457a409018f59236a6f9fb53f9b6cc86",
       "dependencies": [
         "tooling-loader",
         "package-root",
@@ -200,7 +200,7 @@
       "bundle": "tooling-vm-gui.py",
       "kind": "python",
       "module": "darkrenamer_tooling.vm.gui",
-      "sha256": "b08042647a92ab4e0c49ec0a4d0b4bea4f57eff74604c089b02bd848c650a51f",
+      "sha256": "2a86fb1e4a26170478163afa8dadb66617870411392ecfd73e0aef7c0576f268",
       "dependencies": [
         "tooling-loader",
         "package-root",
@@ -446,7 +446,7 @@
       "bundle": "tooling-evidence-gui.py",
       "kind": "python",
       "module": "darkrenamer_tooling.evidence.gui",
-      "sha256": "4d3ba63f3f8471a8d1431a9e02cd1c592379c91126bf7a3d3ed6c8f043059a46",
+      "sha256": "7628e4e8cf255ca60dc9d0a99e4f0cb7a22fe580f8b6eb3b40adadf09eb6c0fc",
       "dependencies": [
         "tooling-loader",
         "package-root",
@@ -547,7 +547,7 @@
       "bundle": "guest-scenario.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "f4ee2d7f2a36782e9ff9e3458a2aa94e22e367603edd96b6dbc19fbd91d2a420",
+      "sha256": "58de864240e30113d84500d4a630b2d16f61374f4091e93bc56429608c137c71",
       "dependencies": []
     },
     {
@@ -629,7 +629,7 @@
       "bundle": "ui-application.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "75299db42a2a930d030b6066b0b0a89e6f88780a3206182259887e6f56e804e3",
+      "sha256": "2ba26be8efb8ab15926d11a203880d8736ef754da57632f8d017c212b4fd71d0",
       "dependencies": []
     },
     {
@@ -647,7 +647,7 @@
       "bundle": "ui-context-scenarios.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "84f0e225ae03aaaef191b16466308e4612ef6549494599740d91ec26167adf02",
+      "sha256": "d932a5dbcefa028d8a3f61a198577ecb0160b77ef039698f659284e608635ca4",
       "dependencies": []
     },
     {
@@ -665,7 +665,7 @@
       "bundle": "ui-current-dpi.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "2fb72dd8aad679aa30609adb969213d4080689a4dd77084d10c56a99e9103fb7",
+      "sha256": "fa3f0f6a519f888d21e8e06a7e290a424439e6f3c7bc589051e9cd17dde8145d",
       "dependencies": []
     },
     {
@@ -748,7 +748,7 @@
       "bundle": "recovery-worker.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "9e2bc8ef0411c9ce188a71e28c9fcaadb76571e4d214839abd5e5b4d92150894",
+      "sha256": "ddee5a07727d54daaf3c3a595a74367e3ec9f2bc0450158935f7963b086b20af",
       "dependencies": []
     },
     {

@@ -90,7 +90,7 @@ function Invoke-AcceptanceImportAndPrefix {
         -Process $process `
         -ExpectedSession $SessionId `
         -MainWindowHandle $Application.main_handle `
-        -Name '파일에서 경로목록 읽어 추가하기' `
+        -Name '파일에서 경로 목록 추가' `
         -TimeoutSeconds $WaitSeconds `
         -Label 'path-list import dialog'
     $dialogHandle = [IntPtr]$dialog.Current.NativeWindowHandle

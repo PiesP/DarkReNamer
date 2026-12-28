@@ -425,7 +425,7 @@ class VmRunnerTests(unittest.TestCase):
     def picker_checks():
         actions = []
         for command, title, acceptance in (
-                (0x801D, '파일에서 경로목록 읽어 추가하기', 'file'),
+                (0x801D, '파일에서 경로 목록 추가', 'file'),
                 (0x801C, '바꿀 파일 이름 불러오기', 'file'),
                 (0x8013, '모든 파일을 이동할 대상 폴더 선택', 'folder')):
             for action in ('cancel', acceptance):

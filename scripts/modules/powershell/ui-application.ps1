@@ -343,7 +343,7 @@ function Resolve-ObserverPathImportWindowCandidate {
         [Parameter(Mandatory)][long] $MainWindowHandle)
     $matches = @($Windows | Where-Object {
         $_.ProcessId -eq $ProcessId -and $_.Owner -eq $MainWindowHandle -and $_.Visible -and
-        $_.ClassName -ceq '#32770' -and $_.Title -ceq '파일에서 경로목록 읽어 추가하기'
+        $_.ClassName -ceq '#32770' -and $_.Title -ceq '파일에서 경로 목록 추가'
     })
     if ($matches.Count -gt 1) { throw 'Path import has multiple bound native dialogs.' }
     if ($matches.Count -eq 1) { return $matches[0] }
@@ -1661,7 +1661,7 @@ function Start-ObserverApplyFromPublicUi {
         [Windows.Automation.PropertyCondition]::new(
             [Windows.Automation.AutomationElement]::ControlTypeProperty,
             [Windows.Automation.ControlType]::MenuItem)))
-    $matches = @($items | Where-Object { $_.Current.Name -like '*변경 사항 적용*' -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen })
+    $matches = @($items | Where-Object { $_.Current.Name -like '*변경 적용*' -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen })
     if ($matches.Count -ne 1) { throw "$Label public File menu Apply matched $($matches.Count) items." }
     $menuItem = Get-ElementObservation -Element $matches[0]
     $requestTicks = [Diagnostics.Stopwatch]::GetTimestamp()
@@ -1861,7 +1861,7 @@ function Get-ObserverPublicApplyState {
     try {
         $popupElement = [Windows.Automation.AutomationElement]::FromHandle($popup)
         $items = @($popupElement.FindAll([Windows.Automation.TreeScope]::Descendants, $menuType))
-        $matches = @($items | Where-Object { $_.Current.Name -like '*변경 사항 적용*' -and -not $_.Current.IsOffscreen })
+        $matches = @($items | Where-Object { $_.Current.Name -like '*변경 적용*' -and -not $_.Current.IsOffscreen })
         if ($matches.Count -ne 1) { throw "$Label public File menu Apply matched $($matches.Count) items." }
         [ordered]@{ source = 'physical-file-menu'; enabled = [bool]$matches[0].Current.IsEnabled; file_target = $fileTarget; automation = Get-ElementObservation -Element $matches[0] }
     }

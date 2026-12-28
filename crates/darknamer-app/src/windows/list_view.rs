@@ -647,7 +647,7 @@ fn paint_native_list_scrollbars(window: HWND, palette: SemanticPalette) {
                 } else if hot {
                     palette.text_disabled
                 } else {
-                    palette.control_outline
+                    palette.scrollbar_thumb
                 }
             } else if disabled {
                 palette.control_disabled
@@ -1294,7 +1294,14 @@ pub(super) fn handle_header_custom_draw(state: &AppState, lparam: LPARAM) -> Opt
     }
     let padding = scale_dip(HEADER_PADDING_DIP, state.dpi);
     let mut text_rect = rect;
-    text_rect.left = text_rect.left.saturating_add(padding);
+    // The native report view uses a fixed six-pixel subitem margin.
+    // Leave the icon column aligned with its leading image.
+    let leading = if item == 0 {
+        scale_dip(4, state.dpi)
+    } else {
+        6.min(padding)
+    };
+    text_rect.left = text_rect.left.saturating_add(leading);
     text_rect.right = text_rect.right.saturating_sub(padding);
     let flags = header_item.fmt & (HDF_SORTUP | HDF_SORTDOWN);
     let arrow_half_width = scale_dip(SORT_ARROW_HALF_WIDTH_DIP, state.dpi).max(2);

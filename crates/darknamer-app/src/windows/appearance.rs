@@ -200,6 +200,7 @@ pub(super) struct AppearanceResources {
     primary_hover: OwnedSolidBrush,
     primary_pressed: OwnedSolidBrush,
     control_outline: OwnedSolidBrush,
+    disabled_outline: OwnedSolidBrush,
     divider_subtle: OwnedSolidBrush,
     palette: SemanticPalette,
 }
@@ -221,6 +222,7 @@ impl AppearanceResources {
             primary_hover: OwnedSolidBrush::create(palette.primary_hover)?,
             primary_pressed: OwnedSolidBrush::create(palette.primary_pressed)?,
             control_outline: OwnedSolidBrush::create(palette.control_outline)?,
+            disabled_outline: OwnedSolidBrush::create(palette.disabled_outline)?,
             divider_subtle: OwnedSolidBrush::create(palette.divider_subtle)?,
             palette,
         })
@@ -530,6 +532,70 @@ pub(super) enum SeparatorSurface {
     Dialog,
 }
 
+/// Keep one native accessible caption. Only the final, changed count is accented.
+pub(super) fn draw_status_count(state: &AppState, lparam: LPARAM) -> bool {
+    if lparam == 0 || state.status_count.is_null() {
+        return false;
+    }
+    // SAFETY: WM_DRAWITEM supplies this structure for the synchronous callback.
+    let draw = unsafe { &*(lparam as *const DRAWITEMSTRUCT) };
+    let dc = draw.hDC;
+    if draw.CtlType != ODT_STATIC || draw.hwndItem != state.status_count || dc.is_null() {
+        return false;
+    }
+    let Some(_saved) = SavedDcState::save(dc) else {
+        return false;
+    };
+    let mut rect = draw.rcItem;
+    // Match the last native caption committed by the coalescing timer,
+    // including during a resize between model and caption updates.
+    // Each caption has three bounded decimal counts and short localized labels.
+    let mut text = [0_u16; 128];
+    let colors = static_control_colors(state, state.status_count);
+    let flags = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
+    // SAFETY: the callback owns this DC, all text buffers and rectangles live
+    // through their calls, and the saved DC restores the font and colors.
+    unsafe {
+        let background = colors.map_or_else(|| GetSysColorBrush(COLOR_BTNFACE), |c| c.brush);
+        FillRect(dc, &rect, background);
+        SelectObject(dc, state.status_font.as_raw());
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetTextColor(
+            dc,
+            colors.map_or_else(|| GetSysColor(COLOR_BTNTEXT), |c| c.text),
+        );
+        let length = GetWindowTextW(state.status_count, text.as_mut_ptr(), text.len() as i32);
+        let caption = &text[..length.max(0) as usize];
+        let mut extent = rect;
+        if let Some(resources) = &state.appearance_resources
+            && !caption.ends_with(&[32, 48])
+            && let Some(separator) = caption.windows(3).rposition(|s| s == [32, 0xb7, 32])
+            && DrawTextW(dc, text.as_ptr(), -1, &mut extent, flags | DT_CALCRECT) > 0
+            && extent.right <= rect.right
+        {
+            let prefix_len = (separator + 3) as i32;
+            let changed = &text[separator + 3..];
+            let mut leading = rect;
+            if DrawTextW(
+                dc,
+                text.as_ptr(),
+                prefix_len,
+                &mut leading,
+                flags | DT_CALCRECT,
+            ) > 0
+            {
+                DrawTextW(dc, text.as_ptr(), prefix_len, &mut rect, flags);
+                rect.left = leading.right;
+                SetTextColor(dc, resources.palette.changed_standard);
+                DrawTextW(dc, changed.as_ptr(), -1, &mut rect, flags);
+                return true;
+            }
+        }
+        DrawTextW(dc, text.as_ptr(), -1, &mut rect, flags | DT_END_ELLIPSIS);
+    }
+    true
+}
+
 pub(super) fn draw_owner_separator(
     resources: Option<&AppearanceResources>,
     separator: HWND,
@@ -716,7 +782,13 @@ fn paint_button(
             let background = resources.control_brush(pressed, hot, disabled);
             (
                 background,
-                resources.control_outline.as_raw(),
+                if disabled {
+                    resources.disabled_outline.as_raw()
+                } else if default {
+                    resources.primary_normal.as_raw()
+                } else {
+                    resources.control_outline.as_raw()
+                },
                 if disabled {
                     palette.text_disabled
                 } else {

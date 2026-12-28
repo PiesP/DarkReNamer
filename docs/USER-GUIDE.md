@@ -113,8 +113,8 @@ when any row is a directory. Review the rebuilt path, collision, Status, and
 Apply-readiness previews after choosing the folder.
 
 **편집 > 대상 폴더 > 대상 폴더 미리보기 초기화** resets destination parents to the
-original parents while keeping proposed names. **편집 > 제안 이름 초기화** and
-the **제안명 초기화** command-rail button reset proposed names while keeping
+original parents while keeping proposed names. **편집 > 변경 후 이름 초기화** and
+the **이름 초기화** command-rail button reset proposed names while keeping
 destination parents. **편집 > 변경안 실행 취소** (`Ctrl+Z`, Undo proposal) and
 **편집 > 변경안 다시 실행** (`Ctrl+Y`, Redo proposal) step backward and forward
 through bounded in-memory proposal edits (up to 12 steps); structural list

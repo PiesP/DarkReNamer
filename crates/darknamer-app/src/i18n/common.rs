@@ -17,7 +17,7 @@ crate::i18n::catalog! {
         DropLocked = ("현재 작업 중에는 추가할 수 없습니다.", "Cannot add items while the current operation is running.", "現在の処理中は追加できません。");
         DropUnsupported = ("파일 또는 폴더만 추가할 수 있습니다.", "Only files or folders can be added.", "追加できるのはファイルまたはフォルダーのみです。");
         DropFull = ("목록에 더 추가할 수 없습니다.", "The list cannot accept more items.", "一覧にこれ以上追加できません。");
-        StatusSample = ("전체 10000 · 변경 10000 · 선택 10000", "Total 10000 · Changed 10000 · Selected 10000", "全体 10000 · 変更 10000 · 選択 10000");
+        StatusSample = ("전체 10000 · 선택 10000 · 변경 10000", "Total 10000 · Selected 10000 · Changed 10000", "全体 10000 · 選択 10000 · 変更 10000");
         Cancel = ("취소", "Cancel", "キャンセル");
         DestinationFolder = ("대상 폴더", "Destination folder", "移動先フォルダー");
         DestinationFolderShort = ("대상 폴더 (축약)", "Destination folder (shortened)", "移動先フォルダー（省略）");
@@ -60,7 +60,7 @@ crate::i18n::catalog! {
         NameTrailing = ("점 또는 공백으로 끝남", "ends with a dot or space", "末尾がドットまたは空白です");
         NameTooLong = ("Windows 이름 길이 제한을 초과함", "exceeds the Windows name length limit", "Windowsの名前の長さ制限を超えています");
         NameInvalid = ("Windows 이름 규칙에 맞지 않음", "does not follow Windows naming rules", "Windowsの命名規則に従っていません");
-        Utf16Explanation = ("[U+XXXX]는 원본 UTF-16 코드 단위의 표시이며 입력할 이름이 아닙니다. 대괄호와 원본 …도 코드로 표시합니다.", "[U+XXXX] represents an original UTF-16 code unit, not a name to enter. Brackets and literal … are also shown as codes.", "[U+XXXX]は元のUTF-16コード単位の表示であり、入力する名前ではありません。角括弧と元の…もコードで表示します。");
+        Utf16Explanation = ("[U+XXXX]는 원래 이름의 UTF-16 코드 단위로, 입력할 이름이 아닙니다. 이름에 포함된 대괄호와 …도 코드로 표시합니다.", "[U+XXXX] represents an original UTF-16 code unit, not a name to enter. Brackets and literal … are also shown as codes.", "[U+XXXX]は元のUTF-16コード単位の表示であり、入力する名前ではありません。角括弧と元の…もコードで表示します。");
         End = ("끝", "end", "末尾");
         InvalidWidth = ("자릿수 입력이 잘못되었습니다.", "The digit width is invalid.", "桁数の入力が無効です。");
         InvalidInput = ("입력값이 올바르지 않아 목록을 변경하지 않았습니다.", "The input is invalid. The list was not changed.", "入力値が無効なため一覧は変更していません。");
@@ -99,13 +99,13 @@ crate::i18n::catalog! {
         full_examples(shown: &dyn std::fmt::Display, p0: &dyn std::fmt::Display) = ("변경 예시 전체 경로 ({shown}/{p0}개)", "Full-path examples ({shown}/{p0})", "変更例のフルパス（{shown}/{p0} 件）");
         examples(shown: &dyn std::fmt::Display, p0: &dyn std::fmt::Display) = ("변경 예시 ({shown}/{p0}개)", "Change examples ({shown}/{p0})", "変更例（{shown}/{p0} 件）");
         example_details(p0: &dyn std::fmt::Display, p1: &dyn std::fmt::Display, p2: &dyn std::fmt::Display, p3: &dyn std::fmt::Display) = ("\n\n현재 이름: {p0}\n변경 후 이름: {p1}\n현재 전체 경로: {p2}\n변경 후 전체 경로: {p3}", "\n\nCurrent name: {p0}\nProposed name: {p1}\nCurrent full path: {p2}\nProposed full path: {p3}", "\n\n現在の名前: {p0}\n変更後の名前: {p1}\n現在のフルパス: {p2}\n変更後のフルパス: {p3}");
-        example_pair(p0: &dyn std::fmt::Display, p1: &dyn std::fmt::Display) = ("\n\n현재: {p0}\n변경 후: {p1}", "\n\nCurrent: {p0}\nProposed: {p1}", "\n\n現在: {p0}\n変更後: {p1}");
+        example_pair(p0: &dyn std::fmt::Display, p1: &dyn std::fmt::Display) = ("\n변경 전: {p0}\n변경 후: {p1}", "\nBefore: {p0}\nAfter: {p1}", "\n変更前: {p0}\n変更後: {p1}");
         case_only(p0: &dyn std::fmt::Display) = ("대소문자만 변경: {p0}개", "Case-only changes: {p0}", "大文字・小文字のみの変更: {p0} 件");
         cycle_groups(p0: &dyn std::fmt::Display) = ("순환 변경 그룹: {p0}개", "Cyclic rename groups: {p0}", "循環する名前変更グループ: {p0} 件");
         filesystem_steps(p0: &dyn std::fmt::Display) = ("파일 시스템 변경 단계: {p0}개", "Filesystem mutation steps: {p0}", "ファイルシステムの変更手順: {p0} 件");
         plan_fingerprint(fingerprint: &dyn std::fmt::UpperHex) = ("계획 지문: {fingerprint:016X}", "Plan fingerprint: {fingerprint:016X}", "計画のフィンガープリント: {fingerprint:016X}");
         list_revision(revision: &dyn std::fmt::Display) = ("목록 버전: {revision}", "List revision: {revision}", "一覧のリビジョン: {revision}");
-        status_count(p0: &dyn std::fmt::Display, p1: &dyn std::fmt::Display, p2: &dyn std::fmt::Display) = ("전체 {p0} · 변경 {p1} · 선택 {p2}", "Total {p0} · Changed {p1} · Selected {p2}", "全体 {p0} · 変更 {p1} · 選択 {p2}");
+        status_count(p0: &dyn std::fmt::Display, p1: &dyn std::fmt::Display, p2: &dyn std::fmt::Display) = ("전체 {p0} · 선택 {p2} · 변경 {p1}", "Total {p0} · Selected {p2} · Changed {p1}", "全体 {p0} · 選択 {p2} · 変更 {p1}");
         about(product_name: &dyn std::fmt::Display, p0: &dyn std::fmt::Display, compatibility_target: &dyn std::fmt::Display) = ("{product_name} {p0}\n호환 대상: {compatibility_target}\n비공식 Rust 이식판\n개발자 한 명이 AI의 도움을 받아 관리합니다.", "{product_name} {p0}\nCompatibility target: {compatibility_target}\nUnofficial Rust port\nMaintained by one developer with AI assistance.", "{product_name} {p0}\n互換対象: {compatibility_target}\n非公式のRust移植版\n1人の開発者がAIを活用して保守しています。");
         bad_name_advice(p0: &dyn std::fmt::Display) = ("잘못된 대상 이름: {p0} · Windows에서 사용할 수 있는 이름으로 수정하세요.", "Invalid destination name: {p0} · Use a name Windows supports.", "無効な変更後の名前: {p0} · Windowsで使用できる名前に修正してください。");
         preview_details(status: &dyn std::fmt::Display, p0: &dyn std::fmt::Display, p1: &dyn std::fmt::Display, p2: &dyn std::fmt::Display, p3: &dyn std::fmt::Display) = ("{status}\n\n현재 이름: {p0}\n변경 후 이름: {p1}\n현재 전체 경로: {p2}\n대상 전체 경로: {p3}", "{status}\n\nCurrent name: {p0}\nProposed name: {p1}\nCurrent full path: {p2}\nDestination full path: {p3}", "{status}\n\n現在の名前: {p0}\n変更後の名前: {p1}\n現在のフルパス: {p2}\n移動先のフルパス: {p3}");

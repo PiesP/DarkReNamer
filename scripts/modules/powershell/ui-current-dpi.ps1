@@ -899,7 +899,7 @@ try {
             -Process $process `
             -ExpectedSession $ExpectedSessionId `
             -MainWindowHandle $mainHandle `
-            -Name '이름 붙일 파일 불러오기' `
+            -Name '이름을 변경할 파일 선택' `
             -TimeoutSeconds $TimeoutSeconds `
             -Label 'keyboard file dialog'
         $fileName = Get-CurrentDpiFileNameField -FileDialog $fileDialog -Process $process `

@@ -3,7 +3,7 @@
 crate::i18n::catalog! {
     text {
         ApplyRail = ("변경\n적용", "Apply\nchanges", "変更を\n適用");
-        ApplyMenu = ("변경 사항 적용", "Apply changes", "変更を適用");
+        ApplyMenu = ("변경 적용", "Apply changes", "変更を適用");
         ApplyTooltip = ("미리 본 이름 및 대상 폴더 변경을 실제 파일에 적용합니다.", "Apply the previewed names and destination folders to actual files.", "プレビューした名前と移動先フォルダーの変更を実際のファイルに適用します。");
         ReplaceRail = ("찾아\n바꾸기", "Find /\nreplace", "検索・\n置換");
         ReplaceMenu = ("문자열 찾아 바꾸기...", "Find and replace text...", "文字列を検索して置換...");
@@ -32,15 +32,15 @@ crate::i18n::catalog! {
         SequenceRail = ("일련번호\n붙이기", "Add\nsequence", "連番を\n追加");
         SequenceMenu = ("일련번호 붙이기...", "Add sequence numbers...", "連番を追加...");
         SequenceTooltip = ("목록 순서에 따라 파일 이름에 일련번호를 붙입니다.", "Add sequence numbers to file names in list order.", "一覧の順番でファイル名に連番を追加します。");
-        ResetRail = ("제안명\n초기화", "Reset\nproposals", "提案名を\nリセット");
-        ResetMenu = ("제안 이름 초기화", "Reset proposed names", "提案名をリセット");
-        ResetTooltip = ("모든 제안 이름을 현재 이름으로 되돌립니다. 대상 폴더 변경은 유지되며, 완료된 파일 작업은 취소하지 않습니다.", "Reset every proposed name to its current name. Keep destination-folder proposals; completed file operations are not undone.", "すべての提案名を現在の名前に戻します。移動先フォルダーの提案は保持され、完了済みのファイル操作は元に戻りません。");
-        ClearListRail = ("목록\n지우기", "Clear\nlist", "一覧を\nクリア");
+        ResetRail = ("이름\n초기화", "Reset\nproposals", "提案名を\nリセット");
+        ResetMenu = ("변경 후 이름 초기화", "Reset proposed names", "提案名をリセット");
+        ResetTooltip = ("모든 변경 후 이름을 현재 이름으로 되돌립니다. 대상 폴더 변경은 유지되며, 완료된 파일 작업은 취소하지 않습니다.", "Reset every proposed name to its current name. Keep destination-folder proposals; completed file operations are not undone.", "すべての提案名を現在の名前に戻します。移動先フォルダーの提案は保持され、完了済みのファイル操作は元に戻りません。");
+        ClearListRail = ("목록\n비우기", "Clear\nlist", "一覧を\nクリア");
         ClearListMenu = ("목록 비우기", "Clear the list", "一覧を空にする");
         ClearListTooltip = ("목록에서 모든 항목을 제거합니다. 실제 파일은 삭제하지 않습니다.", "Remove all items from the list without deleting actual files.", "実際のファイルを削除せず、一覧からすべての項目を除きます。");
         ManualChangeRail = ("직접\n바꾸기", "Edit\nname", "名前を\n直接編集");
         ManualChangeMenu = ("선택 항목 이름 직접 변경...", "Edit selected proposed name...", "選択した項目の提案名を編集...");
-        ManualChangeTooltip = ("선택한 한 항목의 제안 이름을 직접 변경합니다.", "Edit the proposed name of one selected item.", "選択した1項目の提案名を直接編集します。");
+        ManualChangeTooltip = ("선택한 한 항목의 변경 후 이름을 직접 변경합니다.", "Edit the proposed name of one selected item.", "選択した1項目の提案名を直接編集します。");
         SortRail = ("목록\n정렬", "Sort\nlist", "一覧を\n並べ替え");
         SortMenu = ("목록 정렬...", "Sort the list...", "一覧を並べ替え...");
         SortTooltip = ("선택한 기준으로 목록 순서를 정렬합니다.", "Sort the list using the chosen criterion.", "選択した基準で一覧の順序を並べ替えます。");
@@ -106,7 +106,7 @@ crate::i18n::catalog! {
         VersionTooltip = ("버전, 호환 대상, 유지보수 정보를 표시합니다.", "Show the version, compatibility target and maintenance details.", "バージョン、互換対象、保守体制を表示します。");
         ResetPathRail = ("원래 위치로", "Reset target\nfolders", "移動先を\nリセット");
         ResetPathMenu = ("대상 폴더 미리보기 초기화", "Reset destination-folder proposals", "移動先フォルダーの提案をリセット");
-        ResetPathTooltip = ("각 파일의 대상 폴더를 현재 폴더로 되돌립니다. 제안 이름은 유지되며, 완료된 파일 작업은 취소하지 않습니다.", "Reset each destination folder to the current folder. Keep proposed names; completed file operations are not undone.", "各ファイルの移動先を現在のフォルダーに戻します。提案名は保持され、完了済みのファイル操作は元に戻りません。");
+        ResetPathTooltip = ("각 파일의 대상 폴더를 현재 폴더로 되돌립니다. 변경 후 이름은 유지되며, 완료된 파일 작업은 취소하지 않습니다.", "Reset each destination folder to the current folder. Keep proposed names; completed file operations are not undone.", "各ファイルの移動先を現在のフォルダーに戻します。提案名は保持され、完了済みのファイル操作は元に戻りません。");
         DeleteSelectedCommandRail = ("선택\n제거", "Remove\nselected", "選択項目を\n除く");
         DeleteSelectedCommandMenu = ("선택 항목을 목록에서 제거", "Remove selected items from list", "選択した項目を一覧から除く");
         DeleteSelectedCommandTooltip = ("선택한 항목을 목록에서만 제거합니다. 실제 파일은 삭제하지 않습니다.", "Remove selected items only from the list, without deleting actual files.", "選択した項目を一覧からのみ除きます。実際のファイルは削除しません。");

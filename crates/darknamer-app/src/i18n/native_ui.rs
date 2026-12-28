@@ -51,14 +51,14 @@ crate::i18n::catalog! {
         DialogExportFailureTitle = ("DarkReNamer - 진단 내보내기 실패", "DarkReNamer - Diagnostic export failed", "DarkReNamer - 診断データのエクスポート失敗");
         DialogImportFailureTitle = ("DarkReNamer - 불러오기 실패", "DarkReNamer - Import failed", "DarkReNamer - 読み込み失敗");
         DialogMoveDestinationTitle = ("모든 파일을 이동할 대상 폴더 선택", "Select destination folder for all files", "すべてのファイルの移動先フォルダーを選択");
-        DialogSaveNamesTitle = ("파일명 저장", "Save names", "ファイル名を保存");
-        DialogSavePathsTitle = ("경로명 저장", "Save paths", "パスを保存");
+        DialogSaveNamesTitle = ("파일 이름 저장", "Save names", "ファイル名を保存");
+        DialogSavePathsTitle = ("경로 저장", "Save paths", "パスを保存");
         DialogImportNamesTitle = ("바꿀 파일 이름 불러오기", "Import replacement names", "変更後のファイル名を読み込む");
-        DialogImportPathsTitle = ("파일에서 경로목록 읽어 추가하기", "Add paths from file", "ファイルからパス一覧を追加");
+        DialogImportPathsTitle = ("파일에서 경로 목록 추가", "Add paths from file", "ファイルからパス一覧を追加");
         DialogExportFolderTitle = ("복구 저널 원본을 저장할 폴더 선택", "Select folder for recovery journal originals", "復旧ジャーナル原本の保存先フォルダーを選択");
         DialogSaveLocationTitle = ("DarkReNamer - 저장 위치 확인", "DarkReNamer - Verify save location", "DarkReNamer - 保存先を確認");
         DialogExportLocationTitle = ("DarkReNamer - 진단 내보내기 위치 확인", "DarkReNamer - Verify diagnostic export location", "DarkReNamer - 診断データのエクスポート先を確認");
-        DialogLoadFilesTitle = ("이름 붙일 파일 불러오기", "Select files to rename", "名前を変更するファイルを選択");
+        DialogLoadFilesTitle = ("이름을 변경할 파일 선택", "Select files to rename", "名前を変更するファイルを選択");
         DialogFilterTextFiles = ("텍스트 파일", "Text Files", "テキストファイル");
         DialogFilterAllFiles = ("모든 파일", "All Files", "すべてのファイル");
         DialogSaveNoReplace = ("기존 파일은 덮어쓰지 않습니다. 사용하지 않는 새 파일 이름을 선택해 주세요.", "Existing files are never replaced. Choose a new, unused file name.", "既存のファイルは上書きしません。未使用の新しいファイル名を選択してください。");
@@ -161,8 +161,8 @@ crate::i18n::catalog! {
     }
     messages {
         prompt_manual_current(current: &dyn std::fmt::Display) = ("현재 이름: {current}", "Current name: {current}", "現在の名前: {current}");
-        prompt_preview_before_line(before: &dyn std::fmt::Display) = ("미리보기: {before}", "Preview: {before}", "プレビュー: {before}");
-        prompt_preview_after_line(after: &dyn std::fmt::Display) = ("→ {after}", "→ {after}", "→ {after}");
+        prompt_preview_before_line(before: &dyn std::fmt::Display) = ("변경 전: {before}", "Before: {before}", "変更前: {before}");
+        prompt_preview_after_line(after: &dyn std::fmt::Display) = ("변경 후: {after}", "After: {after}", "変更後: {after}");
         prompt_preview_invalid(reason: &dyn std::fmt::Display) = ("미리보기 오류: {reason}", "Preview error: {reason}", "プレビューエラー: {reason}");
         dialog_prompt_failure(detail: &dyn std::fmt::Display) = ("입력창을 처리하지 못했습니다. {detail}", "The input dialog could not be processed. {detail}", "入力ダイアログを処理できませんでした。{detail}");
         dialog_copy_failure(error: &dyn std::fmt::Display) = ("클립보드에 복사하지 못했습니다: {error}", "Could not copy to the clipboard: {error}", "クリップボードにコピーできませんでした: {error}");

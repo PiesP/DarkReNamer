@@ -483,7 +483,7 @@ pub(crate) fn apply_confirmation_examples(plan: &crate::rename::RenamePlan, full
     } else {
         crate::i18n::common::examples(&(shown), &(plan.rows().len()))
     };
-    for row in plan.rows().iter().take(shown) {
+    for (index, row) in plan.rows().iter().take(shown).enumerate() {
         let (source_parent, source_leaf) = split_windows_path(row.source());
         let (destination_parent, destination_leaf) = split_windows_path(row.destination());
         if full {
@@ -522,6 +522,9 @@ pub(crate) fn apply_confirmation_examples(plan: &crate::rename::RenamePlan, full
                 confirmation_display::pair(source, destination, APPLY_CONFIRMATION_SNIPPET_CHARS);
             elided |= display.elided;
             comparison_hidden |= display.hidden;
+            if index > 0 {
+                text.push('\n');
+            }
             text.push_str(&crate::i18n::common::example_pair(
                 &(display.before),
                 &(display.after),
@@ -1745,7 +1748,7 @@ mod tests {
             (SEQUENCE, "일련번호\n붙이기", 3, 2),
         ];
         let right = [
-            (RESET, "제안명\n초기화", 0, 0),
+            (RESET, "이름\n초기화", 0, 0),
             (MANUAL_CHANGE, "직접\n바꾸기", 1, 0),
             (DELETE_SELECTED_COMMAND, "선택\n제거", 1, 1),
             (SORT, "목록\n정렬", 1, 2),
@@ -2123,8 +2126,17 @@ mod tests {
             let surface = luma(palette.surface_window);
             assert!(
                 surface.abs_diff(luma(palette.control_outline))
+                    > surface.abs_diff(luma(palette.disabled_outline))
+            );
+            assert!(
+                surface.abs_diff(luma(palette.disabled_outline))
                     > surface.abs_diff(luma(palette.divider_subtle))
             );
+            assert!(
+                surface.abs_diff(luma(palette.scrollbar_thumb))
+                    > surface.abs_diff(luma(palette.control_outline))
+            );
+            assert!(surface.abs_diff(luma(palette.control_hover)) > 120_000);
             assert!(
                 luma(palette.text_disabled).abs_diff(luma(palette.control_disabled))
                     > surface.abs_diff(luma(palette.control_outline))
@@ -2198,12 +2210,12 @@ mod tests {
         assert_eq!(RailDensity::Compact.metrics(192).rail_width, 104);
         assert_eq!(
             rail_tool_spec(RESET).map(|tool| tool.label),
-            Some("제안명\n초기화")
+            Some("이름\n초기화")
         );
         let reset = command_ui_spec(RESET).ok_or("name reset command missing")?;
-        assert_eq!(reset.menu_label, "제안 이름 초기화");
-        assert_eq!(reset.rail_spoken_label(), "제안명 초기화");
-        assert!(reset.tooltip_label.contains("제안 이름"));
+        assert_eq!(reset.menu_label, "변경 후 이름 초기화");
+        assert_eq!(reset.rail_spoken_label(), "이름 초기화");
+        assert!(reset.tooltip_label.contains("변경 후 이름"));
         assert!(reset.tooltip_label.contains("대상 폴더 변경은 유지"));
         assert!(
             reset
@@ -3615,7 +3627,7 @@ mod tests {
         });
 
         assert_eq!(status.message_text(), "복구 상태를 확인하세요.");
-        assert_eq!(status.count_text(), "전체 120 · 변경 37 · 선택 2");
+        assert_eq!(status.count_text(), "전체 120 · 선택 2 · 변경 37");
 
         status.set_preview_counts(PreviewCounts {
             total: 121,
@@ -3623,7 +3635,7 @@ mod tests {
             selected: 3,
         });
         assert_eq!(status.message_text(), "복구 상태를 확인하세요.");
-        assert_eq!(status.count_text(), "전체 121 · 변경 38 · 선택 3");
+        assert_eq!(status.count_text(), "전체 121 · 선택 3 · 변경 38");
 
         status.clear_recovery();
         assert_eq!(status.message_text(), "파일 변경 중: 3/10 단계");
@@ -3637,7 +3649,7 @@ mod tests {
 
         let empty = UiStatus::default();
         assert_eq!(empty.message_text(), EMPTY_LIST_STATUS);
-        assert_eq!(empty.count_text(), "전체 0 · 변경 0 · 선택 0");
+        assert_eq!(empty.count_text(), "전체 0 · 선택 0 · 변경 0");
 
         let mut promoted = UiStatus::with_transient("일시 상태");
         promoted.set_recovery("복구 상태");
@@ -4363,7 +4375,7 @@ mod tests {
         let plan =
             confirmation_plan(&[(r"C:\work\old.txt".to_owned(), r"C:\work\new.txt".to_owned())])?;
         let examples = apply_confirmation_examples(&plan, false);
-        assert!(examples.contains("현재: old.txt"));
+        assert!(examples.contains("변경 예시 (1/1개)\n변경 전: old.txt"));
         assert!(examples.contains("변경 후: new.txt"));
         assert!(!examples.contains("생략"));
         assert!(!examples.contains("축약문에 차이가 드러나지 않습니다"));
@@ -4427,12 +4439,15 @@ mod tests {
 
         let examples = apply_confirmation_examples(&plan, false);
         assert!(examples.contains("변경 예시 (2/3개)"));
-        assert_eq!(examples.matches("\n현재: ").count(), 2);
+        assert_eq!(examples.matches("\n변경 전: ").count(), 2);
         assert_eq!(examples.matches("\n변경 후: ").count(), 2);
         assert!(!examples.contains("third-original"));
-        for line in examples.lines().filter(|line| line.starts_with("현재: ")) {
+        for line in examples
+            .lines()
+            .filter(|line| line.starts_with("변경 전: "))
+        {
             assert!(
-                line.trim_start_matches("현재: ").chars().count()
+                line.trim_start_matches("변경 전: ").chars().count()
                     <= APPLY_CONFIRMATION_SNIPPET_CHARS
             );
         }
@@ -4592,8 +4607,8 @@ mod tests {
         ))?;
         let requirements = preflight_plan(&plan, &mut backend)?;
         let examples = apply_confirmation_examples(&plan, false);
-        assert!(examples.contains("현재: a.txt\n변경 후: x.txt"));
-        assert!(examples.contains("현재: b.txt\n변경 후: c.txt"));
+        assert!(examples.contains("변경 전: a.txt\n변경 후: x.txt"));
+        assert!(examples.contains("변경 전: b.txt\n변경 후: c.txt"));
         assert!(!examples.contains("D.TXT"));
         let full = apply_confirmation_examples(&plan, true);
         assert!(full.contains(r"현재 전체 경로: C:\work\a.txt"));
@@ -5120,7 +5135,8 @@ mod tests {
             let choice = layout.choice.ok_or("choice rect missing")?;
             assert!(preview.y > choice.bottom());
             assert!(preview.bottom() < layout.separator.y);
-            assert_eq!(preview.width, layout.title.width);
+            assert_eq!(preview.x - layout.title.x, scale_dip(6, dpi));
+            assert_eq!(preview.right() + scale_dip(6, dpi), layout.title.right());
             assert!(preview.height >= measured.line_height * 2 + scale_dip(4, dpi));
             assert!(layout.ok.bottom() <= layout.client.height);
         }
@@ -5308,18 +5324,18 @@ mod tests {
                     layout.list.width,
                 );
                 if dpi == 192 && preference == RailDensityPreference::Automatic {
-                    assert_eq!(client_width, 1_161);
+                    assert_eq!(client_width, 1_177);
                     assert_eq!(layout.list.width, 903);
                 }
                 if dpi == 192 {
-                    let previous_explicit_width = match preference {
+                    let expected_explicit_width = match preference {
                         RailDensityPreference::Automatic => None,
-                        RailDensityPreference::Comfortable => Some(1_161),
-                        RailDensityPreference::Compact => Some(1_153),
+                        RailDensityPreference::Comfortable => Some(1_177),
+                        RailDensityPreference::Compact => Some(1_161),
                         RailDensityPreference::MenuOnly => Some(1_111),
                     };
-                    if let Some(previous_explicit_width) = previous_explicit_width {
-                        assert_eq!(client_width, previous_explicit_width);
+                    if let Some(expected_explicit_width) = expected_explicit_width {
+                        assert_eq!(client_width, expected_explicit_width);
                     }
                 }
             }

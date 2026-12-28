@@ -35,7 +35,7 @@ function Get-ProductionLanguageSpec {
     param([Parameter(Mandatory)][ValidateSet('ko', 'en', 'ja')][string] $Language)
     switch ($Language) {
         'ko' { [ordered]@{
-            picker = '이름 붙일 파일 불러오기'; prefix = '이름 앞에 문자열 붙이기'
+            picker = '이름을 변경할 파일 선택'; prefix = '이름 앞에 문자열 붙이기'
             apply = 'DarkReNamer - 안전한 적용 확인'; empty = '파일이나 폴더를 여기에 끌어오세요'
             menu = '언어(&L) · 다음 실행부터'; rail = '이름 앞에 문자열 붙이기...'
             system = '시스템 언어'; question = '계획된 파일 변경을 적용하시겠습니까?'
@@ -1118,7 +1118,7 @@ function Invoke-ProductionPickerChecks {
     $actions = [Collections.Generic.List[object]]::new()
     $Record['actions'] = $actions
     $specs = @(
-        @{ command = 0x801D; title = '파일에서 경로목록 읽어 추가하기'; selection = $paths; folder = $false },
+        @{ command = 0x801D; title = '파일에서 경로 목록 추가'; selection = $paths; folder = $false },
         @{ command = 0x801C; title = '바꿀 파일 이름 불러오기'; selection = $names; folder = $false },
         @{ command = 0x8013; title = '모든 파일을 이동할 대상 폴더 선택'; selection = $destination; folder = $true }
     )

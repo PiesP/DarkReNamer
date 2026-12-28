@@ -5936,7 +5936,7 @@ mod tests {
             );
         }
         let file = &owner_draw.file;
-        assert_eq!(file.leaf.name, "변경 사항 적용\tCtrl+S");
+        assert_eq!(file.leaf.name, "변경 적용\tCtrl+S");
         assert_ne!(file.leaf.state & STATE_SYSTEM_UNAVAILABLE as i32, 0);
         assert!(!file.uia_leaf.element.is_enabled, "{file:#?}");
 

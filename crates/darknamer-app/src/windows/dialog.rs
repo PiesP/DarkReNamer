@@ -1416,20 +1416,29 @@ fn arrange_prompt(window: HWND, state: &mut PromptState, center_on_owner: bool) 
         calculate_prompt_layout(state.dpi, measured, fields, maximum_client)
     };
     move_prompt_control(state.title, layout.title);
+    // Keep wrapped labels intact when a narrow work area limits the field.
+    let place_label = |control, mut rect: LayoutRect| {
+        if rect.width >= measured.label_width && measured.label_height > 0 {
+            let offset = (rect.height - measured.label_height).max(0) / 2;
+            rect.y += offset;
+            rect.height -= offset;
+        }
+        move_prompt_control(control, rect);
+    };
     if let Some(rect) = layout.edit_one {
         move_prompt_control(state.edit_one, rect);
     }
     if let Some(rect) = layout.label_one {
-        move_prompt_control(state.label_one, rect);
+        place_label(state.label_one, rect);
     }
     if let Some(rect) = layout.edit_two {
         move_prompt_control(state.edit_two, rect);
     }
     if let Some(rect) = layout.label_two {
-        move_prompt_control(state.label_two, rect);
+        place_label(state.label_two, rect);
     }
     if let Some(rect) = layout.choice_label {
-        move_prompt_control(state.choice_label, rect);
+        place_label(state.choice_label, rect);
     }
     if let Some(rect) = layout.choice {
         move_prompt_control(state.combo, rect);
@@ -1971,11 +1980,14 @@ fn refresh_prompt_preview(window: HWND, state: &mut PromptState) {
     };
     let tone_changed = state.preview_tone != output.tone;
     state.preview_tone = output.tone;
-    if state.preview_text != output.text {
+    let text_changed = state.preview_text != output.text;
+    if text_changed {
         state.preview_text = output.text;
         set_status(state.preview, &state.preview_text);
-    } else if tone_changed {
-        // SAFETY: preview is our live STATIC child; invalidating repaints its new tone.
+    }
+    if text_changed || tone_changed {
+        // WM_SETTEXT may paint with system colors while the state is leased.
+        // SAFETY: invalidate our live STATIC for a deferred themed repaint.
         unsafe { InvalidateRect(state.preview, null(), 1) };
     }
 }
