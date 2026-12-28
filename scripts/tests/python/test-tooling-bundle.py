@@ -351,6 +351,15 @@ with verified.importer() as imports:
             self.assertEqual({name: (root / "scripts" / name).read_bytes() for name in wrappers},
                              originals)
 
+            body = root / "scripts/powershell-controller-body.ps1.in"
+            template = body.read_bytes()
+            for marker in (b"", b"@COMMAND@@COMMAND@", b"@COMMAND@@VERIFIED_TOOLING_INITIALIZER@"):
+                with self.subTest(marker=marker):
+                    body.write_bytes(template.replace(b"@COMMAND@", marker))
+                    invalid = subprocess.run([*command, "--check"], capture_output=True)
+                    self.assertNotEqual(invalid.returncode, 0)
+                    self.assertIn(b"Unexpected", invalid.stderr)
+
     def test_generator_requires_each_pin_once_and_preserves_encoding(self) -> None:
         generator = runpy.run_path(str(REPOSITORY / "scripts/update-tooling-bundle.py"))
         for function, names, quote, prefixes in (

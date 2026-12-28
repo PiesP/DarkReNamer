@@ -53,9 +53,9 @@ GUEST_PRIVATE_ROLES = (
 )
 UI_PRIVATE_ROLES = (
     "powershell-ui-bootstrap", "powershell-ui-appearance", "powershell-ui-native",
-    "powershell-ui-menu", "powershell-ui-input", "powershell-ui-application",
-    "powershell-ui-fixtures", "powershell-ui-context-scenarios",
-    "powershell-ui-regression", "powershell-ui-current-dpi",
+    "powershell-ui-menu", "powershell-ui-current-dpi", "powershell-ui-input",
+    "powershell-ui-application", "powershell-ui-fixtures",
+    "powershell-ui-context-scenarios", "powershell-ui-regression",
 )
 RECOVERY_PRIVATE_ROLES = (
     "powershell-recovery-bootstrap", "powershell-recovery-journal",
@@ -153,16 +153,13 @@ PUBLIC_BOOTSTRAPS = (
      "Verify the immutable issue 236 target and a current read-only root collection.",
      "contracts-retained-disposition", "str(error)"),
 )
-POWERSHELL_BOOTSTRAPS = (
-    "scripts/run-windows-vm-tests.ps1",
-    "scripts/collect-retained-root-proof.ps1",
-    "scripts/windows-vm-guest.ps1",
-    "scripts/windows-vm-acceptance.ps1",
-    "scripts/windows-vm-recovery-acceptance.ps1",
-)
-POWERSHELL_FRAGMENTS = {
-    "@BOOTSTRAP_HELPERS@": "scripts/powershell-bootstrap-helpers.ps1.in",
-    "@VERIFIED_TOOLING_INITIALIZER@": "scripts/powershell-verified-tooling-initializer.ps1.in",
+# Only these fixed command and definition sets can enter a generated wrapper.
+POWERSHELL_BOOTSTRAPS = {
+    "scripts/run-windows-vm-tests.ps1": ("controller", "Invoke-DrWindowsVmController", CONTROLLER_PRIVATE_ROLES),
+    "scripts/collect-retained-root-proof.ps1": ("controller", "Invoke-DrMaintainedRootProofCollection", CONTROLLER_PRIVATE_ROLES),
+    "scripts/windows-vm-guest.ps1": ("guest", "Invoke-DrWindowsVmGuest", GUEST_PRIVATE_ROLES),
+    "scripts/windows-vm-acceptance.ps1": ("ui", "Invoke-DrWindowsVmAcceptance", GUEST_PRIVATE_ROLES + UI_PRIVATE_ROLES),
+    "scripts/windows-vm-recovery-acceptance.ps1": ("recovery", "Invoke-DrWindowsVmRecoveryAcceptance", GUEST_PRIVATE_ROLES + RECOVERY_PRIVATE_ROLES),
 }
 PIN_PATTERN = re.compile(
     r'^(TOOLING_(?:MANIFEST|LOADER)_SHA256 = )(?:(?:"[0-9a-f]{64}")|(?:"0" \* 64))$',
@@ -248,15 +245,29 @@ def generated_powershell_bootstrap(
 ) -> bytes:
     template = (root / (relative + ".in")).read_bytes()
     text = template.decode("utf-8-sig")
-    for placeholder, fragment in POWERSHELL_FRAGMENTS.items():
-        count = text.count(placeholder)
-        required = (placeholder == "@BOOTSTRAP_HELPERS@" or
-                    relative not in {"scripts/run-windows-vm-tests.ps1",
-                                     "scripts/collect-retained-root-proof.ps1"})
-        if count != int(required):
-            raise ValueError(f"{relative} must contain {placeholder} at its expected location.")
-        if count:
-            text = text.replace(placeholder, (root / fragment).read_text(encoding="utf-8"))
+    kind, command, roles = POWERSHELL_BOOTSTRAPS[relative]
+    body = "controller" if kind == "controller" else "observer"
+    fragments = [
+        ("@BOOTSTRAP_HELPERS@", "bootstrap-helpers"),
+        ("@ENTRY_BODY@", body + "-body"),
+    ]
+    if body == "observer":
+        fragments.append(("@VERIFIED_TOOLING_INITIALIZER@", "verified-tooling-initializer"))
+    for marker, fragment in fragments:
+        if text.count(marker) != 1:
+            raise ValueError(f"{relative} must contain {marker} exactly once.")
+        contents = (root / "scripts" / f"powershell-{fragment}.ps1.in").read_text(encoding="utf-8")
+        text = text.replace(marker, contents.rstrip("\n") if marker == "@ENTRY_BODY@" else contents)
+    for marker, value, expected in (
+        ("@COMMAND@", command, 1),
+        ("@KIND@", kind, 0 if kind == "controller" else 3),
+        ("@DEFINITIONS@", "\n".join(f"    '{role}'" for role in roles), 1),
+    ):
+        if text.count(marker) != expected:
+            raise ValueError(f"Unexpected {marker} count for {relative}.")
+        text = text.replace(marker, value)
+    if re.search(r"@[A-Z_]+@", text):
+        raise ValueError(f"Unexpected template marker in {relative}.")
     prefix = b"\xef\xbb\xbf" if template.startswith(b"\xef\xbb\xbf") else b""
     return updated_powershell_bootstrap(
         prefix + text.encode("utf-8"), manifest_sha256=manifest_sha256,

@@ -2853,15 +2853,49 @@ while (-not [IO.File]::Exists($ReleasePath)) { Start-Sleep -Milliseconds 50 }
         $hostRunnerText,
         '(?m)^\s+(?:\$registeredTask\s+=\s+)?Register-DrVmTask\s+`\s*$'
     )
-    if ($taskRegistrationMatches.Count -ne 5) {
+    if ($taskRegistrationMatches.Count -ne 4) {
         throw 'Every Windows VM task registration must be enumerated by the controller contract test.'
     }
     $directPowerShellActions = [regex]::Matches(
         $hostRunnerText,
         '(?m)^\s+-Execute \$powerShell `\s*$'
     )
-    if ($directPowerShellActions.Count -ne 5) {
+    if ($directPowerShellActions.Count -ne 4) {
         throw 'Core, UI, recovery, and rescue tasks must launch their verified PowerShell entrypoint directly.'
+    }
+    $rescueSource = Join-Path $toolingScriptsRoot 'modules/powershell/controller-rescue.ps1'
+    $rescueTokens = $null
+    $rescueErrors = $null
+    $rescueAst = [Management.Automation.Language.Parser]::ParseFile($rescueSource, [ref]$rescueTokens, [ref]$rescueErrors)
+    if ($rescueErrors.Count -ne 0) { throw 'The rescue task source did not parse.' }
+    $rescueFunctions = @($rescueAst.FindAll({
+        param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst]
+    }, $true))
+    $sharedRescue = @($rescueFunctions | Where-Object Name -CEQ 'Invoke-AcceptanceRescueTask')
+    $rescueRegistrations = @($rescueAst.FindAll({
+        param($node)
+        $node -is [Management.Automation.Language.CommandAst] -and $node.GetCommandName() -ceq 'Register-DrVmTask'
+    }, $true))
+    if ($sharedRescue.Count -ne 1 -or $rescueRegistrations.Count -ne 1 -or
+        $rescueRegistrations[0].Extent.StartOffset -le $sharedRescue[0].Body.Extent.StartOffset -or
+        $rescueRegistrations[0].Extent.EndOffset -ge $sharedRescue[0].Body.Extent.EndOffset) {
+        throw 'Rescue task registration must use one shared site.'
+    }
+    foreach ($entrypoint in @{
+        'Invoke-AcceptanceTextScaleRescue' = 'text-scale'
+        'Invoke-AcceptanceHighContrastRescue' = 'high-contrast'
+    }.GetEnumerator()) {
+        $wrapper = @($rescueFunctions | Where-Object Name -CEQ $entrypoint.Key)
+        if ($wrapper.Count -ne 1) { throw "Missing rescue entrypoint '$($entrypoint.Key)'." }
+        $calls = @($wrapper[0].Body.FindAll({
+            param($node)
+            $node -is [Management.Automation.Language.CommandAst] -and
+                $node.GetCommandName() -ceq 'Invoke-AcceptanceRescueTask'
+        }, $true))
+        if ($calls.Count -ne 1 -or $calls[0].Extent.Text -cnotmatch ('\s-Kind\s+' + $entrypoint.Value + '\b')) {
+            throw "Rescue entrypoint '$($entrypoint.Key)' must select its shared task registration."
+        }
     }
     foreach ($registration in $taskRegistrationMatches) {
         $nextStart = $hostRunnerText.IndexOf(
@@ -2885,7 +2919,7 @@ while (-not [IO.File]::Exists($ReleasePath)) { Start-Sleep -Milliseconds 50 }
             $hostRunnerText,
             [regex]::Escape('-RuntimeRoot "'),
             [Text.RegularExpressions.RegexOptions]::IgnoreCase
-        ).Count -ne 5) {
+        ).Count -ne 4) {
         throw 'Each Windows VM observer command must include exactly one runtime-root argument.'
     }
     $guestEntryText = Get-Content -LiteralPath (Join-Path $toolingScriptsRoot 'modules/powershell/guest-entry.psm1') -Raw
@@ -3634,7 +3668,7 @@ if ($waitProbeResult.natural_status -cne 'natural-exit' -or
             $hostRunnerText,
             [regex]::Escape('-RuntimeRoot $runtime '),
             [Text.RegularExpressions.RegexOptions]::IgnoreCase
-        ).Count -ne 3 -or
+        ).Count -ne 2 -or
         [regex]::Matches(
             $hostRunnerText,
             [regex]::Escape('-RuntimeRoot $runtimeRoot '),

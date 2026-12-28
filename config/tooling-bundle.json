@@ -180,7 +180,7 @@
       "bundle": "tooling-vm-launcher.py",
       "kind": "python",
       "module": "darkrenamer_tooling.vm.launcher",
-      "sha256": "1f81ad330160089977708eea70de88c9c97b1a0e757a7f54a7c60ae12e857319",
+      "sha256": "a9d0b3a85fade4239e231bb6c1be83892cbae88ff07cfabc7f268ba93eac6393",
       "dependencies": [
         "tooling-loader",
         "package-root",
@@ -200,7 +200,7 @@
       "bundle": "tooling-vm-gui.py",
       "kind": "python",
       "module": "darkrenamer_tooling.vm.gui",
-      "sha256": "1ffb1156215390f7a92f20259e3fcb05b1d7122541d82b01626fce2c76f920c3",
+      "sha256": "3b949a62d207b5ebdd08d5f24eaac2736f7b018e09bf6d4e1b14a4de6b06fca3",
       "dependencies": [
         "tooling-loader",
         "package-root",
@@ -281,7 +281,7 @@
       "bundle": "tooling-contracts-owned-cleanup.py",
       "kind": "python",
       "module": "darkrenamer_tooling.contracts.owned_cleanup",
-      "sha256": "b672d5e06d2b814353db8bfee76f133efaf84c8d46ef8bb6a025b4f085312865",
+      "sha256": "6f14e06a1a41d967bfe1972bac3e4e6482f16637dfaa5e1172596d1f9f488835",
       "dependencies": [
         "package-root",
         "package-contracts",
@@ -446,7 +446,7 @@
       "bundle": "tooling-evidence-gui.py",
       "kind": "python",
       "module": "darkrenamer_tooling.evidence.gui",
-      "sha256": "a78254178cf888e1ed5d41bdfcd9d2a264019a882356228bbdb49cd10b05b159",
+      "sha256": "762671066f6ac3205fea742e71cc4f279c8d4193afc706b3df8b51350dd3b87a",
       "dependencies": [
         "tooling-loader",
         "package-root",
@@ -681,12 +681,12 @@
         "powershell-ui-appearance",
         "powershell-ui-native",
         "powershell-ui-menu",
+        "powershell-ui-current-dpi",
         "powershell-ui-input",
         "powershell-ui-application",
         "powershell-ui-fixtures",
         "powershell-ui-context-scenarios",
         "powershell-ui-regression",
-        "powershell-ui-current-dpi",
         "powershell-guest-contracts",
         "powershell-guest-process",
         "powershell-guest-native",
@@ -819,7 +819,7 @@
       "bundle": "controller-rescue.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "682a7ea01eb84a18040c3f53eb5cca0e99c180f582d9d75aff3c6df06396f8f5",
+      "sha256": "e60281fdd09c6287efdbe77664d4ca52662521c56d4eb270c247c7185834a25c",
       "dependencies": []
     },
     {

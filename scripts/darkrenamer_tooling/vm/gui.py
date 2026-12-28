@@ -16,12 +16,19 @@ import sys
 
 from darkrenamer_tooling.vm import launcher
 from darkrenamer_tooling.vm import host_tools
-from darkrenamer_tooling.vm.connection import load_connection_profile, guest_preflight
+from darkrenamer_tooling.vm.connection import (
+    digest, guest_preflight, load_connection_profile, ordinary_file, read_json, require,
+)
 from darkrenamer_tooling.formats.png import PngPolicy, decode_png_bytes
 from darkrenamer_tooling.contracts.tooling import (
     RECORD_NAME, stage_verified_tooling, staged_tooling_files, trusted_tooling_inventory,
 )
-from darkrenamer_tooling.contracts.owned_cleanup import verify_owned_performance_text_scale
+from darkrenamer_tooling.contracts.owned_cleanup import (
+    CUSTOM_PLAN, CUSTOM_RUN_ID, GUI_APPLY_PLAN, OWNED_PERFORMANCE_PROFILE_SHA256,
+    PICKER_PLAN, PICKER_RUN_ID, READINESS_BRACKET_CONTRACT,
+    RUNTIME_BASELINE_PLAN, RUNTIME_BASELINE_RUN_ID, first_clear_text_scale_restored,
+    verify_owned_performance_text_scale,
+)
 from darkrenamer_tooling.evidence.archive import EvidenceError
 
 
@@ -34,87 +41,19 @@ V2_PROFILE_ID = "vm-automated-v2-owned-resources"
 V2_PROFILE_FILE = "vm-automated-v2.json"
 MAX_PNG_PIXELS = 32 * 1024 * 1024
 MAX_PNG_DECODED_BYTES = 128 * 1024 * 1024
-RUNS = (
-    {
-        "run_id": "01-full-context-light-800x600-96-text100",
-        "mode": "full-context",
-        "appearance": "light",
-        "width": 800,
-        "height": 600,
-        "dpi": 96,
-        "text_scale_percent": 100,
-    },
-    {
-        "run_id": "02-standard-light-800x600-96-text100",
-        "mode": "standard",
-        "appearance": "light",
-        "width": 800,
-        "height": 600,
-        "dpi": 96,
-        "text_scale_percent": 100,
-    },
-    {
-        "run_id": "03-standard-light-800x600-96-text150",
-        "mode": "text-scale",
-        "appearance": "light",
-        "width": 800,
-        "height": 600,
-        "dpi": 96,
-        "text_scale_percent": 150,
-    },
-    {
-        "run_id": "04-tooltip-dark-1366x768-144-text100",
-        "mode": "tooltip",
-        "appearance": "dark",
-        "width": 1366,
-        "height": 768,
-        "dpi": 144,
-        "text_scale_percent": 100,
-    },
-)
-V2_RUNS = tuple({**run, "run_id": f"{run['run_id']}-owned-v2"} for run in RUNS)
 APPEARANCE_PAIR_ID = "appearance-pair-light-dark-light"
+PAIR_MODE = "appearance-pair"
+PERFORMANCE_MODE = "performance-sample"
 PERFORMANCE_RUN_ID = "performance-sample-v2-1366x768-96-text100"
 OWNED_PERFORMANCE_RUN_ID = "performance-sample-v2-owned-r3-1366x768-96-text100"
-OWNED_PERFORMANCE_PROFILE_SHA256 = "11ce058fdbb51614ac519fabe37fa587fde284fcba4e76ea5e423570243c494f"
 FIRST_CLEAR_MODE = "first-clear-observation"
 FIRST_CLEAR_RUN_ID = "first-clear-observation-v1-1366x768-96-text100"
 PICKER_MODE = "picker-identity-observation"
-PICKER_RUN_ID = "picker-identity-observation-v1-1366x768-96-text100"
 CUSTOM_MODE = "custom-input-identity-observation"
-CUSTOM_RUN_ID = "custom-input-identity-observation-v1-1366x768-96-text100"
 RUNTIME_BASELINE_MODE = "runtime-baseline"
-RUNTIME_BASELINE_RUN_ID = "runtime-baseline-v2-1366x768-96-text100"
 GUI_APPLY_MODE = "gui-apply-feedback"
 GUI_APPLY_RUN_PREFIX = "gui-apply-feedback-v1-owned-r3-1366x768-96-text100-"
 GUI_APPLY_CASES = ("success-100", "success-1000", "success-10000", "cancel-10000")
-GUI_APPLY_PLAN = {
-    "success_counts": [100, 1000, 10000], "representative_count": 1000,
-    "representative_processes": 6, "first_1000_counts_toward_six": True,
-    "single_cancel_count": 10000, "observation_poll_ms": 10,
-    "close_readiness_selector": 22, "close_readiness_mask": 31,
-}
-READINESS_BRACKET_CONTRACT = "qpc-polled-readiness-v1"
-RUNTIME_BASELINE_PLAN = {
-    "startup_cells": ["fresh-system", "saved-system", "saved-english"],
-    "idle_seconds": 30, "populated_rows": 1000, "sample_interval_ms": 200,
-    "icon_poll_interval_ms": 100, "maximum_seconds": 600,
-    "transform_cases": ["grow", "shrink", "no-op"],
-    "sample_clock_contract": "qpc-identity-v2",
-}
-PICKER_PLAN = {
-    "ordinary_rows": [100], "idle_ms": 1000, "picker_settle_ms": 350,
-    "sample_interval_ms": 200,
-    "maximum_seconds": 120, "command_timeout_ms": 5000,
-    "fixture_file_limit": 100, "full_performance_sample": False,
-}
-CUSTOM_PLAN = {
-    "ordinary_rows": [100], "idle_ms": 1000, "sample_interval_ms": 200,
-    "maximum_seconds": 120, "command_timeout_ms": 5000,
-    "fixture_file_limit": 100, "prompt_settle_ms": 350, "controlled_hidden_ms": 700,
-    "confirmed_prefix": "confirmed-", "cancelled_prefix": "cancelled-",
-    "prompt_count": 2, "full_performance_sample": False,
-}
 FIRST_CLEAR_PRODUCT_REFERENCE_SHA = "d37f73cbb1e93dbc4334b6a92b0bdfbf4a8ddda2"
 FIRST_CLEAR_PLAN = {
     "ordinary_rows": [100, 1000, 10000], "idle_seconds": 30,
@@ -126,69 +65,46 @@ FIRST_CLEAR_PLAN = {
 }
 
 
+def desktop_run(run_id: str, mode: str, *, appearance: str = "light",
+                width: int = 1366, height: int = 768, dpi: int = 96,
+                text_scale_percent: int = 100) -> dict:
+    return {"run_id": run_id, "mode": mode, "appearance": appearance,
+            "width": width, "height": height, "dpi": dpi,
+            "text_scale_percent": text_scale_percent}
+
+
+RUNS = (
+    desktop_run("01-full-context-light-800x600-96-text100", "full-context", width=800, height=600),
+    desktop_run("02-standard-light-800x600-96-text100", "standard", width=800, height=600),
+    desktop_run("03-standard-light-800x600-96-text150", "text-scale", width=800, height=600,
+                text_scale_percent=150),
+    desktop_run("04-tooltip-dark-1366x768-144-text100", "tooltip", appearance="dark", dpi=144),
+)
+V2_RUNS = tuple({**run, "run_id": f"{run['run_id']}-owned-v2"} for run in RUNS)
+REVIEWED_V2_PROFILE = {
+    "acceptance_profile_id": V2_PROFILE_ID,
+    "acceptance_profile_sha256": OWNED_PERFORMANCE_PROFILE_SHA256,
+}
+
+
 def first_clear_run() -> dict:
-    return {"run_id": FIRST_CLEAR_RUN_ID, "mode": FIRST_CLEAR_MODE,
-            "appearance": "light", "width": 1366, "height": 768, "dpi": 96,
-            "text_scale_percent": 100, "acceptance_profile_id": V1_PROFILE_ID}
+    return {**desktop_run(FIRST_CLEAR_RUN_ID, FIRST_CLEAR_MODE),
+            "acceptance_profile_id": V1_PROFILE_ID}
 
 
 def picker_run() -> dict:
-    return {"run_id": PICKER_RUN_ID, "mode": PICKER_MODE,
-            "appearance": "light", "width": 1366, "height": 768, "dpi": 96,
-            "text_scale_percent": 100, "acceptance_profile_id": V2_PROFILE_ID,
-            "acceptance_profile_sha256": OWNED_PERFORMANCE_PROFILE_SHA256}
+    return {**desktop_run(PICKER_RUN_ID, PICKER_MODE),
+            **REVIEWED_V2_PROFILE}
 
 
 def custom_run() -> dict:
-    return {"run_id": CUSTOM_RUN_ID, "mode": CUSTOM_MODE,
-            "appearance": "light", "width": 1366, "height": 768, "dpi": 96,
-            "text_scale_percent": 100, "acceptance_profile_id": V2_PROFILE_ID,
-            "acceptance_profile_sha256": OWNED_PERFORMANCE_PROFILE_SHA256}
+    return {**desktop_run(CUSTOM_RUN_ID, CUSTOM_MODE),
+            **REVIEWED_V2_PROFILE}
 
 
 def runtime_baseline_run() -> dict:
-    return {"run_id": RUNTIME_BASELINE_RUN_ID, "mode": RUNTIME_BASELINE_MODE,
-            "appearance": "light", "width": 1366, "height": 768, "dpi": 96,
-            "text_scale_percent": 100, "acceptance_profile_id": V2_PROFILE_ID,
-            "acceptance_profile_sha256": OWNED_PERFORMANCE_PROFILE_SHA256}
-
-
-def first_clear_text_scale_restored(observations: object) -> bool:
-    if not isinstance(observations, dict):
-        return False
-    proof = observations.get("text_scale_restoration")
-    if not isinstance(proof, dict) or set(proof) != {
-            "schema_version", "baseline", "final", "snapshot_equal"} or \
-            type(proof["schema_version"]) is not int or proof["schema_version"] != 1 or \
-            proof["snapshot_equal"] is not True:
-        return False
-    snapshots = (proof["baseline"], proof["final"])
-    fields = {"registry_key_existed", "registry_value_existed", "registry_value_kind",
-              "registry_value", "ui_settings_raw_factor", "ui_settings_percent"}
-    # Python round and the collector's Math.Round both use ties to even.
-    for snapshot in snapshots:
-        if not isinstance(snapshot, dict) or set(snapshot) != fields or \
-                type(snapshot["registry_key_existed"]) is not bool or \
-                type(snapshot["registry_value_existed"]) is not bool or \
-                (snapshot["registry_value_existed"] and not snapshot["registry_key_existed"]) or \
-                type(snapshot["ui_settings_percent"]) is not int or \
-                snapshot["ui_settings_percent"] != 100 or \
-                type(snapshot["ui_settings_raw_factor"]) not in (int, float) or \
-                not 1.0 <= snapshot["ui_settings_raw_factor"] <= 2.25 or \
-                not math.isfinite(snapshot["ui_settings_raw_factor"]) or \
-                round(snapshot["ui_settings_raw_factor"] * 100) != snapshot["ui_settings_percent"]:
-            return False
-        if snapshot["registry_value_existed"]:
-            if not isinstance(snapshot["registry_value_kind"], str) or \
-                    not 0 < len(snapshot["registry_value_kind"]) <= 40 or \
-                    type(snapshot["registry_value"]) is not int or \
-                    not -(2 ** 63) <= snapshot["registry_value"] < 2 ** 63:
-                return False
-        elif snapshot["registry_value_kind"] is not None or snapshot["registry_value"] is not None:
-            return False
-    baseline, final = snapshots
-    return all(baseline[field] == final[field] for field in fields if field != "ui_settings_raw_factor") and \
-        abs(baseline["ui_settings_raw_factor"] - final["ui_settings_raw_factor"]) < 0.000001
+    return {**desktop_run(RUNTIME_BASELINE_RUN_ID, RUNTIME_BASELINE_MODE),
+            **REVIEWED_V2_PROFILE}
 
 
 ICON_SETTLEMENT_MODE = "icon-settlement"
@@ -214,45 +130,36 @@ PERFORMANCE_PLAN = {
 def performance_run(order: str = "hidden-visible", *, owned: bool = False) -> dict:
     if order not in PERFORMANCE_ORDERS:
         raise ValueError("Unsupported performance long-path order.")
-    return {"run_id": f"{OWNED_PERFORMANCE_RUN_ID if owned else PERFORMANCE_RUN_ID}-{order}",
-            "mode": "performance-sample",
-            "appearance": "light", "width": 1366, "height": 768, "dpi": 96,
-            "text_scale_percent": 100, "long_path_order": order,
-            **({"acceptance_profile_id": V2_PROFILE_ID,
-                "acceptance_profile_sha256": OWNED_PERFORMANCE_PROFILE_SHA256} if owned else {})}
+    prefix = OWNED_PERFORMANCE_RUN_ID if owned else PERFORMANCE_RUN_ID
+    return {**desktop_run(f"{prefix}-{order}", PERFORMANCE_MODE),
+            "long_path_order": order, **(REVIEWED_V2_PROFILE if owned else {})}
 
 
 def gui_apply_run(case: str) -> dict:
     require(case in GUI_APPLY_CASES, "GUI Apply case is not one of the fixed choices.")
     return {"run_id": GUI_APPLY_RUN_PREFIX + case, "mode": GUI_APPLY_MODE,
             "case": case, "appearance": "light", "width": 1366, "height": 768,
-            "dpi": 96, "text_scale_percent": 100,
-            "acceptance_profile_id": V2_PROFILE_ID,
-            "acceptance_profile_sha256": OWNED_PERFORMANCE_PROFILE_SHA256}
+            "dpi": 96, "text_scale_percent": 100, **REVIEWED_V2_PROFILE}
 
 
 def icon_settlement_run(endpoint_method: str = ICON_SETTLEMENT_METHOD) -> dict:
     require(endpoint_method in {ICON_SETTLEMENT_METHOD, ICON_BASELINE_METHOD},
             "Icon settlement endpoint method is unsupported.")
-    return {"run_id": ICON_BASELINE_RUN_ID if endpoint_method == ICON_BASELINE_METHOD
-            else ICON_SETTLEMENT_RUN_ID, "mode": ICON_SETTLEMENT_MODE,
-            "appearance": "light", "width": 1366, "height": 768, "dpi": 96,
-            "text_scale_percent": 100, "acceptance_profile_id": V2_PROFILE_ID,
-            "endpoint_method": endpoint_method,
-            **({"baseline_product_source_sha": ICON_BASELINE_PRODUCT_SOURCE_SHA}
-               if endpoint_method == ICON_BASELINE_METHOD else {})}
+    baseline = endpoint_method == ICON_BASELINE_METHOD
+    run_id = ICON_BASELINE_RUN_ID if baseline else ICON_SETTLEMENT_RUN_ID
+    return {**desktop_run(run_id, ICON_SETTLEMENT_MODE),
+            "acceptance_profile_id": V2_PROFILE_ID, "endpoint_method": endpoint_method,
+            **({"baseline_product_source_sha": ICON_BASELINE_PRODUCT_SOURCE_SHA} if baseline else {})}
+
 
 
 def appearance_pair_run(width: int, height: int, dpi: int, *,
                         run_id: str = APPEARANCE_PAIR_ID,
                         text_scale_percent: int = 100,
                         high_contrast: bool = False) -> dict:
-    return {
-        "run_id": run_id, "mode": "appearance-pair",
-        "appearance": "system" if high_contrast else "light",
-        "width": width, "height": height, "dpi": dpi,
-        "text_scale_percent": text_scale_percent, "high_contrast": high_contrast,
-    }
+    return {**desktop_run(run_id, PAIR_MODE, appearance="system" if high_contrast else "light",
+                          width=width, height=height, dpi=dpi, text_scale_percent=text_scale_percent),
+            "high_contrast": high_contrast}
 
 
 FOCUSED_PAIR_RUNS = (
@@ -264,6 +171,58 @@ FOCUSED_PAIR_RUNS = (
     appearance_pair_run(1920, 1080, 96, run_id="appearance-pair-forced-colors-1920x1080-96-text100",
                         high_contrast=True),
 )
+
+DEFAULT_DESKTOP = (1366, 768, 96)
+FIXED_DIAGNOSTIC_RUNS = {
+    FIRST_CLEAR_MODE: first_clear_run,
+    PICKER_MODE: picker_run,
+    CUSTOM_MODE: custom_run,
+    RUNTIME_BASELINE_MODE: runtime_baseline_run,
+}
+DIAGNOSTICS = (
+    PAIR_MODE, PERFORMANCE_MODE, FIRST_CLEAR_MODE, PICKER_MODE, CUSTOM_MODE,
+    ICON_SETTLEMENT_MODE, RUNTIME_BASELINE_MODE, GUI_APPLY_MODE,
+)
+PREPARED_BUNDLE_LABELS = {
+    ICON_SETTLEMENT_MODE: "Icon settlement",
+    FIRST_CLEAR_MODE: "First-clear observation",
+    PICKER_MODE: "Picker observation",
+    CUSTOM_MODE: "Custom input observation",
+    RUNTIME_BASELINE_MODE: "Runtime baseline",
+    GUI_APPLY_MODE: "GUI Apply feedback",
+}
+PREPARED_MODES = {PERFORMANCE_MODE, *PREPARED_BUNDLE_LABELS}
+REVIEWED_V2_MODES = PREPARED_MODES - {FIRST_CLEAR_MODE, ICON_SETTLEMENT_MODE}
+EXPLICIT_PROFILE_MODES = (PREPARED_MODES - {PERFORMANCE_MODE}) | {PAIR_MODE}
+FIXED_MODES = {run["mode"] for run in RUNS}
+REQUIRED_PROFILE_OPTIONS = {
+    ICON_SETTLEMENT_MODE: (V2_PROFILE_ID, "Icon settlement requires explicit V2 owned-resource profile selection."),
+    FIRST_CLEAR_MODE: (V1_PROFILE_ID, "First-clear observation requires explicit strict V1 profile selection."),
+    PICKER_MODE: (V2_PROFILE_ID, "Popup observation requires explicit owned V2 profile selection."),
+    CUSTOM_MODE: (V2_PROFILE_ID, "Popup observation requires explicit owned V2 profile selection."),
+    RUNTIME_BASELINE_MODE: (V2_PROFILE_ID, "Runtime baseline requires explicit owned V2 profile selection."),
+    GUI_APPLY_MODE: (V2_PROFILE_ID, "GUI Apply feedback requires explicit owned V2 profile selection."),
+}
+
+
+def selected_runs_for(diagnostic: str | None, *, owned: bool = False,
+                      configuration_set: str | None = None,
+                      desktop: tuple[int, int, int] = DEFAULT_DESKTOP,
+                      performance_order: str = "hidden-visible",
+                      endpoint_method: str = ICON_SETTLEMENT_METHOD,
+                      gui_apply_case: str = "success-1000") -> tuple[dict, ...]:
+    if diagnostic in FIXED_DIAGNOSTIC_RUNS:
+        return (FIXED_DIAGNOSTIC_RUNS[diagnostic](),)
+    if diagnostic == PERFORMANCE_MODE:
+        return (performance_run(performance_order, owned=owned),)
+    if diagnostic == ICON_SETTLEMENT_MODE:
+        return (icon_settlement_run(endpoint_method),)
+    if diagnostic == GUI_APPLY_MODE:
+        return (gui_apply_run(gui_apply_case),)
+    if diagnostic == PAIR_MODE:
+        return FOCUSED_PAIR_RUNS if configuration_set == "focused" else (appearance_pair_run(*desktop),)
+    return V2_RUNS if owned else RUNS
+
 
 FULL_CONTEXT_SEMANTICS = {
     "repeated_scope_exact", "repeated_default_cancel",
@@ -304,26 +263,6 @@ MODE_SEMANTICS = {
     "text-scale": TEXT_SCALE_SEMANTICS,
     "tooltip": TOOLTIP_SEMANTICS,
 }
-
-
-def digest(path: Path) -> str:
-    with Path(path).open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def digest_text(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()
-
-
-def require(condition: bool, message: str) -> None:
-    if not condition:
-        raise ValueError(message)
-
-
-def read_json(path: Path) -> dict:
-    value = json.loads(path.read_text(encoding="utf-8-sig"))
-    require(isinstance(value, dict), f"{path.name} must contain a JSON object.")
-    return value
 
 
 def write_json(path: Path, value: object, *, exclusive: bool = False) -> None:
@@ -410,12 +349,6 @@ def write_text_raster_metrics(run_root: Path) -> None:
         "schema_version": 1, "run_id": manifest["run_id"],
         "input_manifest_sha256": digest(manifest_path), "samples": samples,
     }, exclusive=True)
-
-
-def ordinary_file(path: Path, maximum: int, label: str) -> Path:
-    require(path.is_file() and not path.is_symlink(), f"{label} must be an ordinary file.")
-    require(path.stat().st_size <= maximum, f"{label} exceeds its size bound.")
-    return path
 
 
 def checked_new_root(path: Path, repo: Path) -> Path:
@@ -873,26 +806,17 @@ def input_manifest(repo: Path, bundle: Path, run_root: Path, run: dict, profile_
                    host_preflight: dict, guest_preflight: dict,
                    reference: dict | None = None,
                    prepared_application_sha256: str | None = None) -> dict:
+    mode = run["mode"]
     require(prepared_application_sha256 is None or
-            (run["mode"] in {"performance-sample", FIRST_CLEAR_MODE, PICKER_MODE, CUSTOM_MODE, ICON_SETTLEMENT_MODE, RUNTIME_BASELINE_MODE, GUI_APPLY_MODE} and
-             SHA256.fullmatch(prepared_application_sha256) is not None),
+            (mode in PREPARED_MODES and SHA256.fullmatch(prepared_application_sha256) is not None),
             "Prepared bundle provenance is restricted to pinned performance runs.")
-    require(run["mode"] != ICON_SETTLEMENT_MODE or prepared_application_sha256 is not None,
-            "Icon settlement requires a pinned prepared executable.")
-    require(run["mode"] != FIRST_CLEAR_MODE or prepared_application_sha256 is not None,
-            "First-clear observation requires a pinned prepared executable.")
-    require(run["mode"] != PICKER_MODE or prepared_application_sha256 is not None,
-            "Picker observation requires a pinned prepared executable.")
-    require(run["mode"] != CUSTOM_MODE or prepared_application_sha256 is not None,
-            "Custom input observation requires a pinned prepared executable.")
-    require(run["mode"] != RUNTIME_BASELINE_MODE or prepared_application_sha256 is not None,
-            "Runtime baseline requires a pinned prepared executable.")
-    require(run["mode"] != GUI_APPLY_MODE or prepared_application_sha256 is not None,
-            "GUI Apply feedback requires a pinned prepared executable.")
+    if mode in PREPARED_BUNDLE_LABELS:
+        require(prepared_application_sha256 is not None,
+                f"{PREPARED_BUNDLE_LABELS[mode]} requires a pinned prepared executable.")
     _, inputs = run_input_artifacts(repo, bundle, run_root,
                                     run.get("acceptance_profile_id", V1_PROFILE_ID),
-                                    include_v1_profile=run["mode"] == FIRST_CLEAR_MODE)
-    if run["mode"] == ICON_SETTLEMENT_MODE and run["endpoint_method"] == ICON_BASELINE_METHOD:
+                                    include_v1_profile=mode == FIRST_CLEAR_MODE)
+    if mode == ICON_SETTLEMENT_MODE and run["endpoint_method"] == ICON_BASELINE_METHOD:
         require(run["baseline_product_source_sha"] == ICON_BASELINE_PRODUCT_SOURCE_SHA and
                 run["expected_run_source_sha"] == inputs["source_sha"],
                 "Synchronous baseline reference or exact frozen run source differs.")
@@ -905,7 +829,7 @@ def input_manifest(repo: Path, bundle: Path, run_root: Path, run: dict, profile_
         "source_sha": inputs["source_sha"],
         "source_tree": inputs["source_tree"],
         **({"product_inputs": first_clear_product_inputs(repo, inputs["source_sha"])}
-           if run["mode"] == FIRST_CLEAR_MODE else {}),
+           if mode == FIRST_CLEAR_MODE else {}),
         "private_profile_sha256": profile_sha256,
         "host_preflight": host_preflight,
         "guest_preflight": guest_preflight,
@@ -916,63 +840,63 @@ def input_manifest(repo: Path, bundle: Path, run_root: Path, run: dict, profile_
                 "application_sha256": prepared_application_sha256}}
            if prepared_application_sha256 is not None else {}),
         "request": {
-            "mode": run["mode"],
+            "mode": mode,
             "appearance": run["appearance"],
             "desktop": {"width": run["width"], "height": run["height"], "dpi": run["dpi"]},
             "text_scale_percent": run["text_scale_percent"],
             **({"readiness_bracket_contract": READINESS_BRACKET_CONTRACT}
-               if run["mode"] in {"performance-sample", RUNTIME_BASELINE_MODE, GUI_APPLY_MODE} else {}),
-            **({"high_contrast": run["high_contrast"]} if run["mode"] == "appearance-pair" else {}),
+               if mode in {"performance-sample", RUNTIME_BASELINE_MODE, GUI_APPLY_MODE} else {}),
+            **({"high_contrast": run["high_contrast"]} if mode == PAIR_MODE else {}),
             **({"performance_plan": {**PERFORMANCE_PLAN, "long_path_order": run["long_path_order"]}}
-               if run["mode"] == "performance-sample" else {}),
+               if mode == PERFORMANCE_MODE else {}),
             **({"first_clear_observation_plan": FIRST_CLEAR_PLAN}
-               if run["mode"] == FIRST_CLEAR_MODE else {}),
+               if mode == FIRST_CLEAR_MODE else {}),
             **({"picker_identity_plan": PICKER_PLAN}
-               if run["mode"] == PICKER_MODE else {}),
+               if mode == PICKER_MODE else {}),
             **({"custom_input_plan": CUSTOM_PLAN}
-               if run["mode"] == CUSTOM_MODE else {}),
+               if mode == CUSTOM_MODE else {}),
             **({"runtime_baseline_plan": RUNTIME_BASELINE_PLAN}
-               if run["mode"] == RUNTIME_BASELINE_MODE else {}),
+               if mode == RUNTIME_BASELINE_MODE else {}),
             **({"gui_apply_plan": GUI_APPLY_PLAN, "gui_apply_case": run["case"]}
-               if run["mode"] == GUI_APPLY_MODE else {}),
+               if mode == GUI_APPLY_MODE else {}),
             **({"settlement_plan": ICON_SETTLEMENT_PLAN,
                 "endpoint_method": run["endpoint_method"],
                 **({"baseline_product_source_sha": run["baseline_product_source_sha"]}
                    if run["endpoint_method"] == ICON_BASELINE_METHOD else {})}
-               if run["mode"] == ICON_SETTLEMENT_MODE else {}),
+               if mode == ICON_SETTLEMENT_MODE else {}),
         },
         "expected_guest_platform": "windows",
         "command": [
             "python3", "-I", "scripts/run-gui-regression.py", "--output-root",
             "<external-output-root>", "--connection-profile", "<private-connection-profile>",
-            *(["--diagnostic", run["mode"]] if run["mode"] in
-              {"appearance-pair", "performance-sample", FIRST_CLEAR_MODE, PICKER_MODE, CUSTOM_MODE, ICON_SETTLEMENT_MODE, RUNTIME_BASELINE_MODE, GUI_APPLY_MODE} else []),
+            *(["--diagnostic", mode] if mode in
+              DIAGNOSTICS else []),
             *(["--performance-column-order", run["long_path_order"]]
-              if run["mode"] == "performance-sample" else []),
+              if mode == PERFORMANCE_MODE else []),
             *(["--gui-apply-case", run["case"]]
-              if run["mode"] == GUI_APPLY_MODE else []),
+              if mode == GUI_APPLY_MODE else []),
             *(["--prepared-bundle-root", "<external-prepared-bundle-root>",
                "--expected-prepared-application-sha256", prepared_application_sha256]
               if prepared_application_sha256 is not None else []),
             *(["--desktop-width", str(run["width"]),
                "--desktop-height", str(run["height"]), "--desktop-dpi", str(run["dpi"])]
-              if run["mode"] == "appearance-pair" and run["run_id"] == APPEARANCE_PAIR_ID else []),
+              if mode == PAIR_MODE and run["run_id"] == APPEARANCE_PAIR_ID else []),
             *(["--acceptance-profile-id", V2_PROFILE_ID] if run.get("acceptance_profile_id") == V2_PROFILE_ID else []),
-            *(["--acceptance-profile-id", V1_PROFILE_ID] if run["mode"] == FIRST_CLEAR_MODE else []),
+            *(["--acceptance-profile-id", V1_PROFILE_ID] if mode == FIRST_CLEAR_MODE else []),
             *(["--icon-endpoint-method", ICON_BASELINE_METHOD,
                "--baseline-product-source-sha", ICON_BASELINE_PRODUCT_SOURCE_SHA,
                "--expected-run-source-sha", run["expected_run_source_sha"]]
-              if run["mode"] == ICON_SETTLEMENT_MODE and
+              if mode == ICON_SETTLEMENT_MODE and
               run["endpoint_method"] == ICON_BASELINE_METHOD else []),
-            *(["--configuration-set", "focused"] if run["mode"] == "appearance-pair"
+            *(["--configuration-set", "focused"] if mode == PAIR_MODE
               and run["run_id"] != APPEARANCE_PAIR_ID else []),
         ],
     }
     if reference is not None:
         result["full_context_reference"] = reference
-    if run["mode"] in {"appearance-pair", FIRST_CLEAR_MODE, PICKER_MODE, CUSTOM_MODE, ICON_SETTLEMENT_MODE, RUNTIME_BASELINE_MODE, GUI_APPLY_MODE} or run.get("acceptance_profile_id") == V2_PROFILE_ID:
+    if mode in EXPLICIT_PROFILE_MODES or run.get("acceptance_profile_id") == V2_PROFILE_ID:
         result["acceptance_profile_id"] = run.get("acceptance_profile_id", V1_PROFILE_ID)
-        if run["mode"] == FIRST_CLEAR_MODE:
+        if mode == FIRST_CLEAR_MODE:
             staged = inputs["v1_acceptance_profile"]
             require(staged["sha256"] == digest(repo / "config" / V1_PROFILE_FILE),
                     "Strict V1 profile changed during first-clear staging.")
@@ -1037,7 +961,7 @@ def controller_command(repo: Path, bundle: Path, run_root: Path, run: dict,
         "-AcceptanceAppearance", run["appearance"],
         "-AcceptanceTextScalePercent", str(run["text_scale_percent"]),
     ]
-    if run["mode"] in {"appearance-pair", FIRST_CLEAR_MODE, PICKER_MODE, CUSTOM_MODE, ICON_SETTLEMENT_MODE, RUNTIME_BASELINE_MODE, GUI_APPLY_MODE} or run.get("acceptance_profile_id") == V2_PROFILE_ID:
+    if run["mode"] in EXPLICIT_PROFILE_MODES or run.get("acceptance_profile_id") == V2_PROFILE_ID:
         if run["mode"] in {"appearance-pair", "performance-sample", FIRST_CLEAR_MODE, ICON_SETTLEMENT_MODE, RUNTIME_BASELINE_MODE, GUI_APPLY_MODE}:
             command += ["-TestTimeoutSeconds", "600", "-SuiteTimeoutSeconds", "1200"]
         elif run["mode"] in {PICKER_MODE, CUSTOM_MODE}:
@@ -1058,15 +982,15 @@ def controller_command(repo: Path, bundle: Path, run_root: Path, run: dict,
                     manifest.get("acceptance_profile_sha256") == run["acceptance_profile_sha256"] == digest(staged) and
                     manifest.get("acceptance_profile", {}).get("sha256") == run["acceptance_profile_sha256"],
                     "V2 controller profile differs from its immutable staged manifest.")
-            if run["mode"] in {"full-context", "standard", "text-scale", "tooltip", "performance-sample", PICKER_MODE, CUSTOM_MODE, RUNTIME_BASELINE_MODE, GUI_APPLY_MODE}:
+            if run["mode"] in FIXED_MODES | REVIEWED_V2_MODES:
                 source_profile = ordinary_file(repo / "config" / V2_PROFILE_FILE, 1024 * 1024,
                                                "Source V2 profile")
                 require(digest(source_profile) == run["acceptance_profile_sha256"],
                         "Fixed GUI V2 profile changed after its immutable staging.")
             command += ["-AcceptanceProfileSha256", manifest["acceptance_profile_sha256"]]
-        if run["mode"] == "appearance-pair" and run["high_contrast"]:
+        if run["mode"] == PAIR_MODE and run["high_contrast"]:
             command += ["-AcceptanceHighContrast"]
-    elif run["mode"] == "performance-sample":
+    elif run["mode"] == PERFORMANCE_MODE:
         command += ["-TestTimeoutSeconds", "600", "-SuiteTimeoutSeconds", "1200"]
     return command
 
@@ -1189,9 +1113,9 @@ def finalize_run(run_root: Path) -> None:
     result_path = run_root / "output" / "run-result.json"
     require(not result_path.exists(), "Normalized run result already exists.")
     mode = manifest["request"]["mode"]
-    normalized = (normalize_pair_result(run_root, input_sha256) if mode == "appearance-pair"
+    normalized = (normalize_pair_result(run_root, input_sha256) if mode == PAIR_MODE
                   else normalize_performance_result(run_root, input_sha256) if mode in
-                  {"performance-sample", FIRST_CLEAR_MODE, PICKER_MODE, CUSTOM_MODE, ICON_SETTLEMENT_MODE, RUNTIME_BASELINE_MODE, GUI_APPLY_MODE}
+                  PREPARED_MODES
                   else normalize_run_result(run_root, input_sha256))
     write_json(result_path, normalized, exclusive=True)
 
@@ -1257,58 +1181,45 @@ def normalize_performance_result(run_root: Path, input_sha256: str) -> dict:
     }
 
 
-def validate_failed_first_clear(repo: Path, run_root: Path) -> None:
+def validate_failed_diagnostic(repo: Path, run_root: Path, mode: str,
+                               run_id: str, label: str, profile_args: tuple[str, ...] = ()) -> None:
     validator = ordinary_file(repo / "scripts" / "validate-gui-regression-evidence.py",
-                              2 * 1024 * 1024, "First-clear independent verifier")
+                              2 * 1024 * 1024, f"{label} independent verifier")
     source_sha, _ = source_identity(repo)
     completed = subprocess.run(
         [sys.executable, "-I", str(validator), "--result-root", str(run_root.parent),
-         "--expected-source-sha", source_sha, "--run", FIRST_CLEAR_RUN_ID,
-         "--diagnostic", FIRST_CLEAR_MODE], cwd=repo, capture_output=True,
-        text=True, timeout=120,
+         "--expected-source-sha", source_sha, "--run", run_id, "--diagnostic", mode,
+         *profile_args], cwd=repo, capture_output=True, text=True, timeout=120,
     )
     require(len(completed.stdout) <= 1024 * 1024 and len(completed.stderr) <= 1024 * 1024,
-            "First-clear verifier stream exceeded its bound.")
+            f"{label} verifier stream exceeded its bound.")
     try:
         report = json.loads(completed.stdout)
     except ValueError:
-        report = {"schema_version": 1, "diagnostic": FIRST_CLEAR_MODE,
+        report = {"schema_version": 1, "diagnostic": mode,
                   "status": "incomplete", "verifier_error_type": "unparseable-report"}
-    require(isinstance(report, dict), "First-clear verifier returned no diagnostic object.")
+    require(isinstance(report, dict), f"{label} verifier returned no diagnostic object.")
     write_json(run_root / "diagnostic-validation.json", {
-        "schema_version": 1, "diagnostic": FIRST_CLEAR_MODE,
+        "schema_version": 1, "diagnostic": mode,
         "verifier_exit_code": completed.returncode, "report": report,
         "stderr_sha256": hashlib.sha256(completed.stderr.encode("utf-8")).hexdigest(),
     }, exclusive=True)
+
+
+def validate_failed_first_clear(repo: Path, run_root: Path) -> None:
+    validate_failed_diagnostic(repo, run_root, FIRST_CLEAR_MODE, FIRST_CLEAR_RUN_ID, "First-clear")
 
 
 def validate_failed_picker(repo: Path, run_root: Path) -> None:
-    validator = ordinary_file(repo / "scripts" / "validate-gui-regression-evidence.py",
-                              2 * 1024 * 1024, "Picker independent verifier")
-    source_sha, _ = source_identity(repo)
-    completed = subprocess.run(
-        [sys.executable, "-I", str(validator), "--result-root", str(run_root.parent),
-         "--expected-source-sha", source_sha, "--run", run_root.name,
-         "--diagnostic", CUSTOM_MODE if run_root.name == CUSTOM_RUN_ID else PICKER_MODE,
-         "--acceptance-profile-id", V2_PROFILE_ID],
-        cwd=repo, capture_output=True, text=True, timeout=120)
-    require(len(completed.stdout) <= 1024 * 1024 and len(completed.stderr) <= 1024 * 1024,
-            "Picker verifier stream exceeded its bound.")
-    try:
-        report = json.loads(completed.stdout)
-    except ValueError:
-        report = {"schema_version": 1, "diagnostic": CUSTOM_MODE if run_root.name == CUSTOM_RUN_ID else PICKER_MODE,
-                  "status": "incomplete", "verifier_error_type": "unparseable-report"}
-    require(isinstance(report, dict), "Picker verifier returned no diagnostic object.")
-    write_json(run_root / "diagnostic-validation.json", {
-        "schema_version": 1, "diagnostic": CUSTOM_MODE if run_root.name == CUSTOM_RUN_ID else PICKER_MODE,
-        "verifier_exit_code": completed.returncode, "report": report,
-        "stderr_sha256": hashlib.sha256(completed.stderr.encode("utf-8")).hexdigest(),
-    }, exclusive=True)
+    mode = CUSTOM_MODE if run_root.name == CUSTOM_RUN_ID else PICKER_MODE
+    validate_failed_diagnostic(repo, run_root, mode, run_root.name, "Picker",
+                               ("--acceptance-profile-id", V2_PROFILE_ID))
 
 
 def execute_run(repo: Path, bundle: Path, run_root: Path, run: dict, profile: dict,
                 native_runner) -> None:
+    mode = run["mode"]
+    owned_performance = mode in REVIEWED_V2_MODES and run.get("acceptance_profile_id") == V2_PROFILE_ID
     output = run_root / "output"
     output.mkdir()
     desktop_restored = False
@@ -1320,12 +1231,8 @@ def execute_run(repo: Path, bundle: Path, run_root: Path, run: dict, profile: di
     try:
         with controller_stdout.open("x", encoding="utf-8") as stdout, \
                 controller_stderr.open("x", encoding="utf-8") as stderr:
-            suite_timeout = (240 if run["mode"] in {PICKER_MODE, CUSTOM_MODE} else 1200 if run["mode"] in {
-                "appearance-pair", ICON_SETTLEMENT_MODE, "performance-sample",
-                FIRST_CLEAR_MODE, RUNTIME_BASELINE_MODE, GUI_APPLY_MODE,
-            } else launcher.CONTROLLER_SUITE_TIMEOUT_SECONDS)
-            owned_performance = (run["mode"] in {"performance-sample", PICKER_MODE, CUSTOM_MODE, RUNTIME_BASELINE_MODE, GUI_APPLY_MODE} and
-                                 run.get("acceptance_profile_id") == V2_PROFILE_ID)
+            suite_timeout = (240 if mode in {PICKER_MODE, CUSTOM_MODE} else
+                             1200 if mode in DIAGNOSTICS else launcher.CONTROLLER_SUITE_TIMEOUT_SECONDS)
             managed_options = {"capture_desktop_closure": True} if owned_performance else {}
             completed, _lease = native_runner.run_managed_controller(
                 run_root, runtime_args(profile, run),
@@ -1340,7 +1247,7 @@ def execute_run(repo: Path, bundle: Path, run_root: Path, run: dict, profile: di
                     source = ordinary_file(run_root / leaf, 64 * 1024, leaf)
                     shutil.copyfile(source, output / leaf)
         desktop_restored = True
-        if controller_exit == 0 and run["mode"] in {"standard", "text-scale"}:
+        if controller_exit == 0 and mode in {"standard", "text-scale"}:
             write_text_raster_metrics(run_root)
     finally:
         for path in (controller_stdout, controller_stderr):
@@ -1361,9 +1268,9 @@ def execute_run(repo: Path, bundle: Path, run_root: Path, run: dict, profile: di
         transport = summary_document("transport.json")
         environment = observations.get("environment", {}) if isinstance(observations.get("environment"), dict) else {}
         text = observer.get("text_scale", {}) if isinstance(observer.get("text_scale"), dict) else {}
-        if run["mode"] == FIRST_CLEAR_MODE:
+        if mode == FIRST_CLEAR_MODE:
             text_scale_restored = first_clear_text_scale_restored(observations)
-        elif run["mode"] in {"performance-sample", PICKER_MODE, CUSTOM_MODE, RUNTIME_BASELINE_MODE, GUI_APPLY_MODE} and run.get("acceptance_profile_id") == V2_PROFILE_ID:
+        elif owned_performance:
             try:
                 verify_owned_performance_text_scale(observations)
                 text_scale_restored = True
@@ -1393,17 +1300,17 @@ def execute_run(repo: Path, bundle: Path, run_root: Path, run: dict, profile: di
             write_json(output / "cleanup-errors.json", {
                 "schema_version": 1, "run_id": run["run_id"], "errors": summary_errors,
             }, exclusive=True)
-    if run["mode"] in {FIRST_CLEAR_MODE, PICKER_MODE, CUSTOM_MODE} and controller_exit != 0:
+    if mode in {FIRST_CLEAR_MODE, PICKER_MODE, CUSTOM_MODE} and controller_exit != 0:
         try:
             write_json(run_root / "collection.json",
                        collection_document(run_root, digest(run_root / "input-manifest.json"), run["run_id"]),
                        exclusive=True)
-            (validate_failed_picker if run["mode"] in {PICKER_MODE, CUSTOM_MODE} else
+            (validate_failed_picker if mode in {PICKER_MODE, CUSTOM_MODE} else
              validate_failed_first_clear)(repo, run_root)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             try:
                 write_json(run_root / "diagnostic-validation-error.json", {
-                    "schema_version": 1, "diagnostic": run["mode"],
+                    "schema_version": 1, "diagnostic": mode,
                     "status": "incomplete", "error_type": type(error).__name__,
                     "controller_exit_code": controller_exit,
                 }, exclusive=True)
@@ -1426,20 +1333,12 @@ def validate_all(repo: Path, result_root: Path, output_root: Path,
         sys.executable, "-I", str(validator), "--result-root", str(result_root),
         "--expected-source-sha", source_sha,
     ]
-    runs = selected_runs if selected_runs is not None else (
-        (appearance_pair_run(1366, 768, 96),) if diagnostic == "appearance-pair" else
-        (performance_run(),) if diagnostic == "performance-sample" else
-        (first_clear_run(),) if diagnostic == FIRST_CLEAR_MODE else
-        (picker_run(),) if diagnostic == PICKER_MODE else
-        (custom_run(),) if diagnostic == CUSTOM_MODE else
-        (runtime_baseline_run(),) if diagnostic == RUNTIME_BASELINE_MODE else
-        (gui_apply_run("success-1000"),) if diagnostic == GUI_APPLY_MODE else
-        (icon_settlement_run(),) if diagnostic == ICON_SETTLEMENT_MODE else RUNS)
+    runs = selected_runs if selected_runs is not None else selected_runs_for(diagnostic)
     for run in runs:
         command += ["--run", run["run_id"]]
-    if diagnostic in {"appearance-pair", "performance-sample", FIRST_CLEAR_MODE, PICKER_MODE, CUSTOM_MODE, ICON_SETTLEMENT_MODE, RUNTIME_BASELINE_MODE, GUI_APPLY_MODE}:
+    if diagnostic in DIAGNOSTICS:
         command += ["--diagnostic", diagnostic]
-        if diagnostic in {"performance-sample", PICKER_MODE, CUSTOM_MODE, RUNTIME_BASELINE_MODE, GUI_APPLY_MODE} and runs[0].get("acceptance_profile_id") == V2_PROFILE_ID:
+        if diagnostic in REVIEWED_V2_MODES and runs[0].get("acceptance_profile_id") == V2_PROFILE_ID:
             command += ["--acceptance-profile-id", V2_PROFILE_ID]
         if configuration_set == "focused":
             command += ["--configuration-set", "focused"]
@@ -1456,7 +1355,7 @@ def main(repo: Path, argv: list[str] | None = None, tooling=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--connection-profile", type=Path, required=True)
-    parser.add_argument("--diagnostic", choices=["appearance-pair", "performance-sample", FIRST_CLEAR_MODE, PICKER_MODE, CUSTOM_MODE, ICON_SETTLEMENT_MODE, RUNTIME_BASELINE_MODE, GUI_APPLY_MODE])
+    parser.add_argument("--diagnostic", choices=DIAGNOSTICS)
     parser.add_argument("--gui-apply-case", choices=GUI_APPLY_CASES)
     parser.add_argument("--icon-endpoint-method", choices=[ICON_BASELINE_METHOD])
     parser.add_argument("--baseline-product-source-sha")
@@ -1471,30 +1370,22 @@ def main(repo: Path, argv: list[str] | None = None, tooling=None) -> int:
     parser.add_argument("--desktop-dpi", type=int, choices=[96, 120, 144, 192], default=96)
     args = parser.parse_args(argv)
     repo = Path(repo)
+    diagnostic = args.diagnostic
+    desktop = (args.desktop_width, args.desktop_height, args.desktop_dpi)
     require(args.desktop_width in range(800, 1921) and args.desktop_height in range(600, 1081),
             "Appearance pair desktop must be between 800x600 and 1920x1080.")
-    require(args.diagnostic or (args.desktop_width, args.desktop_height, args.desktop_dpi) == (1366, 768, 96),
-            "Desktop selection requires a diagnostic.")
-    require(not args.configuration_set or args.diagnostic == "appearance-pair",
+    require(diagnostic or desktop == DEFAULT_DESKTOP, "Desktop selection requires a diagnostic.")
+    require(not args.configuration_set or diagnostic == PAIR_MODE,
             "A configuration set requires --diagnostic appearance-pair.")
-    require(args.acceptance_profile_id is None or args.diagnostic in {None, "appearance-pair", "performance-sample", FIRST_CLEAR_MODE, PICKER_MODE, CUSTOM_MODE, ICON_SETTLEMENT_MODE, RUNTIME_BASELINE_MODE, GUI_APPLY_MODE},
-            "Acceptance profile selection is unsupported for this diagnostic.")
-    require(args.diagnostic != ICON_SETTLEMENT_MODE or args.acceptance_profile_id == V2_PROFILE_ID,
-            "Icon settlement requires explicit V2 owned-resource profile selection.")
-    require(args.diagnostic != FIRST_CLEAR_MODE or args.acceptance_profile_id == V1_PROFILE_ID,
-            "First-clear observation requires explicit strict V1 profile selection.")
-    require(args.diagnostic not in {PICKER_MODE, CUSTOM_MODE} or args.acceptance_profile_id == V2_PROFILE_ID,
-            "Popup observation requires explicit owned V2 profile selection.")
-    require(args.diagnostic != RUNTIME_BASELINE_MODE or args.acceptance_profile_id == V2_PROFILE_ID,
-            "Runtime baseline requires explicit owned V2 profile selection.")
-    require(args.diagnostic != GUI_APPLY_MODE or args.acceptance_profile_id == V2_PROFILE_ID,
-            "GUI Apply feedback requires explicit owned V2 profile selection.")
-    require((args.diagnostic == GUI_APPLY_MODE) == (args.gui_apply_case is not None),
+    if diagnostic in REQUIRED_PROFILE_OPTIONS:
+        profile_id, message = REQUIRED_PROFILE_OPTIONS[diagnostic]
+        require(args.acceptance_profile_id == profile_id, message)
+    require((diagnostic == GUI_APPLY_MODE) == (args.gui_apply_case is not None),
             "GUI Apply feedback requires exactly one fixed case.")
-    require(args.diagnostic != "performance-sample" or
+    require(diagnostic != PERFORMANCE_MODE or
             args.acceptance_profile_id in {None, V2_PROFILE_ID},
             "Performance sample V1 is selected by omitting the profile option.")
-    require(args.icon_endpoint_method is None or args.diagnostic == ICON_SETTLEMENT_MODE,
+    require(args.icon_endpoint_method is None or diagnostic == ICON_SETTLEMENT_MODE,
             "Icon endpoint selection requires the icon-settlement diagnostic.")
     baseline = args.icon_endpoint_method == ICON_BASELINE_METHOD
     require((baseline and args.baseline_product_source_sha == ICON_BASELINE_PRODUCT_SOURCE_SHA and
@@ -1503,50 +1394,35 @@ def main(repo: Path, argv: list[str] | None = None, tooling=None) -> int:
             (not baseline and args.baseline_product_source_sha is None and
              args.expected_run_source_sha is None),
             "Synchronous baseline requires the original product reference and exact frozen run source.")
-    require(args.performance_column_order is None or args.diagnostic == "performance-sample",
+    require(args.performance_column_order is None or diagnostic == PERFORMANCE_MODE,
             "Long-path order selection requires --diagnostic performance-sample.")
     require(args.prepared_bundle_root is None or
             (args.expected_prepared_application_sha256 is not None and
-             args.diagnostic in {"performance-sample", FIRST_CLEAR_MODE, PICKER_MODE, CUSTOM_MODE, ICON_SETTLEMENT_MODE, RUNTIME_BASELINE_MODE, GUI_APPLY_MODE}),
+             diagnostic in PREPARED_MODES),
             "Prepared bundle and pinned application hash require the performance diagnostic together.")
     require((args.expected_prepared_application_sha256 is None) ==
             (args.prepared_bundle_root is None),
             "Prepared bundle and pinned application hash must be selected together.")
-    require(args.diagnostic != ICON_SETTLEMENT_MODE or args.prepared_bundle_root is not None,
-            "Icon settlement requires a prepared bundle and pinned application hash.")
-    require(args.diagnostic != FIRST_CLEAR_MODE or args.prepared_bundle_root is not None,
-            "First-clear observation requires a prepared bundle and pinned application hash.")
-    require(args.diagnostic not in {PICKER_MODE, CUSTOM_MODE} or args.prepared_bundle_root is not None,
-            "Popup observation requires a prepared bundle and pinned application hash.")
-    require(args.diagnostic != RUNTIME_BASELINE_MODE or args.prepared_bundle_root is not None,
-            "Runtime baseline requires a prepared bundle and pinned application hash.")
-    require(args.diagnostic != GUI_APPLY_MODE or args.prepared_bundle_root is not None,
-            "GUI Apply feedback requires a prepared bundle and pinned application hash.")
-    require(not args.configuration_set or
-            (args.desktop_width, args.desktop_height, args.desktop_dpi) == (1366, 768, 96),
+    if diagnostic in PREPARED_BUNDLE_LABELS:
+        label = ("Popup observation" if diagnostic in {PICKER_MODE, CUSTOM_MODE}
+                 else PREPARED_BUNDLE_LABELS[diagnostic])
+        require(args.prepared_bundle_root is not None,
+                f"{label} requires a prepared bundle and pinned application hash.")
+    require(not args.configuration_set or desktop == DEFAULT_DESKTOP,
             "Focused configuration set does not accept desktop overrides.")
-    require(args.diagnostic not in {RUNTIME_BASELINE_MODE, GUI_APPLY_MODE} or
-            (args.desktop_width, args.desktop_height, args.desktop_dpi) == (1366, 768, 96),
+    require(diagnostic not in {RUNTIME_BASELINE_MODE, GUI_APPLY_MODE} or desktop == DEFAULT_DESKTOP,
             "Fixed owned diagnostic does not accept desktop overrides.")
-    require(args.diagnostic != GUI_APPLY_MODE,
+    require(diagnostic != GUI_APPLY_MODE,
             "GUI Apply feedback is held until the retained original roots have an accepted "
             "maintained disposition and a separate current execution admission.")
-    selected_runs = ((performance_run(args.performance_column_order or "hidden-visible",
-                                     owned=args.acceptance_profile_id == V2_PROFILE_ID),)
-                     if args.diagnostic == "performance-sample" else
-                     (first_clear_run(),) if args.diagnostic == FIRST_CLEAR_MODE else
-                     (picker_run(),) if args.diagnostic == PICKER_MODE else
-                     (custom_run(),) if args.diagnostic == CUSTOM_MODE else
-                     (runtime_baseline_run(),) if args.diagnostic == RUNTIME_BASELINE_MODE else
-                     (gui_apply_run(args.gui_apply_case),) if args.diagnostic == GUI_APPLY_MODE else
-                     (icon_settlement_run(args.icon_endpoint_method or ICON_SETTLEMENT_METHOD),)
-                     if args.diagnostic == ICON_SETTLEMENT_MODE else
-                     FOCUSED_PAIR_RUNS if args.configuration_set == "focused" else
-                     (appearance_pair_run(args.desktop_width, args.desktop_height, args.desktop_dpi),)
-                     if args.diagnostic == "appearance-pair" else
-                     V2_RUNS if args.acceptance_profile_id == V2_PROFILE_ID else RUNS)
-    if (args.diagnostic is None and args.acceptance_profile_id == V2_PROFILE_ID or
-            args.diagnostic in {"appearance-pair", "performance-sample", FIRST_CLEAR_MODE, PICKER_MODE, CUSTOM_MODE, ICON_SETTLEMENT_MODE, RUNTIME_BASELINE_MODE, GUI_APPLY_MODE}):
+    owned = args.acceptance_profile_id == V2_PROFILE_ID
+    selected_runs = selected_runs_for(
+        diagnostic, owned=owned, configuration_set=args.configuration_set, desktop=desktop,
+        performance_order=args.performance_column_order or "hidden-visible",
+        endpoint_method=args.icon_endpoint_method or ICON_SETTLEMENT_METHOD,
+        gui_apply_case=args.gui_apply_case or "success-1000",
+    )
+    if diagnostic is not None or owned:
         selected_profile = args.acceptance_profile_id or V1_PROFILE_ID
         profile_digest = None
         if selected_profile == V2_PROFILE_ID:
@@ -1559,7 +1435,7 @@ def main(repo: Path, argv: list[str] | None = None, tooling=None) -> int:
                     profile_document.get("revision") == 3,
                     "V2 acceptance profile definition is unavailable.")
             profile_digest = digest(profile_file)
-            if args.diagnostic in {"performance-sample", PICKER_MODE, CUSTOM_MODE, RUNTIME_BASELINE_MODE, GUI_APPLY_MODE}:
+            if diagnostic in REVIEWED_V2_MODES:
                 require(profile_digest == OWNED_PERFORMANCE_PROFILE_SHA256,
                         "Owned diagnostic requires its reviewed revision-3 profile bytes.")
         selected_runs = tuple({**run, "acceptance_profile_id": selected_profile,
@@ -1605,12 +1481,12 @@ def main(repo: Path, argv: list[str] | None = None, tooling=None) -> int:
                     "Prepared bundle changed while immutable run inputs were staged.")
         write_json(run_root / "input-manifest.json", manifest_document, exclusive=True)
         execute_run(repo, run_root / "inputs", run_root, run, profile, launcher)
-    validate_all(repo, runs_root, root, args.diagnostic, selected_runs, args.configuration_set)
+    validate_all(repo, runs_root, root, diagnostic, selected_runs, args.configuration_set)
     print(json.dumps({
-        "status": "diagnostic-validated" if args.diagnostic else "validated",
+        "status": "diagnostic-validated" if diagnostic else "validated",
         "source_sha": (prepared_manifest or read_json(bundle / "bundle.json"))["source_sha"],
         "runs": [run["run_id"] for run in selected_runs],
-        "diagnostic": args.diagnostic,
+        "diagnostic": diagnostic,
         "bundle_mode": "prepared" if prepared_manifest is not None else "built",
         "configuration_set": args.configuration_set,
         "output_root": str(root),
