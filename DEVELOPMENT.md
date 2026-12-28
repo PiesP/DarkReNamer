@@ -673,7 +673,8 @@ are the only discovery exclusions. Add or move a test by updating its registry
 record in the same change.
 
 The default `Current` scope covers current runtime, release and evidence contracts.
-`Diagnostics` contains targeted GUI regression tooling;
+`Diagnostics` covers GUI regressions, import traces and targeted TxF
+transaction and handoff checks.
 `Historical` remains a recognized scope for old registries, but the retired
 standalone chain has no current entries; selecting it here fails with no matches.
 Reproduce historical tests from the pre-retirement checkout linked below.
@@ -818,7 +819,7 @@ blocks have these owners and review triggers:
 
 | Inline owner | Why it remains inline; extraction trigger |
 | --- | --- |
-| `benchmark-planning.yaml` | Expands that workflow's benchmark parameters and invokes its Cargo loop. Extract if another benchmark stage shares the same input/result contract. |
+| `benchmark-planning.yaml` | Binds the hosted source, private runner directory and evidence class. Compiles and invokes the [Rust planning runner](scripts/benchmark_planning.rs) with the pinned toolchain. |
 | `ci.yaml`, `security.yaml` | Route repository test jobs and scheduled audit outcomes from workflow events; the audit parser lives in `run-scheduled-rust-audit.py`. Extract repeated portable parsing, while keeping job permissions, triggers and failure reporting in the workflows. |
 | `release.yaml`, `vm-acceptance.yaml`, `promote-release.yaml` | Select trusted source and candidate identities, install pinned tools, attest or publish under workflow authority. The candidate workflow retains its build and information-only summary after the release-file producer extraction. Extract only a cohesive unprivileged calculation with its own fixture contract; keep provenance, secrets, API publication and promotion decisions here. |
 
@@ -2255,7 +2256,15 @@ can be reproduced from the
 [pre-retirement source](https://github.com/PiesP/DarkReNamer/tree/9df4d79e3891a1db6a5c4b6ff6ec63e7d4306ae5).
 
 The manually dispatched `benchmark-planning.yaml` is an optional directional
-measurement for a concrete planning investigation. Historical release-profile
+measurement for a concrete planning investigation. The Rust runner processes
+counts, then topologies, in workflow order. Each group starts with iteration
+zero for warmup, followed by one or three recorded iterations. Every iteration
+starts its own locked release Cargo test with the exact ignored backend
+benchmark. The first failure stops the run and reports its count, topology
+and iteration. The `windows_capability_policy` tests check the generated
+arguments, order and failure behavior without measuring storage.
+
+Historical release-profile
 comparison workflows and their reproduction entrypoints are recorded in
 [Windows acceptance history](docs/history/WINDOWS-ACCEPTANCE.md#retired-release-profile-comparisons).
 Reconsider the selected release profile when a new toolchain, workload, or size
