@@ -1041,6 +1041,30 @@ GUI-only and performance lanes retain their separate scopes. Repeat relevant
 display configurations and inspect the original captures; a focused language
 cycle does not establish the full GUI or release acceptance matrix.
 
+For ordinary source-built core runs, the host compiles
+[`native_evidence.rs`](scripts/native_evidence.rs) once in a private temporary
+directory, using the pinned toolchain. The authenticated VM launcher checks
+the SHA-256 of this source and [the shared CRC routine](scripts/crc32.rs)
+before compiling the verified copies. Update `NATIVE_READER_SOURCES` after
+reviewing changes to either source, then regenerate and check the tooling
+bundle. The host logs the verifier executable digest. No executable supplied
+by the guest or by collected evidence is used for verification.
+
+For each passing test binary the Rust reader checks the final complete
+libtest summary in bounded stdout. A filtered child may precede its parent.
+The host requires agreement with the independent Python reader and the
+PowerShell guest counts. A missing compiler, mismatched source or reader
+failure stops the run. The guest, offline evidence reader, candidate and
+specialized diagnostics keep their existing runtime requirements.
+
+The Rust reader checks PNG framing, chunk CRCs and recorded dimensions on
+the same bytes used for the artifact digest. This includes the English and
+Japanese preview and confirmation captures in the existing 8 MiB per-file
+and 48 MiB aggregate language budget. The main window and two baseline
+flow screenshots keep the ordinary 128 MiB collection limit. Structural
+checks do not establish pixel content or readability. Profiles that decode
+raster data retain their own independent decompression and pixel gates.
+
 The default `--desktop-mode rdp` starts a managed RDP desktop before the SSH
 controller runs and disconnects its client after the controller finishes,
 including failures. It requires WSL Windows interop and a separately configured

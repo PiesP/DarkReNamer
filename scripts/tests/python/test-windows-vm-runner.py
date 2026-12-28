@@ -2593,6 +2593,110 @@ class VmRunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'binding'):
             self.verify()
 
+    def test_native_reader_replays_authenticated_snapshots(self):
+        gui = self.result['gui']
+        gui['screenshot'] = dict(self.artifact('main-workbench.png', self.png_bytes()), width=64, height=48)
+        for flow in [gui['flow'], *(entry['flow'] for entry in gui['language_checks']['flows'])]:
+            for shot in flow['screenshots']:
+                data = self.png_bytes(shot['width'], shot['height'])
+                shot.update(self.output_artifact(shot['file'], data))
+
+        with vm.native_evidence_reader(REPOSITORY_ROOT) as reader:
+            def verify():
+                return vm.verify_result(self.root, self.manifest, self.result, reader=reader)
+
+            self.assertTrue(verify())
+            row = self.result['tests'][0]
+            row['exit_code'] = False
+            self.assertFalse(verify())
+            row['exit_code'] = 0
+            record = row['stdout']
+            row['stdout'] = self.output_artifact('other.log', b'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out;\n')
+            with self.assertRaisesRegex(ValueError, 'filter'):
+                verify()
+            row['stdout'] = record
+            shot = gui['language_checks']['flows'][0]['flow']['screenshots'][0]
+            shot['bytes'] += 1
+            with self.assertRaisesRegex(ValueError, 'byte count'):
+                verify()
+            shot['bytes'] -= 1
+            shot['width'] += 1
+            with self.assertRaisesRegex(ValueError, 'dimensions'):
+                verify()
+            shot['width'] -= 1
+            malformed = bytearray(self.png_bytes(shot['width'], shot['height']))
+            malformed[-13] ^= 1  # IDAT CRC alone, with matching recorded file digest.
+            shot.update(self.output_artifact(shot['file'], malformed))
+            with self.assertRaisesRegex(ValueError, 'PNG structure'):
+                verify()
+        self.assertFalse(reader.exists())
+
+    def test_native_reader_rejects_ambiguous_chunks_and_overflow(self):
+        def chunk(kind, payload):
+            return (struct.pack('>I', len(payload)) + kind + payload +
+                    struct.pack('>I', zlib.crc32(kind + payload)))
+
+        image = self.png_bytes()
+        header, data, end = image[:33], image[33:-12], image[-12:]
+        note = chunk(b'tEXt', b'key\0value')
+        with vm.native_evidence_reader(REPOSITORY_ROOT) as reader:
+            self.assertEqual(vm.native_response(reader, 'png', header + note * 4093 + data + end),
+                             b'64 48\n')
+            for invalid in (
+                header + note * 4094 + data + end,
+                header + end,
+                header + chunk(b'IDAT', b'') + note + data + end,
+                header + chunk(b'ABCD', b'') + data + end,
+                image + b'extra',
+                image[:-1],
+                header + chunk(b'tRNS', b'') + data + end,
+            ):
+                with self.subTest(length=len(invalid)), self.assertRaisesRegex(ValueError, 'PNG structure'):
+                    vm.native_response(reader, 'png', invalid)
+            for width, height in ((0, 1), (1, 16385), (10001, 10000), (0xffffffff, 0xffffffff)):
+                ihdr = chunk(b'IHDR', struct.pack('>II', width, height) + image[24:29])
+                with self.assertRaisesRegex(ValueError, 'dimensions'):
+                    vm.native_response(reader, 'language', image[:8] + ihdr + data + end)
+
+    def test_native_snapshot_rejects_replaced_file_before_read(self):
+        original = self.root / 'tests.stdout.log'
+        other = self.root / 'other-output.log'
+        other.write_bytes(original.read_bytes())
+        open_file = os.open
+        with mock.patch.object(os, 'open', side_effect=lambda path, flags: open_file(other, flags)):
+            with self.assertRaisesRegex(ValueError, 'changed during admission'):
+                vm.ordinary_snapshot(original, 4096, 'VM test output')
+
+    def test_native_evidence_rust_contracts(self):
+        binary = self.root / ('tests.exe' if os.name == 'nt' else 'tests')
+        subprocess.run(['rustc', '--edition=2024', '-Dwarnings', '--test',
+                        str(SCRIPT_ROOT / 'native_evidence.rs'), '-o', str(binary)],
+                       cwd=REPOSITORY_ROOT, check=True)
+        subprocess.run([str(binary)], check=True)
+
+    def test_native_evidence_sources_must_match_before_compilation(self):
+        scripts = self.root / 'scripts'
+        scripts.mkdir(exist_ok=True)
+        for name in vm.NATIVE_READER_SOURCES:
+            shutil.copyfile(SCRIPT_ROOT / name, scripts / name)
+        for name in vm.NATIVE_READER_SOURCES:
+            with self.subTest(name=name), mock.patch.object(subprocess, 'run') as run:
+                (scripts / name).write_bytes(b'changed')
+                with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+                    with vm.native_evidence_reader(self.root):
+                        self.fail('changed reader was compiled')
+                run.assert_not_called()
+                shutil.copyfile(SCRIPT_ROOT / name, scripts / name)
+
+    def test_native_response_never_falls_back_after_failure(self):
+        row = {'status': 'passed'}
+        data = (self.root / 'tests.stdout.log').read_bytes()
+        for code, output in [(1, b''), (0, b'ok 3 0 1 0\nextra'), (0, b'ok 2 0 1 0\n')]:
+            with self.subTest(code=code, output=output), mock.patch.object(
+                    subprocess, 'run', return_value=subprocess.CompletedProcess([], code, output, b'')):
+                with self.assertRaises(ValueError):
+                    vm.libtest_summary(data, self.test, row, Path('reader'))
+
     def test_changed_log_is_rejected(self):
         (self.root / 'tests.stdout.log').write_text('changed')
         self.result['tests'][0]['stdout']['bytes'] = len(b'changed')

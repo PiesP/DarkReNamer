@@ -1,6 +1,8 @@
 //! Standalone build-side verifier. The caller retains read-only handles, hashes
 //! the inputs and supplies a raw DEFLATE decoder for the admitted ZIP slice.
 #![forbid(unsafe_code)]
+#[path = "../crc32.rs"]
+mod crc32;
 mod pdb;
 mod pe;
 mod symbols;
