@@ -1198,6 +1198,14 @@ connects PowerShell Direct by GUID, and verifies the returned transport identity
 Without the optional GUID, it first resolves one exact VM name and pins that
 resolved GUID for the session.
 
+The Direct bootstrap parses every bundled PowerShell module under Windows
+PowerShell 5.1 before establishing the remote session. Keep controller and
+job helper sources compatible with the Desktop compiler and .NET Framework.
+The guest task itself still requires the verified PowerShell 7 executable.
+Both the Desktop and Core workspace adapters apply the supplied security
+descriptor at directory creation. The Windows bootstrap regression parses
+the bundle and compiles the root guard and job helper with the legacy engine.
+
 PowerShell Direct credentials stay outside the checkout and bundle. By default
 that transport loads the Windows host user's local
 `DarkReNamerVmTools/auth/credential-store.ps1` helper with `-Action Load`. Use

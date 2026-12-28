@@ -2990,10 +2990,19 @@ while (-not [IO.File]::Exists($ReleasePath)) { Start-Sleep -Milliseconds 50 }
         $processLedgerIndex -lt 0 -or $runtimeDeleteIndex -le $processLedgerIndex) {
         throw 'Core observer protection must precede the open result writer, and runtime deletion must follow closed process-job evidence.'
     }
-    if ([regex]::Matches(
-            $hostRunnerText,
-            '\[System\.IO\.FileSystemAclExtensions\]::CreateDirectory\('
-        ).Count -ne 8 -or
+    $directoryCalls = [regex]::Matches($hostRunnerText,
+        '(?m)^\s*New-DrVmSecuredDirectory -Security (\$\w+) -Path (\$\w+)\s*$')
+    $directoryPairs = @($directoryCalls | ForEach-Object { $_.Groups[1].Value + ' ' + $_.Groups[2].Value })
+    $expectedPairs = @(
+        '$baseSecurity $base', '$trustedTaskSecurity $trustedTaskRoot',
+        '$trustedTaskSecurity $directoryPath', '$trustedTaskSecurity $trustedOutputRoot',
+        '$trustedTaskSecurity $trustedPrivateRoot', '$trustedTaskSecurity $outputDirectory',
+        '$security $path', '$rootSecurity $path'
+    )
+    if ($directoryCalls.Count -ne 8 -or ($directoryPairs -join ',') -cne ($expectedPairs -join ',') -or
+        [regex]::Matches($hostRunnerText, '\[System\.IO\.FileSystemAclExtensions\]::CreateDirectory\(').Count -ne 1 -or
+        -not $hostRunnerText.Contains('[System.IO.FileSystemAclExtensions]::CreateDirectory($Security, $Path)') -or
+        -not $hostRunnerText.Contains('[IO.DirectoryInfo]::new($Path).Create($Security)') -or
         $hostRunnerText.IndexOf('[IO.Directory]::CreateDirectory(', [StringComparison]::Ordinal) -ge 0) {
         throw 'Every security-sensitive VM directory must be created with its explicit ACL in one operation.'
     }
@@ -3620,10 +3629,14 @@ if ($waitProbeResult.natural_status -cne 'natural-exit' -or
         [StringComparison]::Ordinal
     )
     $resultReadIndex = $hostRunnerText.IndexOf(
-        '$data = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json',
+        '$data = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json',
         $corePollParamIndex,
         [StringComparison]::Ordinal
     )
+    if (-not $hostRunnerText.Contains(
+            'Get-Content -LiteralPath (Join-Path $BundleRoot ''result.json'') -Raw -Encoding UTF8 | ConvertFrom-Json')) {
+        throw 'The host must preserve UTF-8 in the native result on Windows PowerShell.'
+    }
     $registeredRunTimeIndex = $hostRunnerText.IndexOf(
         '$registeredLastRunTimeTicks = [long]$registered.LastRunTime.Ticks',
         [StringComparison]::Ordinal

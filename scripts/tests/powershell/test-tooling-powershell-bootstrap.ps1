@@ -276,6 +276,10 @@ try {
                     [void][Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$errors)
                     if ($errors.Count) { throw "$($entry.source) at $($errors[0].Extent.StartLineNumber) $($errors[0].Message)" }
                 }
+                . './scripts/modules/powershell/controller-owned-root-guard.ps1'
+                Add-Type -TypeDefinition $script:DrOwnedRootGuardSource -ErrorAction Stop
+                . './scripts/modules/powershell/guest-process.ps1'
+                Initialize-JobBoundProcessRuntime
             }
             Assert-DrTestTrue -Condition ($LASTEXITCODE -eq 0) -Message 'Direct requires a Windows PowerShell compatible bundle.'
         } finally { Pop-Location }

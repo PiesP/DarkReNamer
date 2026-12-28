@@ -502,7 +502,7 @@
       "bundle": "guest-process.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "1f95035e8f374d9c14480aa9a4731786e9e08ffcac4c602ef40f25ddec77000e",
+      "sha256": "394b4f0010302370d81c5296f9c97dc3f0b22bd1cafd8b45fe5412210eeb60e3",
       "dependencies": []
     },
     {
@@ -828,7 +828,7 @@
       "bundle": "controller-owned-root-guard.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "72b6f8d38bac8bb69b8150d66bc16d177b14a62bbfaa91358ac7c1009fc1cc51",
+      "sha256": "91b23e6896e79cc99f1be3e6b3028c71b3ca0f79858d6b28be5f335e6a5fe91d",
       "dependencies": []
     },
     {
@@ -846,7 +846,7 @@
       "bundle": "controller-entry.psm1",
       "kind": "powershell",
       "module": null,
-      "sha256": "7b0921103abd43add7d1bfac8a236289e5b71bee4b4533967e4a4c3c62f3fe1e",
+      "sha256": "27a8fb9c30feae4dbe509c46e7727bb2d9e587d74596bb4f7577689f4156d46b",
       "dependencies": [
         "powershell-loader",
         "powershell-controller-contracts",

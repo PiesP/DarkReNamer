@@ -1118,11 +1118,11 @@ public sealed class DarkReNamerVmJobBoundProcess : IDisposable {
     }
 
     public bool WaitForEmpty(int milliseconds) {
-        long deadline = Environment.TickCount64 + milliseconds;
+        Stopwatch elapsed = Stopwatch.StartNew();
         do {
             if (ActiveProcessCount == 0) return true;
             Thread.Sleep(50);
-        } while (Environment.TickCount64 < deadline);
+        } while (elapsed.ElapsedMilliseconds < milliseconds);
         return ActiveProcessCount == 0;
     }
 

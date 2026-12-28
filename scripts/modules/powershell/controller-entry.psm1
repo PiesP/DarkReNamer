@@ -2252,6 +2252,20 @@ public static class DarkReNamerVmControllerWorkspace {
 '@
         }
 
+        function global:New-DrVmSecuredDirectory {
+            param(
+                [Parameter(Mandatory)][Security.AccessControl.DirectorySecurity] $Security,
+                [Parameter(Mandatory)][string] $Path
+            )
+            # Both runtimes apply the supplied DACL during creation. Never
+            # create with inherited permissions and tighten them afterwards.
+            if ($PSVersionTable.PSEdition -ceq 'Desktop') {
+                [IO.DirectoryInfo]::new($Path).Create($Security)
+            } else {
+                [void][System.IO.FileSystemAclExtensions]::CreateDirectory($Security, $Path)
+            }
+        }
+
         function New-WorkspaceDirectorySecurity {
             param([switch] $ForGuestRoot, [switch] $ForBase)
             $security = [Security.AccessControl.DirectorySecurity]::new()
@@ -2324,7 +2338,7 @@ public static class DarkReNamerVmControllerWorkspace {
             Set-Acl -LiteralPath $base -AclObject $baseSecurity
         }
         else {
-            [void][System.IO.FileSystemAclExtensions]::CreateDirectory($baseSecurity, $base)
+            New-DrVmSecuredDirectory -Security $baseSecurity -Path $base
         }
         function global:Get-DrVmTrustedPowerShellPath {
             $programFiles = [Environment]::GetFolderPath(
@@ -2519,7 +2533,7 @@ public static class DarkReNamerVmControllerWorkspace {
                 }
             }
             if (-not (Test-Path -LiteralPath $trustedTaskRoot)) {
-                [void][System.IO.FileSystemAclExtensions]::CreateDirectory($trustedTaskSecurity, $trustedTaskRoot)
+                New-DrVmSecuredDirectory -Security $trustedTaskSecurity -Path $trustedTaskRoot
             }
             Assert-ProtectedTaskDirectory -Path $trustedTaskRoot
             if ($null -eq $global:DrVmOwnedRootRecords.trusted) {
@@ -2544,7 +2558,7 @@ public static class DarkReNamerVmControllerWorkspace {
             }
             foreach ($directoryPath in @($trustedObserverRoot, $trustedBundleRoot)) {
                 if (-not (Test-Path -LiteralPath $directoryPath)) {
-                    [void][System.IO.FileSystemAclExtensions]::CreateDirectory($trustedTaskSecurity, $directoryPath)
+                    New-DrVmSecuredDirectory -Security $trustedTaskSecurity -Path $directoryPath
                 }
                 $directoryItem = Get-Item -LiteralPath $directoryPath -Force -ErrorAction Stop
                 if (-not $directoryItem.PSIsContainer -or
@@ -2555,7 +2569,7 @@ public static class DarkReNamerVmControllerWorkspace {
             }
             $trustedOutputRoot = Join-Path $trustedTaskRoot 'out'
             if (-not (Test-Path -LiteralPath $trustedOutputRoot)) {
-                [void][System.IO.FileSystemAclExtensions]::CreateDirectory($trustedTaskSecurity, $trustedOutputRoot)
+                New-DrVmSecuredDirectory -Security $trustedTaskSecurity -Path $trustedOutputRoot
             }
             Assert-ProtectedTaskDirectory -Path $trustedOutputRoot
             $guestPrivateRoot = Join-Path $GuestRoot 'private'
@@ -2567,7 +2581,7 @@ public static class DarkReNamerVmControllerWorkspace {
             ) -ge 0
             if ($requiresPrivateRoot) {
                 if (-not (Test-Path -LiteralPath $trustedPrivateRoot)) {
-                    [void][System.IO.FileSystemAclExtensions]::CreateDirectory($trustedTaskSecurity, $trustedPrivateRoot)
+                    New-DrVmSecuredDirectory -Security $trustedTaskSecurity -Path $trustedPrivateRoot
                 }
                 Assert-ProtectedTaskDirectory -Path $trustedPrivateRoot
             }
@@ -2580,7 +2594,7 @@ public static class DarkReNamerVmControllerWorkspace {
                 }
                 $outputDirectory = Join-Path $trustedOutputRoot $outputLeaf
                 if (-not (Test-Path -LiteralPath $outputDirectory)) {
-                    [void][System.IO.FileSystemAclExtensions]::CreateDirectory($trustedTaskSecurity, $outputDirectory)
+                    New-DrVmSecuredDirectory -Security $trustedTaskSecurity -Path $outputDirectory
                 }
                 Assert-ProtectedTaskDirectory -Path $outputDirectory
             }
@@ -3104,7 +3118,7 @@ public static class DarkReNamerVmControllerWorkspace {
                     [Security.AccessControl.AccessControlType]::Allow
                 )
             )
-            [void][System.IO.FileSystemAclExtensions]::CreateDirectory($security, $path)
+            New-DrVmSecuredDirectory -Security $security -Path $path
             $path
         }
         function global:Get-DrVmRunnerTasks {
@@ -4822,7 +4836,7 @@ public static class DrVmCommandLineNative {
             throw 'The unique VM workspace or task identity already exists.'
         }
         $rootSecurity = New-WorkspaceDirectorySecurity -ForGuestRoot
-        [void][System.IO.FileSystemAclExtensions]::CreateDirectory($rootSecurity, $path)
+        New-DrVmSecuredDirectory -Security $rootSecurity -Path $path
         $rootCreatedUtc = (Get-Item -LiteralPath $path -Force -ErrorAction Stop).CreationTimeUtc.ToString('o')
         $global:DrVmOwnedRootRecords = @{
             guest = Get-DrVmOwnedRootRecord -Path $path
@@ -5880,7 +5894,7 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                     throw 'Guest result exceeds its polling size bound.'
                 }
                 try {
-                    $data = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+                    $data = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
                     $resultStatus = [string]$data.status
                     $resultCount = @($data.tests).Count
                 } catch {}
@@ -5948,7 +5962,7 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
     if ((Get-Item -LiteralPath (Join-Path $BundleRoot 'result.json')).Length -ne $guestResultBytes) {
         throw 'Collected guest result size mismatch.'
     }
-    $result = Get-Content -LiteralPath (Join-Path $BundleRoot 'result.json') -Raw | ConvertFrom-Json
+    $result = Get-Content -LiteralPath (Join-Path $BundleRoot 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($ownedV2 -and $pollState.terminal) {
         $taskExecution = Complete-DrControllerV2TaskExecution `
             -Session $session -TaskName $taskName -RunnerSid $desktop.sid `
