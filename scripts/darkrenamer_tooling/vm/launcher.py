@@ -965,11 +965,18 @@ def run_managed_controller(root, args, command_for_desktop, *, output, cwd,
             command = command_for_desktop(desktop)
             environment = (host_tools.child_environment() if args.ssh_host
                            else os.environ.copy())
-            environment.pop('DR_VM_OWNED_CLEANUP_HANDSHAKE', None)
+            binding_key = 'DR_VM_OWNED_CLEANUP_HANDSHAKE'
+            environment.pop(binding_key, None)
             if desktop:
                 serialized = owned_cleanup_handshake(desktop_host, desktop)
                 handshake = json.loads(serialized)
-                environment['DR_VM_OWNED_CLEANUP_HANDSHAKE'] = serialized
+                environment[binding_key] = serialized
+                if not args.ssh_host:
+                    # Windows PowerShell inherits this value only through WSL
+                    # interop. Avoid inherited path/list conversion on the JSON.
+                    entries = [entry for entry in environment.get('WSLENV', '').split(':')
+                               if entry and entry.split('/', 1)[0].upper() != binding_key]
+                    environment['WSLENV'] = ':'.join([*entries, binding_key + '/w'])
             streams = {key: value for key, value in (('stdout', stdout), ('stderr', stderr))
                        if value is not None}
             if poll_fds:

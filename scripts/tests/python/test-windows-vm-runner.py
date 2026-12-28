@@ -4460,7 +4460,24 @@ try {
                 vm.run_controller(self.root, args)
         self.assertFalse((self.root / 'owned-cleanup-desktop-closed.json').exists())
 
-    def test_direct_controller_has_no_owned_cleanup_handshake(self):
+    def test_managed_direct_exports_only_the_current_handshake_to_windows(self):
+        args = vm.parse_arguments(['--vm-name', 'fixture'])
+        key = 'DR_VM_OWNED_CLEANUP_HANDSHAKE'
+        inherited = 'KEEP/p:' + key.lower() + '/p:OTHER/u:' + key + '/l'
+        process = mock.Mock()
+        process.poll.return_value = 0
+        process.wait.return_value = 0
+        with mock.patch.dict(os.environ, {'WSLENV': inherited, key: 'stale'}), \
+                mock.patch.object(vm, 'managed_desktop', return_value=vm.nullcontext(self.desktop_lease())), \
+                mock.patch.object(vm.subprocess, 'Popen', return_value=process) as spawn:
+            vm.run_managed_controller(self.root, args, lambda lease: ['fixture'],
+                                      cwd=self.root, output=self.root)
+            child = spawn.call_args.kwargs['env']
+            self.assertEqual(child['WSLENV'], 'KEEP/p:OTHER/u:' + key + '/w')
+            self.assertEqual(json.loads(child[key])['lease_id'], self.desktop_lease()['leaseId'])
+            self.assertEqual((os.environ['WSLENV'], os.environ[key]), (inherited, 'stale'))
+
+    def test_existing_desktop_has_no_owned_cleanup_handshake(self):
         args = vm.parse_arguments(['--ssh-host', 'vm', '--desktop-mode', 'existing'])
         process = mock.Mock()
         process.poll.return_value = 0

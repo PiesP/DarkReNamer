@@ -1284,6 +1284,9 @@ fresh inventories, held root descriptors and post-deletion observations in
 changed identities, new inventory entries or cleanup errors refuse finalization.
 An independent verifier may establish `owned-clean` from these raw records while
 retaining `strict-failed` and `rejected`; the original failure remains immutable.
+For managed Direct controllers the launcher passes the binding to the
+Windows child through a process-local `WSLENV` entry with `/w`. It replaces
+stale conversion flags for that key and leaves the parent environment intact.
 This handshake does not run for a controller without a matching managed lease,
 and it does not authorize a subsequent campaign workload.
 
