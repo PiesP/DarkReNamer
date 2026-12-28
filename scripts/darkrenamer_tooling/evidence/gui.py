@@ -1468,7 +1468,7 @@ def valid_apply_entry(value: object) -> bool:
     menu = value["menu_entry"]
     if not isinstance(menu, dict) or set(menu) != {"file", "file_target", "apply", "apply_target"} or \
             not menu_element_valid(menu["file"], "파일(F)") or \
-            not menu_element_valid(menu["apply"], "변경 사항 적용", contains=True):
+            not menu_element_valid(menu["apply"], "변경 적용", contains=True):
         return False
     return physical_target_valid(menu["file_target"], menu["file"]["bounds"]) and \
         physical_target_valid(menu["apply_target"], menu["apply"]["bounds"])
@@ -2723,7 +2723,7 @@ def validate_pair_default_columns(run_root: Path, raw: dict, collection_files: d
                 visible["left"] = max(visible["left"], baseline["left"] - margin)
                 visible["right"] = min(visible["right"], baseline["right"] + margin + 1)
             phase_ink[field] = pair_ink_footprint(rgba, width, height, visible, ink, field)
-        divider = (217, 221, 227) if appearance == "light" else (55, 60, 67)
+        divider = (223, 227, 233) if appearance == "light" else (49, 54, 61)
         pair_flat_region(rgba, width, height,
                          {"left": list_rect["left"] - rect["left"] + 8,
                           "right": list_rect["left"] - rect["left"] + 40,
@@ -2955,7 +2955,7 @@ def validate_pair_scenes(run_root: Path, raw: dict, collection_files: dict[str, 
                     header.get("hwnd_dpi") == actual["hwnd_dpi"] and
                     native_rect["top"] <= header_rect["top"] < header_rect["bottom"] < native_rect["bottom"],
                     "Appearance native header identity or vertical geometry differs.")
-            divider = (217, 221, 227) if appearance == "light" else (55, 60, 67)
+            divider = (223, 227, 233) if appearance == "light" else (49, 54, 61)
             for label, region in (
                 ("rail/list divider", {"left": native_rect["left"] - window["left"] - 1,
                                        "right": native_rect["left"] - window["left"],
@@ -3174,16 +3174,18 @@ def validate_pair_scenes(run_root: Path, raw: dict, collection_files: dict[str, 
             require((width, height) == (window["width"], window["height"]),
                     f"Appearance {button_state} PNG differs from main window geometry.")
             role_rgb = {
-                "light": {"normal": (255, 255, 255), "disabled": (235, 237, 240),
-                          "hover": (240, 244, 250), "pressed": (226, 232, 240)},
-                "dark": {"normal": (42, 45, 50), "disabled": (34, 37, 41),
-                         "hover": (52, 57, 64), "pressed": (32, 35, 40)},
+                "light": {"normal": (255, 255, 255), "disabled": (240, 242, 245),
+                          "hover": (215, 231, 251), "pressed": (185, 210, 241)},
+                "dark": {"normal": (42, 45, 50), "disabled": (30, 33, 37),
+                         "hover": (57, 68, 84), "pressed": (28, 34, 43)},
             }[appearance].get(button_state)
             if role_rgb is not None:
                 require(pair_count_near_color(rgba, width, height, rect, role_rgb) >= 20,
                         f"Appearance {button_state} button fill raster violation.")
             fill = role_rgb or ((255, 255, 255) if appearance == "light" else (42, 45, 50))
             outline = (177, 183, 192) if appearance == "light" else (83, 89, 99)
+            if button_state == "disabled":
+                outline = (202, 208, 216) if appearance == "light" else (62, 68, 77)
             pair_button_outline(rgba, width, height, rect, outline, fill, shares_top=button_state != "disabled")
             text_rgb = ((110, 117, 127) if appearance == "light" else (150, 157, 167)) if button_state == "disabled" else (
                 (27, 29, 32) if appearance == "light" else (242, 244, 247))
@@ -3268,7 +3270,7 @@ def validate_pair_scenes(run_root: Path, raw: dict, collection_files: dict[str, 
                                     "right": bounds["x"] + bounds["width"] - rect["left"],
                                     "bottom": bounds["y"] + bounds["height"] - rect["top"]}
                     pair_button_outline(rgba, width, height, default_rect,
-                        (177, 183, 192) if appearance == "light" else (83, 89, 99),
+                        (35, 83, 151) if appearance == "light" else (42, 102, 194),
                         (255, 255, 255) if appearance == "light" else (42, 45, 50), shares_top=False, default=True)
                     label = exact_keys(entry.get("same_glyph_label"),
                                        {"control", "native_window", "native_class", "text_sha256", "query"},
@@ -3364,8 +3366,8 @@ def validate_pair_scenes(run_root: Path, raw: dict, collection_files: dict[str, 
                     thumb["right" if axis == "horizontal" else "bottom"] = axis_start + bar[6]
                     thumb = {key: value + (2 if key in ("left", "top") else -2)
                              for key, value in thumb.items()}
-                    thumb_colors = (((55, 60, 67),) if bar[10] & 1 else
-                                    ((83, 89, 99), (150, 157, 167), (184, 190, 199)))
+                    thumb_colors = (((49, 54, 61),) if bar[10] & 1 else
+                                    ((105, 115, 128), (150, 157, 167), (184, 190, 199)))
                     thumb_pixels = pair_flat_region(rgba, width, height, thumb, thumb_colors,
                                                    f"dark {axis} {stage} scrollbar thumb")
                     gaps = ((bar[4], bar[5]), (bar[6], length - bar[4]))

@@ -1605,7 +1605,7 @@ class AppearancePairEvidenceTests(SyntheticFixtureTestCase):
                 path = self.pair_run / "output/acceptance-result.json"
                 raw = json.loads(path.read_text())
                 dark_name = "appearance-default-columns-dark.png"
-                divider = (55, 60, 67)
+                divider = (49, 54, 61)
                 ink = (242, 244, 247)
                 header = (55, 105, 61 if label == "header" else 105, 112, ink)
                 current = (75, 144, 81 if label == "current-name" else 145, 151, ink)
@@ -1814,7 +1814,7 @@ class AppearancePairEvidenceTests(SyntheticFixtureTestCase):
         step = raw["assertions"]["scenario"]["scenes"]["unchanged"][2]
         name = step["capture"]["file"]
         image = pair_png((245, 245, 245), patches=((100, 250, 200, 260, (23, 25, 28)),
-            (39, 108, 40, 442, (217, 221, 227)), (48, 124, 80, 125, (217, 221, 227)), (48, 450, 80, 451, (217, 221, 227))))
+            (39, 108, 40, 442, (223, 227, 233)), (48, 124, 80, 125, (223, 227, 233)), (48, 450, 80, 451, (223, 227, 233))))
         (self.pair_run / "output" / name).write_bytes(image)
         step["capture"]["sha256"] = digest(image)
         for capture in raw["screenshots"]:
@@ -1827,8 +1827,8 @@ class AppearancePairEvidenceTests(SyntheticFixtureTestCase):
 
     def test_pair_region_visual_violation_rejected_with_matching_receipt(self):
         name = "appearance-empty-dark.png"
-        image = pair_png((245, 245, 245), patches=((39, 108, 40, 442, (55, 60, 67)),
-            (48, 124, 80, 125, (55, 60, 67)), (48, 450, 80, 451, (55, 60, 67))))
+        image = pair_png((245, 245, 245), patches=((39, 108, 40, 442, (49, 54, 61)),
+            (48, 124, 80, 125, (49, 54, 61)), (48, 450, 80, 451, (49, 54, 61))))
         (self.pair_run / "output" / name).write_bytes(image)
         raw_path = self.pair_run / "output/acceptance-result.json"
         raw = json.loads(raw_path.read_text())
@@ -1846,9 +1846,9 @@ class AppearancePairEvidenceTests(SyntheticFixtureTestCase):
         image = pair_png((36, 36, 36), patches=(
             (300, 148, 330, 156, (133, 183, 255)),
             (100, 148, 120, 156, (133, 183, 255)),
-            (39, 108, 40, 442, (55, 60, 67)),
-            (48, 124, 80, 125, (55, 60, 67)),
-            (48, 450, 80, 451, (55, 60, 67)),
+            (39, 108, 40, 442, (49, 54, 61)),
+            (48, 124, 80, 125, (49, 54, 61)),
+            (48, 450, 80, 451, (49, 54, 61)),
         ))
         (self.pair_run / "output" / name).write_bytes(image)
         raw_path = self.pair_run / "output/acceptance-result.json"

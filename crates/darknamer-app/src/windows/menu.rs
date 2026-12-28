@@ -615,7 +615,7 @@ pub(super) fn create_status_controls(parent: HWND) -> io::Result<(HWND, HWND, HW
         "STATIC",
         "",
         STATUS_COUNT_ID as u16,
-        SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS,
+        windows_sys::Win32::System::SystemServices::SS_OWNERDRAW | SS_NOPREFIX | SS_ENDELLIPSIS,
     )?;
     let cancel = child(
         parent,

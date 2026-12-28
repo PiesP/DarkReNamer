@@ -599,7 +599,7 @@ class GuiRegressionRunnerTests(unittest.TestCase):
             "native_handle": 0,
             "bounds": {"x": 10.0, "y": 20.0, "width": 100.0, "height": 30.0},
         }
-        apply_element = {**file_element, "name": "변경 사항 적용"}
+        apply_element = {**file_element, "name": "변경 적용"}
         target = {"x": 60, "y": 35, "hit_window": 101, "root_window": 202}
         menu = {
             "input": "physical-mouse-file-menu-public-apply",

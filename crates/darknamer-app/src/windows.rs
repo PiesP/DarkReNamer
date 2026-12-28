@@ -4775,7 +4775,7 @@ mod tests {
                 let mut draw = DRAWITEMSTRUCT {
                     CtlType: ODT_BUTTON,
                     CtlID: apply_control_id as u32,
-                    itemState: ODS_DEFAULT,
+                    itemState: 0,
                     hwndItem: apply,
                     hDC: dc,
                     rcItem: rect,
@@ -4787,7 +4787,25 @@ mod tests {
                     dpi,
                     (&raw mut draw) as LPARAM,
                 ));
-                assert_eq!(checked_pixel(dc, 1, 1), GRAPHITE_DARK.control_outline);
+                assert_eq!(checked_pixel(dc, 1, 1), GRAPHITE_DARK.control_normal);
+                assert_eq!(checked_pixel(dc, 0, 1), GRAPHITE_DARK.control_outline);
+                for (flags, outline) in [
+                    (
+                        windows_sys::Win32::UI::Controls::ODS_DISABLED,
+                        GRAPHITE_DARK.disabled_outline,
+                    ),
+                    (ODS_DEFAULT, GRAPHITE_DARK.primary_normal),
+                ] {
+                    draw.itemState = flags;
+                    assert!(draw_owner_rail_button(
+                        Some(&resources),
+                        None,
+                        dpi,
+                        (&raw mut draw) as LPARAM,
+                    ));
+                    assert_eq!(checked_pixel(dc, 0, 1), outline);
+                }
+                assert_eq!(checked_pixel(dc, 1, 1), GRAPHITE_DARK.primary_normal);
                 let focus_before = focus_perimeter(dc, rect);
 
                 draw.itemState = ODS_DEFAULT | ODS_FOCUS;
@@ -5936,7 +5954,7 @@ mod tests {
             );
         }
         let file = &owner_draw.file;
-        assert_eq!(file.leaf.name, "변경 사항 적용\tCtrl+S");
+        assert_eq!(file.leaf.name, "변경 적용\tCtrl+S");
         assert_ne!(file.leaf.state & STATE_SYSTEM_UNAVAILABLE as i32, 0);
         assert!(!file.uia_leaf.element.is_enabled, "{file:#?}");
 

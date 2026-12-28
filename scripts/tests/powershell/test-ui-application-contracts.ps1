@@ -17,7 +17,7 @@ function Assert-Fails {
 }
 
 $pathDialog = [pscustomobject]@{ ProcessId=42; Owner=10L; Visible=$true;
-    ClassName='#32770'; Title='파일에서 경로목록 읽어 추가하기'; Handle=20L }
+    ClassName='#32770'; Title='파일에서 경로 목록 추가'; Handle=20L }
 if ($null -ne (Resolve-ObserverPathImportWindowCandidate -Windows @() -ProcessId 42 -MainWindowHandle 10)) {
     throw 'An absent native dialog was accepted.'
 }

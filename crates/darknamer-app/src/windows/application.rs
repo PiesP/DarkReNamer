@@ -1790,16 +1790,18 @@ unsafe extern "system" fn window_proc(
                         .and_then(CommandRail::active_apply_readiness_button)
                 });
             let primary_cta_button = (!state.empty_add.is_null()).then_some(state.empty_add);
-            if draw_owner_main_button(
-                resources,
-                apply_readiness_button,
-                primary_cta_button,
-                state.dpi,
-                lparam,
-            ) || state
-                .left_rail
-                .as_ref()
-                .is_some_and(|rail| rail.draw_separator(resources, lparam))
+            if super::appearance::draw_status_count(state, lparam)
+                || draw_owner_main_button(
+                    resources,
+                    apply_readiness_button,
+                    primary_cta_button,
+                    state.dpi,
+                    lparam,
+                )
+                || state
+                    .left_rail
+                    .as_ref()
+                    .is_some_and(|rail| rail.draw_separator(resources, lparam))
                 || state
                     .right_rail
                     .as_ref()

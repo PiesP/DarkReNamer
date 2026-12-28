@@ -1346,7 +1346,7 @@ def verify_picker_checks(checks, gui):
             checks.get('model_restored_empty') is not True):
         raise ValueError('VM production picker checks are missing or incomplete.')
     expected = (
-        (0x801D, '파일에서 경로목록 읽어 추가하기', 'file'),
+        (0x801D, '파일에서 경로 목록 추가', 'file'),
         (0x801C, '바꿀 파일 이름 불러오기', 'file'),
         (0x8013, '모든 파일을 이동할 대상 폴더 선택', 'folder'),
     )

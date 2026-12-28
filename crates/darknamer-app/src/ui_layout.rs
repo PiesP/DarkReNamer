@@ -498,8 +498,8 @@ impl MeasuredFontMetrics {
     pub(crate) fn rail_metrics(self, density: RailDensity, dpi: u32) -> UiMetrics {
         let mut metrics = density.metrics(dpi);
         let (horizontal_padding, vertical_padding) = match density {
-            RailDensity::Comfortable => (12, 10),
-            RailDensity::Compact => (10, 6),
+            RailDensity::Comfortable => (16, 10),
+            RailDensity::Compact => (12, 6),
         };
         metrics.rail_width = metrics.rail_width.max(
             self.button_text_width
@@ -589,7 +589,9 @@ impl MeasuredFontMetrics {
             .saturating_add(scale_dip(10, dpi))
             .max(scale_dip(28, dpi));
         let gap = scale_dip(8, dpi);
+        let safety_gap = scale_dip(12, dpi);
         EmptyStateContentMetrics {
+            safety_gap,
             instruction_height,
             safety_height,
             add_width,
@@ -598,7 +600,7 @@ impl MeasuredFontMetrics {
                 .saturating_add(gap)
                 .saturating_add(add_height)
                 .saturating_add(if show_safety {
-                    gap.saturating_add(safety_height)
+                    safety_gap.saturating_add(safety_height)
                 } else {
                     0
                 }),
@@ -619,6 +621,7 @@ impl MeasuredFontMetrics {
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct EmptyStateContentMetrics {
+    safety_gap: i32,
     pub(super) instruction_height: i32,
     pub(super) safety_height: i32,
     pub(super) add_width: i32,
@@ -1245,10 +1248,11 @@ pub(crate) fn calculate_prompt_layout(
     let (choice, choice_label) = field(fields.choice).unzip();
     let preview = fields.preview.then(|| {
         let height = next_height();
+        let inset = scale_dip(6, dpi).min(content_width.saturating_sub(1).max(0) / 2);
         let rect = LayoutRect {
-            x: horizontal_padding,
+            x: horizontal_padding + inset,
             y,
-            width: content_width,
+            width: content_width - 2 * inset,
             height,
         };
         y = y.saturating_add(height).saturating_add(vertical_gap);
@@ -1749,7 +1753,7 @@ pub(super) fn calculate_empty_state_layout(
     let button_height = desired_button_height.min(bottom.saturating_sub(y)).max(0);
     y = y.saturating_add(button_height);
     if show_safety {
-        y = y.saturating_add(desired_gap.min(bottom.saturating_sub(y)).max(0));
+        y = y.saturating_add(content.safety_gap.min(bottom.saturating_sub(y)).max(0));
     }
     let safety_y = y;
     let safety_height = desired_safety_height.min(bottom.saturating_sub(y)).max(0);

@@ -369,8 +369,8 @@ mod tests {
             assert_eq!(changed.tone, PromptPreviewTone::Changed);
             let changed_lines: Vec<&str> = changed.text.lines().collect();
             assert_eq!(changed_lines.len(), 2);
-            assert!(changed_lines[0].contains("IMG_001.jpg"));
-            assert!(changed_lines[1].contains("2026_IMG_001.jpg"));
+            assert_eq!(changed_lines[0], "변경 전: IMG_001.jpg");
+            assert_eq!(changed_lines[1], "변경 후: 2026_IMG_001.jpg");
 
             let replace = PromptPreviewConfig {
                 kind: PromptPreviewKind::Replace,

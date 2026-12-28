@@ -198,7 +198,7 @@ def physical_menu_apply_entry() -> dict:
         "menu_entry": {
             "file": menu_item("파일(F)", "Item 1", 125.0, 45.0, 99.0, 29.0),
             "file_target": {"x": 174, "y": 59, "hit_window": 26870924, "root_window": 26870924},
-            "apply": menu_item("변경 사항 적용", "Item 32771", 128.0, 126.0, 385.0, 37.0),
+            "apply": menu_item("변경 적용", "Item 32771", 128.0, 126.0, 385.0, 37.0),
             "apply_target": {"x": 320, "y": 144, "hit_window": 82903142, "root_window": 82903142},
         },
     }
@@ -825,7 +825,7 @@ class Fixture:
                     patches = ((45, 143, 180, 161, color),)
                 if scene == "overflow" and appearance == "dark":
                     patches += ((623, 432, 640, 450, (20, 22, 25)),)
-                divider = (55, 60, 67) if appearance == "dark" else (217, 221, 227)
+                divider = (49, 54, 61) if appearance == "dark" else (223, 227, 233)
                 patches += ((39, 108, 40, 442, divider), (48, 124, 80, 125, divider), (48, 450, 80, 451, divider))
                 image = pair_png((36, 36, 36) if appearance == "dark" else (245, 245, 245), patches=patches)
                 capture = add_capture(name, image, appearance, "main-workbench")
@@ -837,15 +837,20 @@ class Fixture:
             appearance = "dark" if phase == "dark" else "light"
             base = (36, 36, 36) if appearance == "dark" else (245, 245, 245)
             button_colors = {
-                "light": {"normal": (255, 255, 255), "disabled": (235, 237, 240),
-                          "hover": (240, 244, 250), "pressed": (226, 232, 240),
+                "light": {"normal": (255, 255, 255), "disabled": (240, 242, 245),
+                          "hover": (215, 231, 251), "pressed": (185, 210, 241),
                           "keyboard-focus": (255, 255, 255)},
-                "dark": {"normal": (42, 45, 50), "disabled": (34, 37, 41),
-                         "hover": (52, 57, 64), "pressed": (32, 35, 40),
+                "dark": {"normal": (42, 45, 50), "disabled": (30, 33, 37),
+                         "hover": (57, 68, 84), "pressed": (28, 34, 43),
                          "keyboard-focus": (42, 45, 50)},
             }[appearance]
-            outline = (177, 183, 192) if appearance == "light" else (83, 89, 99)
-            def outline_patches(x, y, right, bottom, shared_top=False, default=False):
+            def outline_patches(x, y, right, bottom, shared_top=False, default=False, disabled=False):
+                if disabled:
+                    outline = (202, 208, 216) if appearance == "light" else (62, 68, 77)
+                elif default:
+                    outline = (35, 83, 151) if appearance == "light" else (42, 102, 194)
+                else:
+                    outline = (177, 183, 192) if appearance == "light" else (83, 89, 99)
                 result = ()
                 for inset in range(2 if default else 1):
                     result += ((x + inset, y + inset, x + inset + 1, bottom - inset, outline),
@@ -860,7 +865,7 @@ class Fixture:
                 x, y = 660, 120 if disabled else 200
                 rect = (x, y, 770, y + 32, button_colors[button_state])
                 patches = (rect,)
-                patches += outline_patches(x, y, 770, y + 32, shared_top=not disabled)
+                patches += outline_patches(x, y, 770, y + 32, shared_top=not disabled, disabled=disabled)
                 text = ((110, 117, 127) if appearance == "light" else (150, 157, 167)) if disabled else (
                     (27, 29, 32) if appearance == "light" else (242, 244, 247))
                 offset = 1 if button_state == "pressed" else 0
@@ -999,7 +1004,7 @@ class Fixture:
         default_steps = []
         for phase in FIXTURE_PAIR_PHASES:
             appearance = "dark" if phase == "dark" else "light"
-            divider = (55, 60, 67) if appearance == "dark" else (217, 221, 227)
+            divider = (49, 54, 61) if appearance == "dark" else (223, 227, 233)
             ink = (242, 244, 247) if appearance == "dark" else (27, 29, 32)
             image = pair_png((36, 36, 36) if appearance == "dark" else (245, 245, 245),
                              patches=((48, 124, 80, 125, divider),

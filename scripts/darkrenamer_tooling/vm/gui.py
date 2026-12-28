@@ -522,7 +522,7 @@ def valid_apply_entry(value: object) -> bool:
     file_element = menu["file"]
     apply_element = menu["apply"]
     return valid_element(file_element, "파일(F)") and \
-        valid_element(apply_element, "변경 사항 적용", contains=True) and \
+        valid_element(apply_element, "변경 적용", contains=True) and \
         valid_target(menu["file_target"], file_element) and \
         valid_target(menu["apply_target"], apply_element)
 
