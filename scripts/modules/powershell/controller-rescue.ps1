@@ -22,11 +22,7 @@
     $rescueTimeout = [Math]::Max(120, [Math]::Min(600, $SuiteTimeoutSeconds))
     $rescueGeneration = Invoke-Command -Session $Session -ArgumentList $GuestRoot,$DesktopSid,$DesktopSessionId,$TaskName,$TestTimeoutSeconds,$rescueTimeout,$ObserverSha256,$Appearance,$RegressionMode,$BundleRecords,$InputManifestSha256,$v2,$EngineEvidence -ScriptBlock {
         param($root,$sid,$desktopSession,$name,$testTimeout,$rescueSeconds,$observerHash,$appearance,$mode,$bundleRecords,$inputManifestHash,$v2,$preflightEngine)
-        $existing = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-        if ($existing) {
-            Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-            Unregister-ScheduledTask -TaskName $name -Confirm:$false
-        }
+        Remove-DrVmRegisteredTask -Name $name
         $trustedRoot = Join-Path (Join-Path $env:ProgramData 'DarkReNamerVmRuns') ($name + '-trusted')
         $observerPath = Join-Path $trustedRoot 'windows-vm-acceptance.ps1'
         if ((Get-FileHash -LiteralPath $observerPath -Algorithm SHA256).Hash -ine $observerHash) {
@@ -72,9 +68,9 @@
             -TrustedResultLeaf 'text-scale-rescue-result.json' `
             -ExecutionTimeLimitSeconds ($rescueSeconds + 30)
         $actualAction = if ($v2) { $registeredTask.Definition.Actions.Item(1) } else { $null }
-        $registered = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+        $registered = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop
         $registeredTicks = [long]$registered.LastRunTime.Ticks
-        Start-ScheduledTask -TaskName $name -ErrorAction Stop | Out-Null
+        Start-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop | Out-Null
         [pscustomobject][ordered]@{
             registered_last_run_time_ticks = $registeredTicks
             action_executable = if ($v2) { [string]$actualAction.Path } else { $null }
@@ -89,12 +85,12 @@
         $observed = Invoke-Command -Session $Session -ArgumentList $GuestRoot,$TaskName -ErrorAction Stop -ScriptBlock {
             param($root,$name)
             $resultPath = Join-Path (Join-Path (Join-Path (Join-Path $env:ProgramData 'DarkReNamerVmRuns') ($name + '-trusted')) 'out') 'text-scale-rescue-result.json'
-            $info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
-            $task = Get-ScheduledTask -TaskName $name -ErrorAction Stop
+            $info = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop
+            $task = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
             $taskState = $task.State.ToString()
             $taskResult = $info.LastTaskResult
             if ($taskState -ceq 'Ready') {
-                $terminalInfo = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+                $terminalInfo = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop
                 $taskResult = $terminalInfo.LastTaskResult
             }
             $resultStatus = $null
@@ -194,11 +190,7 @@ function Invoke-AcceptanceHighContrastRescue {
     $rescueTimeout = [Math]::Max(120, [Math]::Min(600, $SuiteTimeoutSeconds))
     $rescueGeneration = Invoke-Command -Session $Session -ArgumentList $GuestRoot,$DesktopSid,$DesktopSessionId,$TaskName,$TestTimeoutSeconds,$rescueTimeout,$ObserverSha256,$AcceptanceMode,$Appearance,$InputManifestSha256,$BundleRecords,$v2,$EngineEvidence -ScriptBlock {
         param($root,$sid,$desktopSession,$name,$testTimeout,$rescueSeconds,$observerHash,$mode,$appearance,$inputManifestHash,$bundleRecords,$v2,$preflightEngine)
-        $existing = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-        if ($existing) {
-            Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-            Unregister-ScheduledTask -TaskName $name -Confirm:$false
-        }
+        Remove-DrVmRegisteredTask -Name $name
         $trustedRoot = Join-Path (Join-Path $env:ProgramData 'DarkReNamerVmRuns') ($name + '-trusted')
         $observerPath = Join-Path $trustedRoot 'windows-vm-acceptance.ps1'
         if ((Get-FileHash -LiteralPath $observerPath -Algorithm SHA256).Hash -ine $observerHash) {
@@ -255,9 +247,9 @@ function Invoke-AcceptanceHighContrastRescue {
             -TrustedResultLeaf 'high-contrast-rescue-result.json' `
             -ExecutionTimeLimitSeconds ($rescueSeconds + 30)
         $actualAction = if ($v2) { $registeredTask.Definition.Actions.Item(1) } else { $null }
-        $registered = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+        $registered = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop
         $registeredTicks = [long]$registered.LastRunTime.Ticks
-        Start-ScheduledTask -TaskName $name -ErrorAction Stop | Out-Null
+        Start-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop | Out-Null
         [pscustomobject][ordered]@{
             registered_last_run_time_ticks = $registeredTicks
             action_executable = if ($v2) { [string]$actualAction.Path } else { $null }
@@ -272,12 +264,12 @@ function Invoke-AcceptanceHighContrastRescue {
         $observed = Invoke-Command -Session $Session -ArgumentList $GuestRoot,$TaskName -ErrorAction Stop -ScriptBlock {
             param($root,$name)
             $resultPath = Join-Path (Join-Path (Join-Path (Join-Path $env:ProgramData 'DarkReNamerVmRuns') ($name + '-trusted')) 'out') 'high-contrast-rescue-result.json'
-            $info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
-            $task = Get-ScheduledTask -TaskName $name -ErrorAction Stop
+            $info = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop
+            $task = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
             $taskState = $task.State.ToString()
             $taskResult = $info.LastTaskResult
             if ($taskState -ceq 'Ready') {
-                $terminalInfo = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+                $terminalInfo = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop
                 $taskResult = $terminalInfo.LastTaskResult
             }
             $resultStatus = $null

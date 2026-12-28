@@ -795,13 +795,25 @@ def write_desktop_helper_response(root, leaf, raw):
         os.fsync(stream.fileno())
 
 
+def desktop_geometry_options(width, height):
+    return ([] if width is None else
+            ['--desktop-width', str(width), '--desktop-height', str(height)])
+
+
+def run_desktop_host(host, action, helper, *options):
+    # Preserve the exact subprocess PID through WSL interop, including when
+    # the caller kills it on a timeout or interruption.
+    return subprocess.run([str(host), action, '--desktop-helper', helper or '', *options],
+                          cwd='/mnt/c', text=True, check=True, stdout=subprocess.PIPE,
+                          timeout=120).stdout
+
+
 def desktop_start(args, host, helper):
     if host is not None:
-        selector = ['ssh', args.ssh_host] if args.ssh_host else ['vm', args.vm_name]
-        geometry = ([] if args.desktop_width is None else
-                    [str(args.desktop_width), str(args.desktop_height)])
-        return run_desktop_host(host, 'start', helper, *selector,
-                                str(args.desktop_scale), *geometry)
+        selector = ['--ssh-host', args.ssh_host] if args.ssh_host else ['--vm-name', args.vm_name]
+        return run_desktop_host(host, 'desktop-start', helper, *selector,
+                                '--desktop-scale', str(args.desktop_scale),
+                                *desktop_geometry_options(args.desktop_width, args.desktop_height))
     selector = (' -ExpectedSshHost ' + psquote(args.ssh_host) if args.ssh_host else
                 ' -ExpectedVmName ' + psquote(args.vm_name))
     geometry = ('' if args.desktop_width is None else
@@ -818,11 +830,42 @@ def desktop_helper_expression(helper):
         '"DarkReNamerVmTools\\rdp\\desktop-session.ps1")')
 
 
-def run_desktop_host(host, action, helper, *values):
-    # The WSL executable replaces itself with Windows PowerShell, preserving
-    # the timeout owner and the helper's original output and error channels.
-    return subprocess.run([str(host), action, helper or '', *values], cwd='/mnt/c',
-                          text=True, check=True, stdout=subprocess.PIPE, timeout=120).stdout
+def write_managed_desktop_lease(root, host, lease_id, requested, expected_dpi, *, stopped=False):
+    scale, width, height = requested
+    stop_status = 'stopped' if stopped else 'failed'
+    # Preserve malformed helper values as diagnostic evidence without
+    # admitting arbitrary JSON fragments to the native writer.
+    if (root is not None and host is not None and type(expected_dpi) is int and
+            0 <= expected_dpi <= 0xffffffff):
+        subprocess.run([str(host), 'desktop-lease', '--evidence-root', str(root),
+                        '--lease-id', lease_id, '--desktop-scale', str(scale),
+                        *desktop_geometry_options(width, height), '--stop-status', stop_status,
+                        '--expected-dpi', str(expected_dpi)], check=True, timeout=30)
+        return
+    write_desktop_lease_document(root, {
+        'schema_version': 1,
+        'mode': 'managed-rdp',
+        'lease_id': lease_id,
+        'requested_scale': scale,
+        'requested_width': width,
+        'requested_height': height,
+        'expected_dpi': expected_dpi,
+        'start_status': 'ready',
+        'stop_status': stop_status,
+        'cleanup_observed': stopped,
+    })
+
+
+def owned_cleanup_handshake(host, lease):
+    if host is not None:
+        return subprocess.run([str(host), 'cleanup-handshake', '--lease-id', lease['leaseId'],
+                               '--sid', lease['expectedGuestSid']],
+                              check=True, timeout=30, text=True, stdout=subprocess.PIPE).stdout
+    return json.dumps({
+        'nonce': uuid.uuid4().hex,
+        'lease_id': lease['leaseId'],
+        'sid': lease['expectedGuestSid'],
+    }, separators=(',', ':'))
 
 
 @contextmanager
@@ -846,22 +889,12 @@ def managed_desktop(args, evidence_root=None, *, capture_closure=False, host=Non
             not re.fullmatch(r'[a-f0-9]{32}', lease['leaseId'])):
         raise ValueError('Desktop helper returned an invalid lease; inspect its bounded session diagnostics.')
     lease_path, lease_id = lease['leasePath'], lease['leaseId']
-    lease_document = {
-        'schema_version': 1,
-        'mode': 'managed-rdp',
-        'lease_id': lease_id,
-        'requested_scale': args.desktop_scale,
-        'requested_width': args.desktop_width,
-        'requested_height': args.desktop_height,
-        'expected_dpi': lease.get('expectedDpi'),
-        'start_status': 'ready',
-        'stop_status': 'failed',
-        'cleanup_observed': False,
-    }
+    requested = (args.desktop_scale, args.desktop_width, args.desktop_height)
+    expected_dpi = lease.get('expectedDpi')
     try:
         if capture_closure:
             write_desktop_helper_response(evidence_root, 'desktop-start-response.json', start_raw)
-        write_desktop_lease_document(evidence_root, lease_document)
+        write_managed_desktop_lease(evidence_root, host, lease_id, requested, expected_dpi)
         if (not isinstance(lease.get('expectedGuestSid'), str) or
                 not re.fullmatch(r'S-1-5-21-(?:\d+-){2}\d+-\d+', lease['expectedGuestSid']) or
                 type(lease.get('expectedDpi')) is not int or
@@ -877,7 +910,8 @@ def managed_desktop(args, evidence_root=None, *, capture_closure=False, host=Non
     finally:
         try:
             if host is not None:
-                stop_raw = run_desktop_host(host, 'stop', helper, lease_path, lease_id)
+                stop_raw = run_desktop_host(host, 'desktop-stop', helper,
+                                            '--lease-path', lease_path, '--lease-id', lease_id)
             else:
                 stop_raw = windows_host_command(
                     '& ' + desktop_helper_expression(helper) + ' -Action Stop -LeasePath '
@@ -886,15 +920,13 @@ def managed_desktop(args, evidence_root=None, *, capture_closure=False, host=Non
             if capture_closure:
                 write_desktop_helper_response(evidence_root, 'desktop-stop-response.json', stop_raw)
         except Exception:
-            write_desktop_lease_document(evidence_root, lease_document)
+            write_managed_desktop_lease(evidence_root, host, lease_id, requested, expected_dpi)
             raise
         cleanup_observed = (isinstance(stopped, dict) and stopped.get('status') == 'stopped' and
-                            (not capture_closure or
-                             (stopped.get('leaseId') == lease_id and
-                              stopped.get('lifecycleStatus') == 'closed')))
-        lease_document['stop_status'] = 'stopped' if cleanup_observed else 'failed'
-        lease_document['cleanup_observed'] = cleanup_observed
-        write_desktop_lease_document(evidence_root, lease_document)
+                            stopped.get('leaseId', None if capture_closure else lease_id) == lease_id and
+                            stopped.get('lifecycleStatus', None if capture_closure else 'closed') == 'closed')
+        write_managed_desktop_lease(evidence_root, host, lease_id, requested, expected_dpi,
+                                    stopped=cleanup_observed)
         if not cleanup_observed:
             raise RuntimeError('Desktop helper did not confirm session cleanup.')
 
@@ -933,14 +965,18 @@ def run_managed_controller(root, args, command_for_desktop, *, output, cwd,
             command = command_for_desktop(desktop)
             environment = (host_tools.child_environment() if args.ssh_host
                            else os.environ.copy())
-            environment.pop('DR_VM_OWNED_CLEANUP_HANDSHAKE', None)
+            binding_key = 'DR_VM_OWNED_CLEANUP_HANDSHAKE'
+            environment.pop(binding_key, None)
             if desktop:
-                handshake = {
-                    'nonce': uuid.uuid4().hex,
-                    'lease_id': desktop['leaseId'],
-                    'sid': desktop['expectedGuestSid'],
-                }
-                environment['DR_VM_OWNED_CLEANUP_HANDSHAKE'] = json.dumps(handshake, separators=(',', ':'))
+                serialized = owned_cleanup_handshake(desktop_host, desktop)
+                handshake = json.loads(serialized)
+                environment[binding_key] = serialized
+                if not args.ssh_host:
+                    # Windows PowerShell inherits this value only through WSL
+                    # interop. Avoid inherited path/list conversion on the JSON.
+                    entries = [entry for entry in environment.get('WSLENV', '').split(':')
+                               if entry and entry.split('/', 1)[0].upper() != binding_key]
+                    environment['WSLENV'] = ':'.join([*entries, binding_key + '/w'])
             streams = {key: value for key, value in (('stdout', stdout), ('stderr', stderr))
                        if value is not None}
             if poll_fds:
@@ -1048,6 +1084,26 @@ def ssh_core_invocation(host, args, pwsh, lease, pipes):
             str(args.expected_vm_id or ''), *map(str, pipes)]
 
 
+def direct_core_invocation(host, root, args, defaults, lease):
+    if defaults is None:
+        raise ValueError('PowerShell Direct invocation requires Windows host defaults.')
+    windows_root = winpath(root)
+    if windows_root.startswith('\\\\'):
+        raise RuntimeError('PowerShell Direct output must be on a Windows drive, not a WSL network path.')
+    command = [str(host), 'direct-core', '--bundle-root', windows_root,
+               '--vm-name', args.vm_name, '--credential-helper', args.credential_helper or defaults['helper'],
+               '--test-timeout-seconds', str(args.test_timeout_seconds),
+               '--expected-desktop-sid', lease['expectedGuestSid'],
+               '--manifest', args.expected_bundle_manifest_sha256]
+    if args.expected_vm_id:
+        command += ['--expected-vm-id', args.expected_vm_id]
+    if args.acceptance_profile_id == V2_PROFILE_ID:
+        if not args.acceptance_profile_sha256:
+            raise ValueError('V2 controller invocation lacks the frozen profile digest.')
+        command += ['--profile-sha256', args.acceptance_profile_sha256]
+    return command
+
+
 def run_controller(root, args, defaults=None, pwsh=None, *, desktop_host=None):
     output = root if args.task_kind == 'core' else root / 'observer-output'
     suite_timeout = (args.test_timeout_seconds if (getattr(args, 'profile_refresh_stages', False) or
@@ -1061,6 +1117,8 @@ def run_controller(root, args, defaults=None, pwsh=None, *, desktop_host=None):
         def command(lease):
             if native:
                 return ssh_core_invocation(desktop_host, args, pwsh, lease, pipes)
+            if desktop_host is not None:
+                return direct_core_invocation(desktop_host, root, args, defaults, lease)
             return controller_invocation(
                 root, args, defaults, pwsh, lease['expectedGuestSid'] if lease else None)
 
@@ -1149,12 +1207,12 @@ def ordinary_snapshot(path, limit, label, *, expected=None):
 
 
 WINDOWS_HOST_SOURCES = {
-    'windows_host.rs': '6a0315223bcd22cc0545fa5d2c47c8f76caf623b3d988e4882b2c41aa948e2de',
+    'windows_host.rs': '55bb7c6f587d06d79e22c41bea29474ee8b24628ecc942874f17a05614263869',
 }
 
 
 WINDOWS_BUILD_SOURCES = {
-    'windows_build.rs': 'cefe6f1602722340c5f8dd46d9d461a13eb7774ee9e5b9e34c32d36f45b62701',
+    'windows_build.rs': 'af9e889d3858821f8caa0ed4f475bb5e53d66c738ee5077e7c573c622b7f456b',
 }
 
 
@@ -2634,49 +2692,33 @@ def build_bundle(repo, root, tooling=None, *, refresh_profile=False, focused_pro
     if virtual_execution is not None:
         if refresh_profile or focused_profile is not None or focused_case is not None or \
                 not isinstance(virtual_execution, tuple) or len(virtual_execution) != 2 or \
-                virtual_execution[0] not in (100, 1000, 10000) or \
+                type(virtual_execution[0]) is not int or virtual_execution[0] not in (100, 1000, 10000) or \
                 type(virtual_execution[1]) is not int or not 0 <= virtual_execution[1] <= 5:
             raise ValueError('Virtual execution requires one fixed count and iteration.')
     selector = 'workspace'
     expected_test = None
-    diagnostic = None
+    diagnostic_fields = ()
     if runtime_model:
         selector = 'runtime-model'
         expected_test = 'darknamer_app'
-        diagnostic = {
-            'kind': RUNTIME_MODEL_KIND, 'test_name': RUNTIME_MODEL_TEST,
-            'scope': RUNTIME_MODEL_SCOPE, 'schema_version': 1, 'records': 183,
-        }
+        diagnostic_fields = (RUNTIME_MODEL_TEST, RUNTIME_MODEL_SCOPE)
     elif refresh_profile:
         selector = 'refresh-profile'
         expected_test = 'darknamer_app'
-        diagnostic = {
-            'kind': 'profile-refresh-stages', 'test_name': REFRESH_PROFILE_TEST,
-            'record_schema_version': REFRESH_PROFILE_RECORD_SCHEMA_VERSION,
-            'orders': list(REFRESH_PROFILE_ORDERS),
-        }
+        diagnostic_fields = (
+            REFRESH_PROFILE_TEST, str(REFRESH_PROFILE_RECORD_SCHEMA_VERSION), *REFRESH_PROFILE_ORDERS)
     elif focused_profile:
         selector = 'focused-' + focused_profile
         expected_test = 'darknamer_app'
-        diagnostic = {
-            'kind': 'focused-' + focused_kind + '-tests', 'test_filter': focused_filter,
-        }
-        if focused_case:
-            diagnostic['test_name'] = focused_filter + focused_case
-        else:
-            diagnostic['test_names'] = [focused_filter + case for case in focused_cases]
+        cases = (focused_case,) if focused_case is not None else focused_cases
+        diagnostic_fields = (focused_kind, focused_filter, *cases)
     elif virtual_execution:
         selector = 'virtual-execution'
         expected_test = 'rename_windows_backend'
-        diagnostic = {
-            'kind': 'virtual-execution', 'test_name': VIRTUAL_EXECUTION_TEST,
-            'count': virtual_execution[0], 'iteration': virtual_execution[1],
-            'media': 'virtual', 'evidence_class': 'virtual-execution', 'scope': 'vm-durable',
-            'variant': 'baseline', 'topology': 'same-parent',
-        }
+        diagnostic_fields = (VIRTUAL_EXECUTION_TEST, *map(str, virtual_execution))
     with windows_build_tool(repo) as build_tool:
         return _build_source_bundle(repo, root, tooling, build_tool, selector, expected_test,
-                                    diagnostic, private_root)
+                                    diagnostic_fields, private_root)
 
 
 def windows_build_source(build_tool, repo, phase, *args):
@@ -2687,9 +2729,27 @@ def windows_build_source(build_tool, repo, phase, *args):
     return process.stdout
 
 
+def _receipt_text(value):
+    # Cargo target names and resolved private basenames can contain Unicode
+    # and record delimiters. Preserve their exact JSON string contents.
+    return value.encode('utf-16-be', 'surrogatepass').hex()
+
+
+def _windows_build_receipt(build_tool, phase, selector, fields, rows):
+    # Only fixed selectors and scalar fields cross argv. The row inventory can
+    # exceed the platform's argument limit, so it travels over stdin.
+    payload = '\n'.join('\t'.join(row) for row in rows).encode('ascii')
+    process = subprocess.run([str(build_tool), phase, selector, *fields],
+                             input=payload, capture_output=True)
+    if process.returncode:
+        raise RuntimeError(process.stderr.decode('utf-8', 'replace').strip()
+                           or 'Windows build receipt serialization failed.')
+    return process.stdout.decode('ascii')
+
+
 def _build_source_bundle(repo, root, tooling, build_tool, selector, expected_test,
-                         diagnostic, private_root):
-    source_sha, test_profile = windows_build_source(build_tool, repo, 'source', selector).splitlines()
+                         diagnostic_fields, private_root):
+    source_sha, _ = windows_build_source(build_tool, repo, 'source', selector).splitlines()
     root.mkdir(parents=True)
     print('Building Windows tests for source ' + source_sha, flush=True)
     script_names = (
@@ -2752,8 +2812,6 @@ def _build_source_bundle(repo, root, tooling, build_tool, selector, expected_tes
             destination = root / row['file']
             copy_frozen_file(sources[key], destination, frozen[key], 'Windows test executable')
             bundle_files[key] = destination
-            row.pop('path')
-            row['sha256'] = frozen[key]
         application_path = root / 'DarkReNamer.exe'
         copy_frozen_file(application, application_path, frozen['application'], 'Windows application')
         bundle_files['application'] = application_path
@@ -2768,19 +2826,13 @@ def _build_source_bundle(repo, root, tooling, build_tool, selector, expected_tes
 
     verify_frozen_files(bundle_files, frozen, 'Source-built bundle copies')
     windows_build_source(build_tool, repo, 'check-bundle', source_sha)
-    manifest = {
-        'schema_version': 1, 'source_sha': source_sha, 'source_state': 'clean', 'target': TARGET,
-        'cargo_lock_sha256': frozen['cargo_lock'], 'test_binaries': artifacts,
-        'application': {'file': 'DarkReNamer.exe', 'sha256': frozen['application']},
-        'runner': {
-            'file': 'windows-vm-guest.ps1',
-            'sha256': frozen['script:windows-vm-guest.ps1'],
-        },
-    }
-    if diagnostic is not None:
-        manifest['diagnostic'] = {'kind': diagnostic['kind'], 'test_profile': test_profile,
-                                  **diagnostic}
-    (root / 'bundle.json').write_text(json.dumps(manifest, indent=2))
+    manifest_json = _windows_build_receipt(
+        build_tool, 'bundle-manifest', selector,
+        (source_sha, frozen['cargo_lock'], frozen['application'],
+         frozen['script:windows-vm-guest.ps1'], *diagnostic_fields),
+        ((_receipt_text(row['name']), row['file'], frozen['test:' + row['file']]) for row in artifacts))
+    manifest = json.loads(manifest_json)
+    (root / 'bundle.json').write_text(manifest_json)
     if private_root is not None:
         measurements = []
         measure_script = repo / 'scripts' / 'measure-windows-binary.ps1'
@@ -2790,33 +2842,23 @@ def _build_source_bundle(repo, root, tooling, build_tool, selector, expected_tes
             measurement = measure_private_binary(
                 measure_script, private_root / executable.name,
                 private_root / pdb.name, measurement_file)
-            expected = (manifest['application']['sha256'] if role == 'application' else
-                        next(row['sha256'] for row in manifest['test_binaries']
-                             if role == 'test:' + row['file']))
+            expected = frozen[role]
             if measurement['executable']['sha256'] != expected:
                 raise RuntimeError('Private executable differs from source-built bundle.')
-            measurements.append({'role': role, 'exe': executable.name, 'pdb': pdb.name,
-                                 'measurement': measurement_file.name,
-                                 'executable_sha256': expected,
-                                 'pdb_sha256': measurement['debug_symbols']['pdb_sha256'],
-                                 'codeview_guid': measurement['debug_symbols']['guid'],
-                                 'codeview_age': measurement['debug_symbols']['age']})
+            symbols = measurement['debug_symbols']
+            measurements.append((
+                role, _receipt_text(executable.name), _receipt_text(pdb.name),
+                _receipt_text(measurement_file.name), expected, symbols['pdb_sha256'],
+                symbols['guid'], str(symbols['age'])))
         if sha256(measure_script) != measure_digest:
             raise RuntimeError('Checkout or measurement script changed during private symbol measurement.')
         windows_build_source(build_tool, repo, 'check-symbols', source_sha)
         verify_private_symbol_root(private_root)
-        receipt = {
-            'schema_version': 1, 'source_sha': source_sha, 'source_state': 'clean',
-            'build_kind': 'cargo-xwin-source-built',
-            'target': TARGET, 'application_profile': 'release',
-            'test_profile': test_profile,
-            'cargo_lock_sha256': frozen['cargo_lock'],
-            'rust_toolchain_sha256': sha256(repo / 'rust-toolchain.toml'),
-            'measurement_script_sha256': measure_digest,
-            'bundle_manifest_sha256': sha256(root / 'bundle.json'),
-            'binaries': measurements,
-        }
-        (private_root / 'private-symbols.json').write_text(json.dumps(receipt, indent=2) + '\n')
+        receipt_json = _windows_build_receipt(
+            build_tool, 'private-symbols', selector,
+            (source_sha, frozen['cargo_lock'], sha256(repo / 'rust-toolchain.toml'),
+             measure_digest, sha256(root / 'bundle.json')), measurements)
+        (private_root / 'private-symbols.json').write_text(receipt_json)
     if tooling is not None:
         stage_verified_tooling(tooling, root)
     return manifest

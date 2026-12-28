@@ -1835,6 +1835,7 @@ $mutexHeld = $false
 $toolingTransfer = $null
 $pollReader = $null
 $pollWriter = $null
+$nativeSessionId = $null
 $originalTransportFrozen = $false
 $cleanupResult = $null
 
@@ -2127,7 +2128,8 @@ try {
     }
     if ($nativePoll) {
         $guestId = if ($transport['vm_id']) { $transport['vm_id'] } else { '-' }
-        $eventLine = "endpoint $($endpoint.platform) $($endpoint.powershell_version) admin $guestId"
+        $nativeSessionId = $session.InstanceId.ToString('D')
+        $eventLine = "endpoint $($endpoint.platform) $($endpoint.powershell_version) admin $guestId $nativeSessionId"
         if ((Invoke-NativeController $pollWriter $pollReader $eventLine) -cne 'stage') {
             throw 'Native controller refused guest staging.'
         }
@@ -2417,6 +2419,35 @@ public static class DarkReNamerVmControllerWorkspace {
             }
             $enginePath
         }
+        $global:DrVmTaskBinding = $null
+        function global:Assert-DrVmRegisteredTask([string]$Name) {
+            $binding = $global:DrVmTaskBinding
+            if ($Name -cnotmatch '\ADarkReNamerTests-[0-9a-f]{32}\z' -or
+                $null -eq $binding -or $binding.name -cne $Name -or !$binding.xml -or !$binding.security) {
+                throw 'Incomplete scheduled task ownership record.'
+            }
+            $service = New-Object -ComObject Schedule.Service -ErrorAction Stop
+            $service.Connect()
+            $task = $service.GetFolder('\').GetTask($Name)
+            if (-not [string]::Equals($task.Xml, $binding.xml, [StringComparison]::Ordinal) -or
+                -not [string]::Equals($task.GetSecurityDescriptor(0x7), $binding.security, [StringComparison]::Ordinal)) {
+                throw 'Scheduled task definition changed before cleanup.'
+            }
+        }
+        function global:Remove-DrVmRegisteredTask {
+            param([string]$Name, [switch]$Required, [switch]$Quiescent)
+            if (!$Required -and $null -eq $global:DrVmTaskBinding) { return }
+            Assert-DrVmRegisteredTask $Name
+            if (!$Quiescent) {
+                Stop-ScheduledTask -TaskName $Name -TaskPath '\' -ErrorAction SilentlyContinue
+                Assert-DrVmRegisteredTask $Name
+            }
+            Unregister-ScheduledTask -TaskName $Name -TaskPath '\' -Confirm:$false -ErrorAction Stop
+            if (Get-ScheduledTask -ErrorAction Stop | Where-Object TaskName -ieq $Name) {
+                throw 'The controller could not prove the original observer task was removed.'
+            }
+            $global:DrVmTaskBinding = $null
+        }
         function global:Register-DrVmTask {
             param(
                 [Parameter(Mandatory)][string] $TaskName,
@@ -2435,6 +2466,7 @@ public static class DarkReNamerVmControllerWorkspace {
                 [Parameter(Mandatory)][string] $WorkingDirectory,
                 [Parameter(Mandatory)][ValidatePattern('^[a-z0-9-]+\.json$')][string] $TrustedResultLeaf,
                 [string[]] $OutputDirectoryLeaves = @(),
+                [string] $NativeRegistration,
                 [Parameter(Mandatory)][int] $ExecutionTimeLimitSeconds
             )
             if ($UserSid -cnotmatch '^S-1-5-21-(\d+-){2}\d+-\d+$') {
@@ -2950,7 +2982,18 @@ public static class DarkReNamerVmControllerWorkspace {
                     [StringComparison]::OrdinalIgnoreCase)) {
                 throw 'The Windows VM task executable differs from the protected PowerShell engine.'
             }
+            # Managed runs receive a closed registration command from Rust.
+            # Check its entire identity and policy before touching Task Scheduler.
             $descriptor = 'D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x20089;;;' + $UserSid + ')(A;;0;;;OW)'
+            $expected = "create $TaskName $UserSid 18 3 1 0 $descriptor"
+            if ($NativeRegistration) {
+                if (-not [string]::Equals($NativeRegistration, $expected, [StringComparison]::Ordinal)) {
+                    throw 'Native registration differs from the protected task contract.'
+                }
+            } else {
+                $NativeRegistration = $expected
+            }
+            $null, $registeredName, $principal, $flags, $logon, $level, $actionType, $dacl = $NativeRegistration.Split(' ')
             $service = New-Object -ComObject Schedule.Service
             $service.Connect()
             $folder = $service.GetFolder('\')
@@ -2959,22 +3002,29 @@ public static class DarkReNamerVmControllerWorkspace {
             $definition.Settings.ExecutionTimeLimit = [Xml.XmlConvert]::ToString(
                 [TimeSpan]::FromSeconds($ExecutionTimeLimitSeconds)
             )
-            $definition.Principal.UserId = $UserSid
-            $definition.Principal.LogonType = 3
-            $definition.Principal.RunLevel = 1
-            $action = $definition.Actions.Create(0)
+            $definition.Principal.UserId = $principal
+            $definition.Principal.LogonType = [int]$logon
+            $definition.Principal.RunLevel = [int]$level
+            $action = $definition.Actions.Create([int]$actionType)
             $action.Path = $trustedPowerShell
             $action.Arguments = $taskArguments
             $action.WorkingDirectory = $trustedTaskRoot
             $registeredTask = $folder.RegisterTaskDefinition(
-                $TaskName,
-                $definition,
-                0x12,
-                $UserSid,
-                $null,
-                3,
-                $descriptor
+                $registeredName, $definition, [int]$flags, $principal, $null,
+                [int]$logon, $dacl
             )
+            # Record ownership only after create-only registration succeeded.
+            # A failed create must never authorize removal of a namesake.
+            $global:DrVmTaskBinding = [pscustomobject]@{
+                name = $TaskName
+                xml = $null
+                security = $null
+            }
+            $global:DrVmTaskBinding.xml = [string]$registeredTask.Xml
+            $global:DrVmTaskBinding.security = [string]$registeredTask.GetSecurityDescriptor(0x7)
+            if (!$global:DrVmTaskBinding.xml -or !$global:DrVmTaskBinding.security) {
+                throw 'The registered task has no complete ownership record.'
+            }
             $actualDefinition = $registeredTask.Definition
             if ($actualDefinition.Actions.Count -ne 1) {
                 throw 'The registered VM task action count changed.'
@@ -5177,7 +5227,7 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                         [Security.Principal.SecurityIdentifier]).Value
                 }
             } else { $sid }
-            $registered = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+            $registered = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop
             $registeredTicks = [long]$registered.LastRunTime.Ticks
             $trustedApplicationPath = $null
             $trustedApplicationSha256 = $null
@@ -5205,7 +5255,7 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                     throw 'Registered runtime executable differs from the verified trusted copy.'
                 }
             }
-            Start-ScheduledTask -TaskName $name -ErrorAction Stop
+            Start-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
             [pscustomobject]@{
                 executable = 'pwsh.exe'
                 version = [string]$engine.version
@@ -5282,12 +5332,12 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                 Start-Sleep -Seconds 5
                 $state = Invoke-Command -Session $session -ArgumentList $trustedTaskRoot,$taskName -ErrorAction Stop -ScriptBlock {
                     param($trustedRoot,$name)
-                    $info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
-                    $task = Get-ScheduledTask -TaskName $name -ErrorAction Stop
+                    $info = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop
+                    $task = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
                     $taskState = $task.State.ToString()
                     $taskResult = $info.LastTaskResult
                     if ($taskState -ceq 'Ready') {
-                        $terminalInfo = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+                        $terminalInfo = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop
                         $taskResult = $terminalInfo.LastTaskResult
                     }
             $file = Join-Path (Join-Path $trustedRoot 'out') 'acceptance-result.json'
@@ -5555,9 +5605,9 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                 -OutputDirectoryLeaves @([string](Split-Path -Leaf $evidenceRoot)) `
                 -ExecutionTimeLimitSeconds ($suiteTimeout + 60)
             $actualAction = if ($v2) { $registeredTask.Definition.Actions.Item(1) } else { $null }
-            $registered = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+            $registered = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop
             $registeredTicks = [long]$registered.LastRunTime.Ticks
-            Start-ScheduledTask -TaskName $name -ErrorAction Stop
+            Start-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
             [pscustomobject]@{
                 executable = 'pwsh.exe'
                 version = [string]$engine.version
@@ -5583,12 +5633,12 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                 Start-Sleep -Seconds 5
                 $state = Invoke-Command -Session $session -ArgumentList $trustedTaskRoot,$taskName -ErrorAction Stop -ScriptBlock {
                     param($trustedRoot,$name)
-                    $info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
-                    $task = Get-ScheduledTask -TaskName $name -ErrorAction Stop
+                    $info = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop
+                    $task = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
                     $taskState = $task.State.ToString()
                     $taskResult = $info.LastTaskResult
                     if ($taskState -ceq 'Ready') {
-                        $terminalInfo = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+                        $terminalInfo = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop
                         $taskResult = $terminalInfo.LastTaskResult
                     }
                     $summaries = @(
@@ -5752,6 +5802,7 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
     }
     $runnerArtifact = if ($candidateLane) { $manifest.harness.runner } else { $manifest.runner }
     $nativePlan = $null
+    $registration = $null
     if ($nativePoll) {
         $lane = if ($ownedV2) { 'v2' } else { 'v1' }
         $eventLine = "schedule $taskName $($desktop.session_id) $TestTimeoutSeconds $SuiteTimeoutSeconds $lane"
@@ -5759,10 +5810,15 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
         if (-not $nativePlan.StartsWith('schedule ', [StringComparison]::Ordinal)) {
             throw 'Native controller refused task registration.'
         }
+        $registration = Invoke-NativeController $pollWriter $pollReader (
+            "register $($session.InstanceId) $taskName $($desktop.sid)")
+        if (-not $registration.StartsWith('create ', [StringComparison]::Ordinal)) {
+            throw 'Native controller did not issue a task registration.'
+        }
     }
     $candidateTaskMayHaveStarted = $true
-    $runnerEngine = Invoke-Command -Session $session -ArgumentList $guestRoot,$desktop.sid,$desktop.session_id,$taskName,$TestTimeoutSeconds,$SuiteTimeoutSeconds,$runnerArtifact.sha256,$trustedBundleRecords,$guestRuntimeRoot,$ownedV2,$v2Engine,$RefreshProfileOrder,([bool]$ProfileRuntimeModel),([bool]$FocusedIconTests),$FocusedIconCase,([bool]$FocusedRefreshTests),$FocusedRefreshCase,$VirtualExecutionCount,$VirtualExecutionIteration,$nativePlan -ScriptBlock {
-        param($root,$sid,$desktopSession,$name,$testTimeout,$suiteTimeout,$runnerHash,$bundleRecords,$runtimeRoot,$v2,$preflightEngine,$refreshOrder,$runtimeModelSelector,$focusedIcon,$focusedIconCase,$focusedRefresh,$focusedRefreshCase,$virtualCount,$virtualIteration,$plan)
+    $runnerEngine = Invoke-Command -Session $session -ArgumentList $guestRoot,$desktop.sid,$desktop.session_id,$taskName,$TestTimeoutSeconds,$SuiteTimeoutSeconds,$runnerArtifact.sha256,$trustedBundleRecords,$guestRuntimeRoot,$ownedV2,$v2Engine,$RefreshProfileOrder,([bool]$ProfileRuntimeModel),([bool]$FocusedIconTests),$FocusedIconCase,([bool]$FocusedRefreshTests),$FocusedRefreshCase,$VirtualExecutionCount,$VirtualExecutionIteration,$nativePlan,$registration -ScriptBlock {
+        param($root,$sid,$desktopSession,$name,$testTimeout,$suiteTimeout,$runnerHash,$bundleRecords,$runtimeRoot,$v2,$preflightEngine,$refreshOrder,$runtimeModelSelector,$focusedIcon,$focusedIconCase,$focusedRefresh,$focusedRefreshCase,$virtualCount,$virtualIteration,$plan,$registrationPlan)
         $runner = Join-Path $root 'windows-vm-guest.ps1'
         if ((Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash -ine $runnerHash) { throw 'Transferred guest runner hash mismatch.' }
         $powerShell = Get-DrVmTrustedPowerShellPath
@@ -5800,6 +5856,7 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                 ' -VirtualExecutionIteration ' + $virtualIteration
         }
         $limit = $suiteTimeout + 60
+        if ([bool]$plan -ne [bool]$registrationPlan) { throw 'Incomplete native scheduled task plan.' }
         if ($plan) {
             # Never interpret an unchecked pipe response as a command. The
             # guest independently verifies the complete plan before registration.
@@ -5831,11 +5888,12 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
             -Arguments $arguments `
             -WorkingDirectory $root `
             -TrustedResultLeaf 'core-result.json' `
+            -NativeRegistration $registrationPlan `
             -ExecutionTimeLimitSeconds $limit
         $actualAction = if ($v2) { $registeredTask.Definition.Actions.Item(1) } else { $null }
-        $registered = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+        $registered = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop
         $registeredLastRunTimeTicks = [long]$registered.LastRunTime.Ticks
-        Start-ScheduledTask -TaskName $name -ErrorAction Stop
+        Start-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
         [pscustomobject]@{
             executable = $powerShell
             version = [string]$engine.version
@@ -5864,12 +5922,12 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
         Start-Sleep -Seconds 5
         $polledState = Invoke-Command -Session $session -ArgumentList $trustedTaskRoot,$taskName,$coreResultMaximumBytes,$registeredLastRunTimeTicks -ErrorAction Stop -ScriptBlock {
             param($trustedRoot,$name,$maximumResultBytes,$registeredRunTicks)
-            $task = Get-ScheduledTask -TaskName $name -ErrorAction Stop
+            $task = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
             $taskState = $task.State.ToString()
-            $info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+            $info = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop
             $lastRunTimeTicks = [long]$info.LastRunTime.Ticks
             if ($taskState -ceq 'Ready') {
-                $info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+                $info = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop
                 $lastRunTimeTicks = [long]$info.LastRunTime.Ticks
             }
             $taskCompleted = $taskState -ceq 'Ready' -and
@@ -6188,11 +6246,22 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
     try {
         if ($session) {
             try {
-                if ($taskName -cmatch '^DarkReNamerTests-[0-9a-f]{32}$') {
-                    Invoke-Command -Session $session -ArgumentList $taskName -ScriptBlock {
-                        param($name)
-                        $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-                        if ($task) { Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName $name -Confirm:$false }
+                if ($guestRoot -and $taskName -cmatch '^DarkReNamerTests-[0-9a-f]{32}$') {
+                    if ($nativePoll -and $transport.status -ceq 'collected') {
+                        try {
+                            $release = Invoke-NativeController $pollWriter $pollReader (
+                                "release $($session.InstanceId) $taskName $registeredLastRunTimeTicks")
+                            if ($release -cne "unregister $taskName") { throw 'Invalid native retirement request.' }
+                        } catch {
+                            # Never skip local cleanup when the policy process has exited.
+                            $transport.status = 'failed'
+                            $transport['native_retirement_error'] = $_.Exception.Message
+                        }
+                    }
+                    $required = $nativePoll -and $transport.status -ceq 'collected'
+                    Invoke-Command -Session $session -ArgumentList $taskName,$required -ErrorAction Stop -ScriptBlock {
+                        param($name,$requireBinding)
+                        Remove-DrVmRegisteredTask -Name $name -Required:$requireBinding
                     }
                 }
                 if ($guestRoot) {
@@ -7264,6 +7333,15 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                 $transport['protected_anchor_error'] = $_.Exception.Message
             }
         }
+        if ($nativePoll -and $transport.status -ceq 'collected' -and $transport.guest_cleanup) {
+            try {
+                $disconnect = Invoke-NativeController $pollWriter $pollReader "removed $($session.InstanceId) $taskName"
+                if ($disconnect -cne "disconnect $nativeSessionId") { throw 'Invalid native session closure request.' }
+            } catch {
+                $transport.status = 'failed'
+                $transport['native_disconnect_error'] = $_.Exception.Message
+            }
+        }
         $controllerCleanupErrors = @(Close-DrControllerResources `
             -Session $session -Credential $credential -Mutex $mutex -MutexHeld $mutexHeld)
         if ($controllerCleanupErrors.Count -gt 0) {
@@ -7272,7 +7350,10 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
         }
         if ($nativePoll -and $transport.status -ceq 'collected' -and $transport.guest_cleanup) {
             try {
-                if ((Invoke-NativeController $pollWriter $pollReader "closed $taskName") -cne 'done') {
+                if (Get-PSSession -ErrorAction Stop | Where-Object InstanceId -eq $nativeSessionId) {
+                    throw 'Native SSH session remains open.'
+                }
+                if ((Invoke-NativeController $pollWriter $pollReader "closed $nativeSessionId $taskName") -cne 'done') {
                     throw 'Invalid native closure receipt.'
                 }
                 Write-Host 'Native controller confirmed SSH session and scheduled task closure.'

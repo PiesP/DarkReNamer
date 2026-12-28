@@ -27,58 +27,193 @@ fn literal(value: &str) -> String {
     }
 }
 
-fn script(args: &[String]) -> Result<String, &'static str> {
-    let [action, helper, rest @ ..] = args else {
-        return Err("Missing desktop action or helper.");
+struct HostOptions<'a>(std::collections::BTreeMap<&'a str, &'a str>);
+
+impl<'a> HostOptions<'a> {
+    fn parse(args: &'a [String]) -> Result<Self, &'static str> {
+        let mut options = std::collections::BTreeMap::new();
+        let (pairs, remainder) = args.as_chunks::<2>();
+        for pair in pairs {
+            if !pair[0].starts_with("--")
+                || options.insert(pair[0].as_str(), pair[1].as_str()).is_some()
+            {
+                return Err("Invalid or repeated host option.");
+            }
+        }
+        if !remainder.is_empty() {
+            return Err("Missing host option value.");
+        }
+        Ok(Self(options))
+    }
+
+    fn take(&mut self, name: &str) -> Option<&'a str> {
+        self.0.remove(name)
+    }
+
+    fn finish(self) -> Result<(), &'static str> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err("Unexpected host option.")
+        }
+    }
+
+    fn scale(&mut self) -> Result<&'a str, &'static str> {
+        match self.take("--desktop-scale") {
+            Some(scale @ ("100" | "125" | "150" | "175" | "200" | "250" | "300")) => Ok(scale),
+            _ => Err("Invalid desktop scale."),
+        }
+    }
+
+    fn geometry(&mut self) -> Result<Option<(u16, u16)>, &'static str> {
+        match (self.take("--desktop-width"), self.take("--desktop-height")) {
+            (None, None) => Ok(None),
+            (Some(w), Some(h)) => match (w.parse(), h.parse()) {
+                (Ok(width @ 800..=8192), Ok(height @ 600..=4320)) => Ok(Some((width, height))),
+                _ => Err("Invalid desktop geometry."),
+            },
+            _ => Err("Incomplete desktop geometry."),
+        }
+    }
+
+    fn lease_id(&mut self) -> Result<&'a str, &'static str> {
+        self.take("--lease-id")
+            .filter(|id| {
+                id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+            .ok_or("Invalid desktop lease.")
+    }
+}
+
+fn desktop_script(args: &[String]) -> Result<String, &'static str> {
+    let [action, rest @ ..] = args else {
+        return Err("Missing desktop action.");
     };
-    let helper = if helper.is_empty() {
-        DEFAULT_HELPER.to_owned()
-    } else {
-        literal(helper)
-    };
-    let options = match (action.as_str(), rest) {
-        ("start", [kind, name, scale, geometry @ ..]) => {
-            let selector = match kind.as_str() {
-                "ssh" if ssh_alias(name) => "-ExpectedSshHost",
-                "vm" if !name.is_empty() => "-ExpectedVmName",
+    let mut options = HostOptions::parse(rest)?;
+    let helper = options
+        .take("--desktop-helper")
+        .filter(|path| !path.is_empty())
+        .map_or_else(|| DEFAULT_HELPER.to_owned(), literal);
+    let action_arguments = match action.as_str() {
+        "desktop-start" => {
+            let (selector, name) = match (options.take("--ssh-host"), options.take("--vm-name")) {
+                (Some(name), None) if ssh_alias(name) => ("-ExpectedSshHost", name),
+                (None, Some(name)) if !name.is_empty() => ("-ExpectedVmName", name),
                 _ => return Err("Invalid desktop selector."),
             };
-            if !matches!(
-                scale.as_str(),
-                "100" | "125" | "150" | "175" | "200" | "250" | "300"
-            ) {
-                return Err("Invalid desktop scale.");
-            }
-            let dimensions = match geometry {
-                [] => String::new(),
-                [w, h] => match (w.parse::<u16>(), h.parse::<u16>()) {
-                    (Ok(width @ 800..=8192), Ok(height @ 600..=4320)) => {
-                        format!(" -DesktopWidth {width} -DesktopHeight {height}")
-                    }
-                    _ => return Err("Invalid desktop geometry."),
-                },
-                _ => return Err("Incomplete desktop geometry."),
-            };
+            let scale = options.scale()?;
+            let dimensions = options
+                .geometry()?
+                .map_or_else(String::new, |(width, height)| {
+                    format!(" -DesktopWidth {width} -DesktopHeight {height}")
+                });
             format!(
                 "Start {selector} {} -ScalePercent {scale}{dimensions}",
                 literal(name)
             )
         }
-        ("stop", [path, id]) => {
-            if !matches!(
-                path.as_bytes(),
-                [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', _, ..]
-            ) || path.contains(['\r', '\n'])
-                || id.len() != 32
-                || !id.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f'))
-            {
-                return Err("Invalid desktop lease.");
-            }
+        "desktop-stop" => {
+            let path = options
+                .take("--lease-path")
+                .filter(|path| {
+                    matches!(
+                        path.as_bytes(),
+                        [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', _, ..]
+                    ) && !path.contains(['\r', '\n'])
+                })
+                .ok_or("Invalid desktop lease.")?;
+            let id = options.lease_id()?;
             format!("Stop -LeasePath {} -LeaseId {}", literal(path), literal(id))
         }
-        _ => return Err("Unexpected desktop action or arguments."),
+        _ => return Err("Unexpected desktop action."),
     };
-    Ok(format!("{PRELUDE}& {helper} -Action {options}"))
+    options.finish()?;
+    Ok(format!("{PRELUDE}& {helper} -Action {action_arguments}"))
+}
+
+fn uuid_v4_hex() -> std::io::Result<String> {
+    use std::fmt::Write as _;
+    use std::io::Read as _;
+
+    let mut random = [0u8; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+    random[6] = (random[6] & 0x0f) | 0x40;
+    random[8] = (random[8] & 0x3f) | 0x80;
+    let mut hex = String::with_capacity(32);
+    for byte in random {
+        write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    Ok(hex)
+}
+
+fn cleanup_handshake(args: &[String]) -> Result<String, Box<dyn std::error::Error>> {
+    let mut options = HostOptions::parse(args)?;
+    let lease_id = options.lease_id()?;
+    let sid = options
+        .take("--sid")
+        .filter(|s| valid_runner_sid(s))
+        .ok_or("Invalid desktop SID.")?;
+    options.finish()?;
+    let nonce = uuid_v4_hex()?;
+    Ok(format!(
+        r#"{{"nonce":"{nonce}","lease_id":"{lease_id}","sid":"{sid}"}}"#
+    ))
+}
+
+fn desktop_lease_document(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write as _;
+
+    let mut options = HostOptions::parse(args)?;
+    let root = options
+        .take("--evidence-root")
+        .filter(|path| !path.is_empty())
+        .ok_or("Missing desktop evidence root.")?;
+    let lease_id = options.lease_id()?;
+    let scale = options.scale()?;
+    let (width, height) = options.geometry()?.map_or_else(
+        || ("null".to_owned(), "null".to_owned()),
+        |(width, height)| (width.to_string(), height.to_string()),
+    );
+    let stop_status = options
+        .take("--stop-status")
+        .filter(|s| matches!(*s, "stopped" | "failed"))
+        .ok_or("Invalid desktop stop status.")?;
+    let expected_dpi = options
+        .take("--expected-dpi")
+        .ok_or("Missing desktop DPI.")?
+        .parse::<u32>()?;
+    options.finish()?;
+    let cleanup = stop_status == "stopped";
+    let document = format!(
+        r#"{{
+  "schema_version": 1,
+  "mode": "managed-rdp",
+  "lease_id": "{lease_id}",
+  "requested_scale": {scale},
+  "requested_width": {width},
+  "requested_height": {height},
+  "expected_dpi": {expected_dpi},
+  "start_status": "ready",
+  "stop_status": "{stop_status}",
+  "cleanup_observed": {cleanup}
+}}
+"#
+    );
+    let root = std::path::Path::new(root);
+    let destination = root.join("desktop-lease.json");
+    let temporary = root.join(format!("desktop-lease.json.new-{}", uuid_v4_hex()?));
+    let mut open = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    let written = open.write_all(document.as_bytes());
+    drop(open);
+    let published = written.and_then(|()| std::fs::rename(&temporary, destination));
+    if published.is_err() {
+        let _ = std::fs::remove_file(temporary);
+    }
+    published?;
+    Ok(())
 }
 
 fn ssh_alias(s: &str) -> bool {
@@ -90,6 +225,15 @@ fn ssh_alias(s: &str) -> bool {
 
 fn digest(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f'))
+}
+
+fn valid_runner_sid(sid: &str) -> bool {
+    let parts: Vec<_> = sid.split('-').collect();
+    parts.len() == 8
+        && parts[..4] == ["S", "1", "5", "21"]
+        && parts[4..]
+            .iter()
+            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
 }
 
 // Only the standard source-built SSH core suite uses this entry point.
@@ -116,18 +260,13 @@ fn ssh_core(args: &[String]) -> Result<Command, &'static str> {
     let (Some(read), Some(write)) = (fd(read), fd(write)) else {
         return Err("Invalid task poll pipes.");
     };
-    let parts: Vec<_> = sid.split('-').collect();
     if !std::path::Path::new(pwsh).is_absolute()
         || !ssh_alias(alias)
         || !(10..=1800).contains(&timeout)
         || !digest(manifest)
         || (!profile.is_empty() && !digest(profile))
         || read == write
-        || parts.len() != 8
-        || parts[..4] != ["S", "1", "5", "21"]
-        || !parts[4..]
-            .iter()
-            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        || !valid_runner_sid(sid)
     {
         return Err("Invalid SSH core binding.");
     }
@@ -276,10 +415,11 @@ fn control_core(
 
     let endpoint = frame(input)?;
     let fields: Vec<_> = endpoint.split(' ').collect();
-    let ["endpoint", "Win32NT", version, "admin", vm] = fields.as_slice() else {
+    let ["endpoint", "Win32NT", version, "admin", vm, channel] = fields.as_slice() else {
         return Err("Unexpected Windows endpoint.");
     };
-    if !supported_version(version)
+    if !vm_id(channel)
+        || !supported_version(version)
         || (expected_vm != "-" && *vm != expected_vm)
         || !(vm_id(vm) || (*vm == "-" && profile == "v1" && expected_vm == "-"))
     {
@@ -320,6 +460,24 @@ fn control_core(
     );
     send(output, &action)?;
 
+    // Bind registration and retirement to this exact open runspace.
+    // The guest independently checks the plan and the registered COM object.
+    let registration = frame(input)?;
+    let fields: Vec<_> = registration.split(' ').collect();
+    let ["register", connection, task, sid] = fields.as_slice() else {
+        return Err("Expected native registration request.");
+    };
+    if connection != channel || task != name || !valid_runner_sid(sid) || sid.len() > 64 {
+        return Err("Registration identity changed.");
+    }
+    // TASK_CREATE | TASK_DONT_ADD_PRINCIPAL_ACE, interactive token,
+    // highest run level, single executable action and protected DACL.
+    let descriptor = format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x20089;;;{sid})(A;;0;;;OW)");
+    send(
+        output,
+        &format!("create {name} {sid} 18 3 1 0 {descriptor}"),
+    )?;
+
     let running = frame(input)?;
     let registered = running
         .strip_prefix(&format!("running {name} "))
@@ -344,10 +502,77 @@ fn control_core(
             _ => return Err("Native task failed."),
         }
     }
-    if frame(input)? != format!("closed {name}") {
+    if frame(input)? != format!("release {channel} {name} {registered}") {
+        return Err("Task retirement binding changed.");
+    }
+    send(output, &format!("unregister {name}"))?;
+    if frame(input)? != format!("removed {channel} {name}") {
+        return Err("Missing task removal receipt.");
+    }
+    send(output, &format!("disconnect {channel}"))?;
+    if frame(input)? != format!("closed {channel} {name}") {
         return Err("Missing task and session closure.");
     }
     send(output, "done")
+}
+
+fn direct_core(args: &[String]) -> Result<String, &'static str> {
+    let mut options = HostOptions::parse(args)?;
+    let root = options
+        .take("--bundle-root")
+        .filter(|path| {
+            matches!(
+                path.as_bytes(),
+                [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', _, ..]
+            ) && !path.contains(['\r', '\n'])
+        })
+        .ok_or("Invalid Direct bundle root.")?;
+    let vm = options
+        .take("--vm-name")
+        .filter(|v| !v.is_empty())
+        .ok_or("Missing Direct VM.")?;
+    let helper = options
+        .take("--credential-helper")
+        .filter(|v| !v.is_empty())
+        .ok_or("Missing credential helper.")?;
+    let timeout = options
+        .take("--test-timeout-seconds")
+        .and_then(|v| v.parse::<u16>().ok())
+        .filter(|v| (10..=1800).contains(v))
+        .ok_or("Invalid test timeout.")?;
+    let sid = options
+        .take("--expected-desktop-sid")
+        .filter(|v| valid_runner_sid(v))
+        .ok_or("Invalid desktop SID.")?;
+    let manifest = options
+        .take("--manifest")
+        .filter(|v| digest(v))
+        .ok_or("Invalid manifest digest.")?;
+    let expected = match options.take("--expected-vm-id") {
+        Some(id) if vm_id(id) => Some(literal(id)),
+        None => None,
+        _ => return Err("Invalid VM identity."),
+    };
+    let profile = match options.take("--profile-sha256") {
+        Some(hash) if digest(hash) => format!(
+            " -AcceptanceProfileId 'vm-automated-v2-owned-resources' -AcceptanceProfileSha256 '{}'",
+            hash
+        ),
+        None => String::new(),
+        _ => return Err("Invalid profile digest."),
+    };
+    options.finish()?;
+    let script = literal(&format!(r"{root}\run-windows-vm-tests.ps1"));
+    let host_id = expected
+        .as_ref()
+        .map_or_else(String::new, |id| format!(" -ExpectedVmId {id}"));
+    let guest_id = expected.map_or_else(String::new, |id| format!(" -ExpectedGuestVmId {id}"));
+    Ok(format!(
+        "{PRELUDE}& {script} -BundleRoot {} -VmName {} -CredentialHelper {}{host_id} -TestTimeoutSeconds {timeout} -TaskKind 'core'{profile} -ExpectedDesktopSid '{sid}'{guest_id} -ExpectedBundleManifestSha256 '{manifest}'",
+        literal(root),
+        literal(vm),
+        literal(helper)
+    ))
 }
 
 fn command(args: &[String]) -> Result<Command, &'static str> {
@@ -367,12 +592,35 @@ fn command(args: &[String]) -> Result<Command, &'static str> {
             "RemoteSigned",
             "-Command",
         ])
-        .arg(script(args)?);
+        .arg(match args {
+            [mode, rest @ ..] if mode == "direct-core" => direct_core(rest)?,
+            _ => desktop_script(args)?,
+        });
     Ok(cmd)
 }
 
 fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let local = match args.as_slice() {
+        [mode, rest @ ..] if mode == "desktop-lease" => Some(desktop_lease_document(rest)),
+        [mode, rest @ ..] if mode == "cleanup-handshake" => {
+            Some(cleanup_handshake(rest).and_then(|json| {
+                use std::io::Write as _;
+                std::io::stdout().lock().write_all(json.as_bytes())?;
+                Ok(())
+            }))
+        }
+        _ => None,
+    };
+    if let Some(result) = local {
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(reason) => {
+                eprintln!("{reason}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let [mode, rest @ ..] = args.as_slice()
         && mode == "control-core"
     {
@@ -407,7 +655,7 @@ mod tests {
     use super::*;
 
     fn plan(input: &[&str]) -> Result<String, &'static str> {
-        script(&input.iter().map(|v| v.to_string()).collect::<Vec<_>>())
+        desktop_script(&input.iter().map(|v| v.to_string()).collect::<Vec<_>>())
     }
 
     #[test]
@@ -417,12 +665,15 @@ mod tests {
         let args = ["vm", vm, "300", "v2"].map(String::from);
         let events = format!(
             "connect vm 7.4
-endpoint Win32NT 7.4.2 admin {vm}
+endpoint Win32NT 7.4.2 admin {vm} {vm}
 schedule {task} 7 300 2400 v2
+register {vm} {task} S-1-5-21-1-2-3-1001
 running {task} 11
 ready 11 11 0 passed
 ready 11 12 0 passed
-closed {task}\n"
+release {vm} {task} 11
+removed {vm} {task}
+closed {vm} {task}\n"
         );
         let mut out = Vec::new();
         control_core(&args, &mut events.as_bytes(), &mut out).unwrap();
@@ -432,7 +683,16 @@ closed {task}\n"
         assert!(lines[2].starts_with("schedule 2460 -NoProfile "));
         assert!(lines[2].contains("-ExpectedSessionId 7 -TestTimeoutSeconds 300"));
         assert!(lines[2].ends_with("-AcceptanceProfileId vm-automated-v2-owned-resources"));
-        assert_eq!(&lines[3..], ["poll", "wait", "collect", "done"]);
+        assert_eq!(
+            lines[3],
+            format!(
+                "create {task} S-1-5-21-1-2-3-1001 18 3 1 0 D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x20089;;;S-1-5-21-1-2-3-1001)(A;;0;;;OW)"
+            )
+        );
+        assert_eq!(&lines[4..7], ["poll", "wait", "collect"]);
+        assert_eq!(lines[7], format!("unregister {task}"));
+        assert_eq!(lines[8], format!("disconnect {vm}"));
+        assert_eq!(lines[9], "done");
         for bad in [
             events.replace("connect vm", "connect other"),
             events.replace("7.4.2", "7.3.9"),
@@ -443,7 +703,17 @@ closed {task}\n"
             events.replace("2400 v2", "2400 v1"),
             events.replace("running Dark", "running X"),
             events.replace("ready 11 12", "ready 9 12"),
-            events.replace("closed Dark", "closed X"),
+            events.replace("register a", "register b"),
+            events.replace("S-1-5-21", "S-1-5-32"),
+            events.replace("release a", "release b"),
+            events.replace("removed a", "removed b"),
+            events.replace("closed a", "closed b"),
+            events.replace(
+                &format!("{task} 11\nremoved"),
+                &format!("{task} 12\nremoved"),
+            ),
+            events.split("release ").next().unwrap().to_owned(),
+            events.split("removed ").next().unwrap().to_owned(),
             events.split("closed").next().unwrap().to_owned(),
         ] {
             let mut out = Vec::new();
@@ -479,6 +749,54 @@ closed {task}\n"
             "ready 1 2 0 bogus",
         ] {
             assert_eq!(decision(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn direct_uses_the_fixed_vm_script_and_binds_both_identities() {
+        let sha = "c".repeat(64);
+        let id = "aaaaaaaa-bbbb-cccc-dddd-000000000001";
+        let args = [
+            "--vm-name",
+            "VM's 이름",
+            "--credential-helper",
+            r"C:\my helper.ps1",
+            "--bundle-root",
+            r"C:\user's evidence",
+            "--expected-desktop-sid",
+            "S-1-5-21-1-2-3-4",
+            "--manifest",
+            &sha,
+            "--test-timeout-seconds",
+            "300",
+            "--expected-vm-id",
+            id,
+            "--profile-sha256",
+            &sha,
+        ]
+        .map(String::from);
+        let script = direct_core(&args).unwrap();
+        assert_eq!(
+            script,
+            format!(
+                r#"{PRELUDE}& 'C:\user''s evidence\run-windows-vm-tests.ps1' -BundleRoot 'C:\user''s evidence' -VmName 'VM''s 이름' -CredentialHelper 'C:\my helper.ps1' -ExpectedVmId '{id}' -TestTimeoutSeconds 300 -TaskKind 'core' -AcceptanceProfileId 'vm-automated-v2-owned-resources' -AcceptanceProfileSha256 '{sha}' -ExpectedDesktopSid 'S-1-5-21-1-2-3-4' -ExpectedGuestVmId '{id}' -ExpectedBundleManifestSha256 '{sha}'"#
+            )
+        );
+        let unbound = direct_core(&args[..12]).unwrap();
+        assert!(!unbound.contains("VmId") && !unbound.contains("ProfileId"));
+        for (index, bad) in [
+            (1, ""),
+            (3, ""),
+            (5, r"\\wsl.localhost\Debian"),
+            (7, "unknown"),
+            (9, "not-a-digest"),
+            (11, "9"),
+            (13, "other"),
+            (15, ""),
+        ] {
+            let mut changed = args.clone();
+            changed[index] = bad.to_owned();
+            assert!(direct_core(&changed).is_err());
         }
     }
 
@@ -549,34 +867,69 @@ closed {task}\n"
 
     #[test]
     fn only_typed_operations_are_admitted() {
+        let start =
+            |selector, name, scale| ["desktop-start", selector, name, "--desktop-scale", scale];
         for bad in [
-            &["other", "", "ssh", "test", "100"][..],
-            &["start", "", "ssh", "-option", "100"],
-            &["start", "", "ssh", "other host", "100"],
-            &["start", "", "vm", "", "100"],
-            &["start", "", "vm", "vm", "110"],
-            &["start", "", "vm", "vm", "100", "900"],
-            &["start", "", "vm", "vm", "100", "799", "600"],
-            &["start", "", "vm", "vm", "100", "8192", "4321"],
-            &["stop", "", r"C:\tmp\lease", "wrong"],
-            &["stop", "", "relative", "0123456789abcdef0123456789abcdef"],
-            &[
-                "stop",
-                "",
-                r"C:\tmp\lease",
-                "0123456789abcdef0123456789abcdef",
-                "extra",
-            ],
+            &["other", "--ssh-host", "test", "--desktop-scale", "100"][..],
+            &start("--ssh-host", "-option", "100"),
+            &start("--ssh-host", "other host", "100"),
+            &start("--vm-name", "", "100"),
+            &start("--vm-name", "vm", "110"),
         ] {
             assert!(plan(bad).is_err(), "{bad:?}");
         }
+        let valid = start("--vm-name", "vm", "100");
+        let mut extra = valid.to_vec();
+        for options in [
+            &["--desktop-width", "900"][..],
+            &["--desktop-width", "799", "--desktop-height", "600"],
+            &["--desktop-width", "8192", "--desktop-height", "4321"],
+            &["--desktop-scale", "100"],
+            &["--ssh-host", "second"],
+            &["--command", "unexpected"],
+        ] {
+            extra.extend(options);
+            assert!(plan(&extra).is_err(), "{extra:?}");
+            extra.truncate(valid.len());
+        }
+        let id = "0123456789abcdef0123456789abcdef";
+        assert!(
+            plan(&[
+                "desktop-stop",
+                "--lease-path",
+                r"C:\tmp\lease",
+                "--lease-id",
+                id
+            ])
+            .is_ok()
+        );
+        assert!(plan(&["desktop-stop", "--lease-path", "relative", "--lease-id", id]).is_err());
+        assert!(
+            plan(&[
+                "desktop-stop",
+                "--lease-path",
+                r"C:\tmp\lease",
+                "--lease-id",
+                "wrong"
+            ])
+            .is_err()
+        );
     }
 
     #[test]
     fn host_values_preserve_ordinary_and_typographic_quotes() {
         let helper = r"C:\도구\O'Brien’s.ps1";
         let quoted = r"('C:\도구\O''Brien' + [char]8217 + 's.ps1')";
-        let start = plan(&["start", helper, "vm", "‘VM’", "125"]).expect("valid start");
+        let start = plan(&[
+            "desktop-start",
+            "--desktop-helper",
+            helper,
+            "--vm-name",
+            "‘VM’",
+            "--desktop-scale",
+            "125",
+        ])
+        .expect("valid start");
         assert_eq!(
             start,
             format!(
@@ -584,7 +937,16 @@ closed {task}\n"
             )
         );
         let id = "0123456789abcdef0123456789abcdef";
-        let stop = plan(&["stop", helper, r"C:\임시\a‚b‛", id]).expect("valid stop");
+        let stop = plan(&[
+            "desktop-stop",
+            "--desktop-helper",
+            helper,
+            "--lease-path",
+            r"C:\임시\a‚b‛",
+            "--lease-id",
+            id,
+        ])
+        .expect("valid stop");
         assert_eq!(
             stop,
             format!(
@@ -595,7 +957,14 @@ closed {task}\n"
 
     #[test]
     fn fixed_host_and_policy() {
-        let args = ["start", "", "ssh", "test-vm", "200"].map(String::from);
+        let args = [
+            "desktop-start",
+            "--ssh-host",
+            "test-vm",
+            "--desktop-scale",
+            "200",
+        ]
+        .map(String::from);
         let cmd = command(&args).expect("valid host invocation");
         assert_eq!(cmd.get_program(), POWERSHELL);
         assert_eq!(cmd.get_current_dir(), Some(std::path::Path::new("/mnt/c")));

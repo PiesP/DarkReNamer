@@ -1043,14 +1043,18 @@ cycle does not establish the full GUI or release acceptance matrix.
 
 Every source build uses the [Rust build runner](scripts/windows_build.rs)
 compiled once per bundle from the bytes pinned by `WINDOWS_BUILD_SOURCES`.
-It selects a fixed Cargo xwin test command, runs the release application
-build and metadata query, and checks clean Git identity before and after
-the build and after staging. It also checks source identity after optional
-symbol measurement. On WSL it replaces itself with Cargo for each invocation.
-The Python launcher owns the private target directory and keeps the artifact
-admission check between test compilation and the application build. It verifies
-Cargo JSON, hashes the admitted files and writes the existing manifests.
-Prepared bundle reuse and exact-candidate runs skip the build runner.
+It selects the Cargo xwin test command, release build and metadata query.
+On WSL it replaces itself with Cargo for each invocation. It checks Git
+identity before and after compilation, staging and optional symbol measurement.
+Python owns the private target, validates the Cargo artifacts before the
+application build, and verifies frozen file digests before publication.
+
+For a source build, Rust serializes `bundle.json` and `private-symbols.json`
+from ordered, validated host records. The internal receipt commands read
+tab-separated fields from standard input. Free text uses hexadecimal
+UTF-16 code units to preserve JSON escaping. The runner limits the input to
+16 MiB. Python retains the output paths, private permissions and writes.
+Existing bundle consumers and exact-candidate preparation skip this runner.
 
 Single-run model, virtual execution and focused diagnostics share the same
 build and execution path. Each retains its own result verifier. For source
@@ -1084,31 +1088,32 @@ raster data retain their own independent decompression and pixel gates.
 
 For an ordinary source-built core run with managed RDP, the WSL launcher
 builds a separate [Rust host controller](scripts/windows_host.rs) from
-SHA-256-verified checkout bytes. The controller accepts typed start and stop
-requests and replaces itself with the fixed Windows PowerShell process.
-The launcher retains the original 120-second timeout, validates the returned
-lease, records cleanup and coordinates the failure-preservation handshake.
-There is no second launch on error. The host controller and evidence reader
-are separate programs and neither is copied to the guest.
+SHA-256-verified checkout bytes. Its internal CLI handles RDP start and
+stop, SSH and Direct process dispatch, atomic desktop lease publication and
+the cleanup handshake nonce. The fixed command replaces the Rust process
+so the original PID remains the target for cancellation. Python retains
+public option parsing, helper response admission, process deadlines, reaping
+and strict failure preservation. A malformed DPI is retained as diagnostic
+evidence. An explicitly contradictory lease ID or lifecycle status cannot
+confirm desktop cleanup. No second process launch is attempted on error.
 
-For managed SSH core runs the same binary builds the fixed PowerShell 7
-argument vector and replaces itself with the verified host executable.
-A second instance drives a single ordered transaction over host-only pipes.
-It binds the SSH alias and options, checks the reported Windows endpoint,
-specifies the scheduled action and execution limit, and binds subsequent
-polls to the original task and registration time. A fresh Ready observation
-can authorize collection of a passing report or a failure for diagnosis.
-The transaction completes only after the adapter reports guest cleanup and
-session closure. Missing results, changed identities, out-of-order events
-and channel loss fail the run. No session or task is restarted on failure.
+In the managed SSH core path a second Rust instance binds the SSH alias,
+guest identity and actual PSSession instance ID to a single transaction.
+It issues the scheduled action and protected registration parameters,
+gates collection on a fresh terminal observation, requests retirement of
+that exact task and authorizes disconnection only after guest cleanup.
+The adapter checks its session inventory before reporting closure.
+PowerShell retains the live PSSession, transfer, scheduler COM and handle
+operations. It verifies the plan independently. Registration, readback and
+start remain in the same guest invocation. Direct and specialized observers
+retain their existing session prerequisites and independent result checks.
 
-PowerShell is the adapter for PSSession, transfer and Task Scheduler APIs.
-It independently checks the planned command against the expected guest
-action and keeps registration, verification and start together. Cleanup
-remains unconditional if the Rust process fails. The launcher owns process
-deadlines, strict failure preservation and reaping. Independent evidence
-validation is still required. PowerShell Direct and specialized observers
-retain their original session and task control paths.
+All controller paths scope scheduler mutations to the root task folder.
+Cleanup and rescue recheck the registered XML and security descriptor before
+removal, then confirm absence before clearing the registration record.
+A failed create cannot authorize deletion of an existing namesake. A partial
+registration readback or identity mismatch fails closed. Cleanup still runs
+on a broken Rust channel. The launchers and readers stay on the host.
 
 The private Windows helper still owns local credentials and the RDP client.
 Existing-desktop runs skip RDP control. Candidate, GUI and focused diagnostic
@@ -1279,6 +1284,9 @@ fresh inventories, held root descriptors and post-deletion observations in
 changed identities, new inventory entries or cleanup errors refuse finalization.
 An independent verifier may establish `owned-clean` from these raw records while
 retaining `strict-failed` and `rejected`; the original failure remains immutable.
+For managed Direct controllers the launcher passes the binding to the
+Windows child through a process-local `WSLENV` entry with `/w`. It replaces
+stale conversion flags for that key and leaves the parent environment intact.
 This handshake does not run for a controller without a matching managed lease,
 and it does not authorize a subsequent campaign workload.
 
