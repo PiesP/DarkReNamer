@@ -70,18 +70,6 @@ jobs:
           SELECTED_VARIANT: ${{ inputs.variant }}
           RECORDED_REPETITIONS: ${{ inputs.repetitions }}
         run: |
-          $counts = if ($env:SELECTED_COUNT -eq 'all') {
-            @(100, 1000, 10000)
-          } else {
-            @([int]$env:SELECTED_COUNT)
-          }
-          $topologies = if ($env:SELECTED_TOPOLOGY -eq 'all') {
-            @('same-parent', 'unique-parent', 'deep-parent')
-          } else {
-            @($env:SELECTED_TOPOLOGY)
-          }
-          $repetitions = [int]$env:RECORDED_REPETITIONS
-
           $env:DARKRENAMER_BENCH_ROOT = $env:RUNNER_TEMP
           $env:DARKRENAMER_BENCH_ROOT_PRIVATE = '1'
           $env:DARKRENAMER_BENCH_EVIDENCE_CLASS = 'directional-hosted'
@@ -90,16 +78,7 @@ jobs:
           $env:DARKRENAMER_BENCH_SOURCE_SHA = $env:GITHUB_SHA
           $env:DARKRENAMER_REQUIRE_WINDOWS_BACKEND_CAPABILITIES = '1'
 
-          foreach ($count in $counts) {
-            $env:DARKRENAMER_BENCH_COUNT = "$count"
-            foreach ($topology in $topologies) {
-              $env:DARKRENAMER_BENCH_TOPOLOGY = $topology
-              foreach ($iteration in 0..$repetitions) {
-                $env:DARKRENAMER_BENCH_ITERATION = "$iteration"
-                cargo test --package darknamer-app --test rename_windows_backend benchmark_durable_production_path --locked --release -- --ignored --exact --nocapture --test-threads=1
-                if ($LASTEXITCODE -ne 0) {
-                  throw "Planning benchmark failed: count=$count topology=$topology iteration=$iteration"
-                }
-              }
-            }
-          }
+          $runner = Join-Path $env:RUNNER_TEMP 'benchmark_planning.exe'
+          rustc --edition=2024 -D warnings scripts/benchmark_planning.rs -o $runner
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build the planning benchmark runner.' }
+          & $runner

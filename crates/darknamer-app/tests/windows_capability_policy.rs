@@ -1,3 +1,5 @@
+#[path = "../../../scripts/benchmark_planning.rs"]
+mod benchmark_planning;
 #[path = "support/windows_capabilities.rs"]
 mod windows_capabilities;
 #[path = "support/workflow_policy.rs"]

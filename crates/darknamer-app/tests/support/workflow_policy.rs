@@ -1609,6 +1609,31 @@ pub(super) fn validate_experimental_workflows() -> Result<(), String> {
         )?;
     }
 
+    let measure = named_step(
+        planning_path,
+        planning_job,
+        "Measure planning directionally on virtual storage",
+    )?;
+    require(
+        measure.shell.as_deref() == Some("pwsh")
+            && measure.run.as_deref().map(str::trim)
+                == Some(
+                    r#"$env:DARKRENAMER_BENCH_ROOT = $env:RUNNER_TEMP
+$env:DARKRENAMER_BENCH_ROOT_PRIVATE = '1'
+$env:DARKRENAMER_BENCH_EVIDENCE_CLASS = 'directional-hosted'
+$env:DARKRENAMER_BENCH_MEDIA = 'virtual'
+$env:DARKRENAMER_BENCH_VARIANT = $env:SELECTED_VARIANT
+$env:DARKRENAMER_BENCH_SOURCE_SHA = $env:GITHUB_SHA
+$env:DARKRENAMER_REQUIRE_WINDOWS_BACKEND_CAPABILITIES = '1'
+
+$runner = Join-Path $env:RUNNER_TEMP 'benchmark_planning.exe'
+rustc --edition=2024 -D warnings scripts/benchmark_planning.rs -o $runner
+if ($LASTEXITCODE -ne 0) { throw 'Could not build the planning benchmark runner.' }
+& $runner"#,
+                ),
+        "Planning must bind the hosted inputs, build the pinned runner and propagate its exit",
+    )?;
+
     validate_experiment(&Experiment {
         path: planning_path,
         source: planning_source,

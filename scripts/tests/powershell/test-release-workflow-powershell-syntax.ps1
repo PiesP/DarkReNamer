@@ -856,14 +856,17 @@ $candidateLicenses = Assert-OneCommand `
     -BeforeDelimiter @('about', 'generate', '--locked', '--workspace', '--fail', 'about.hbs', '--output-file', 'dist/THIRD_PARTY_LICENSES.html') `
     -RequiredOptions @{ '--output-file' = 'dist/THIRD_PARTY_LICENSES.html' } `
     -Message 'Candidate validation must generate the tracked third-party license handoff.'
-$null = Assert-OneCommand `
+$planningCompile = Assert-OneCommand `
     -Commands $planningCommands `
-    -Name 'cargo' `
-    -Subcommand 'test' `
-    -BeforeDelimiter @('test', '--package', 'darknamer-app', '--test', 'rename_windows_backend', 'benchmark_durable_production_path', '--locked', '--release') `
-    -AfterDelimiter @('--ignored', '--exact', '--nocapture', '--test-threads=1') `
-    -RequireDelimiter `
-    -Message 'Planning benchmark must run the exact ignored backend benchmark with visible output.'
+    -Name 'rustc' `
+    -BeforeDelimiter @('--edition=2024', '-D', 'warnings', 'scripts/benchmark_planning.rs', '-o', '$runner') `
+    -Message 'Planning must build the reviewed standalone Rust runner.'
+$planningRun = Assert-OneCommand `
+    -Commands $planningCommands `
+    -Name '$runner' `
+    -Message 'Planning must invoke the compiled runner once.'
+Assert-InOrder -Records @($planningCompile, $planningRun) `
+    -Message 'Build the planning runner before executing it.'
 $candidateMaster = Assert-OneCommand `
     -Commands $candidateCommands `
     -Name 'git' `
