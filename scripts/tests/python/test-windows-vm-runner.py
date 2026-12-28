@@ -1850,15 +1850,15 @@ class VmRunnerTests(unittest.TestCase):
         branch_end = controller.index("\n    elseif ($recovery) {", branch_start)
         acceptance = controller[branch_start:branch_end]
         registration = acceptance.index(
-            '$registered = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop'
+            r"$registered = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop"
         )
-        start = acceptance.index('Start-ScheduledTask -TaskName $name -ErrorAction Stop')
+        start = acceptance.index(r"Start-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop")
         poll_info = acceptance.index(
-            '$info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop', start)
+            r"$info = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop", start)
         poll_task = acceptance.index(
-            '$task = Get-ScheduledTask -TaskName $name -ErrorAction Stop', poll_info)
+            r"$task = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop", poll_info)
         terminal_info = acceptance.index(
-            '$terminalInfo = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop', poll_task)
+            r"$terminalInfo = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop", poll_task)
         result = acceptance.index(
             'Get-Content -LiteralPath $file', terminal_info)
         poll_guard = acceptance.index('if ($null -ne $pollFailure) {', result)
@@ -1974,21 +1974,25 @@ class VmRunnerTests(unittest.TestCase):
 
     def test_observer_failure_quiescence_is_exact_bounded_and_fail_closed(self):
         function = self.powershell_function('Stop-AcceptanceObserverTaskForRescue')
-        stop = function.index('Stop-ScheduledTask -TaskName $name -ErrorAction Stop')
+        stop = function.index(r"Stop-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop")
         ready = function.index("$taskState -ceq 'Ready'", stop)
         owned = function.index('$ownedObserverProcesses.Count -eq 0', ready)
         timeout = function.index('timed out while stopping the original observer task', owned)
-        unregister = function.index(
-            'Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction Stop',
-            timeout)
-        absence = function.index(
-            'Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskName -ieq $name }',
-            unregister,
-        )
+        retire = function.index('Remove-DrVmRegisteredTask -Name $name -Required -Quiescent', timeout)
+        controller = (SCRIPT_ROOT / 'modules/powershell/controller-entry.psm1').read_text()
+        removal = controller.split('function global:Remove-DrVmRegisteredTask', 1)[1].split(
+            'function global:Register-DrVmTask', 1)[0]
+        unregister = removal.index(
+            r"Unregister-ScheduledTask -TaskName $Name -TaskPath '\' -Confirm:$false -ErrorAction Stop")
+        absence = removal.index('Get-ScheduledTask -ErrorAction Stop | Where-Object TaskName -ieq $Name',
+                                unregister)
+        self.assertLess(function.index('Assert-DrVmRegisteredTask $name'), stop)
+        self.assertLess(removal.index('Assert-DrVmRegisteredTask $Name'), unregister)
+        self.assertLess(absence, removal.index('$global:DrVmTaskBinding = $null'))
         self.assertLess(stop, ready)
         self.assertLess(ready, owned)
         self.assertLess(owned, timeout)
-        self.assertLess(timeout, unregister)
+        self.assertLess(timeout, retire)
         self.assertLess(unregister, absence)
         for fragment in (
                 'Get-CimInstance Win32_Process -ErrorAction Stop',
@@ -2007,17 +2011,17 @@ class VmRunnerTests(unittest.TestCase):
         branch_end = controller.index("\n    else {", branch_start)
         recovery = controller[branch_start:branch_end]
         registration = recovery.index(
-            '$registered = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop'
+            r"$registered = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop"
         )
-        start = recovery.index('Start-ScheduledTask -TaskName $name -ErrorAction Stop')
+        start = recovery.index(r"Start-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop")
         poll_info = recovery.index(
-            '$info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop', start
+            r"$info = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop", start
         )
         poll_task = recovery.index(
-            '$task = Get-ScheduledTask -TaskName $name -ErrorAction Stop', poll_info
+            r"$task = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop", poll_info
         )
         terminal_info = recovery.index(
-            '$terminalInfo = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop', poll_task)
+            r"$terminalInfo = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop", poll_task)
         poll_guard = recovery.index('if ($null -ne $pollFailure) {', terminal_info)
         original_failure = recovery.index('throw $pollFailure', poll_guard)
         first_copy = recovery.index(
@@ -2934,6 +2938,18 @@ class VmRunnerTests(unittest.TestCase):
         application.write_bytes(b'stale shared target application executable')
         return repo, target_directory, artifact, application, script_names
 
+    @classmethod
+    def windows_build_receipt_tool(cls):
+        if not hasattr(cls, '_windows_build_receipt_tool'):
+            scratch = tempfile.TemporaryDirectory(prefix='darkrenamer-test-build-receipts-')
+            cls.addClassCleanup(scratch.cleanup)
+            binary = Path(scratch.name) / ('windows-build.exe' if os.name == 'nt' else 'windows-build')
+            subprocess.run(['rustc', '--edition=2024', '-Dwarnings',
+                            str(SCRIPT_ROOT / 'windows_build.rs'), '-o', str(binary)],
+                           cwd=REPOSITORY_ROOT, check=True, timeout=120)
+            cls._windows_build_receipt_tool = binary
+        return cls._windows_build_receipt_tool
+
     def build_source_bundle(self, repo, target_directory, output, status_values=None,
                             source_values=None, outputs=None, target_directories=None,
                             target_permissions=None, reported_artifact_path=None,
@@ -2941,7 +2957,8 @@ class VmRunnerTests(unittest.TestCase):
                             focused_case=None, focused_kind='icon', refresh_profile=False,
                             virtual_execution=None, runtime_model=False, commands=None,
                             private_symbol_output=None,
-                            missing_pdb=None, additional_test=False, tooling=None):
+                            missing_pdb=None, additional_test=False, tooling=None,
+                            cargo_target_name=None):
         outputs = outputs if outputs is not None else {}
         target_directories = target_directories if target_directories is not None else []
         target_permissions = target_permissions if target_permissions is not None else []
@@ -2950,10 +2967,13 @@ class VmRunnerTests(unittest.TestCase):
             'workspace': 'debug', 'focused-debug': 'debug', 'focused-release': 'release',
             'runtime-model': 'release', 'refresh-profile': 'release', 'virtual-execution': 'release',
         }
-        build_tool = str(self.root / 'windows-build-tool')
+        build_tool = str(self.windows_build_receipt_tool())
+        run_native = subprocess.run
 
         def run(command, **kwargs):
             self.assertEqual(command[0], build_tool)
+            if command[1] in ('bundle-manifest', 'private-symbols'):
+                return run_native(command, **kwargs)
             self.assertEqual(command[2], str(repo))
             if commands is not None:
                 commands.append(command)
@@ -2970,7 +2990,8 @@ class VmRunnerTests(unittest.TestCase):
                 outputs['test'] = artifact
                 compiler_artifact = {
                     'reason': 'compiler-artifact', 'profile': {'test': True},
-                    'target': {'name': ('rename_windows_backend' if virtual_execution else
+                    'target': {'name': (cargo_target_name if cargo_target_name is not None else
+                                        'rename_windows_backend' if virtual_execution else
                                         'darknamer_app' if command[4] != 'workspace' else 'suite')},
                     'executable': str(reported_artifact_path or artifact),
                 }
@@ -3037,6 +3058,36 @@ class VmRunnerTests(unittest.TestCase):
                         str(SCRIPT_ROOT / 'windows_build.rs'), '-o', str(binary)],
                        cwd=REPOSITORY_ROOT, check=True, timeout=120)
         subprocess.run([str(binary)], check=True, timeout=30)
+
+    def test_source_bundle_manifest_keeps_python_json_bytes_for_cargo_target_text(self):
+        repo, target, _, _, _ = self.source_build_inputs('-receipt-text')
+        bundle = self.root / 'receipt-text-bundle'
+        # Control characters, DEL, BMP and supplementary characters, and a
+        # lone surrogate all have distinct escaping rules in the manifest.
+        name = 'suite " \\ \0\b\t\n\f\r\x1f\x7f 한글 🐈 \ud800'
+        manifest = self.build_source_bundle(repo, target, bundle, cargo_target_name=name)
+        self.assertEqual(manifest['test_binaries'][0]['name'], name)
+        self.assertEqual((bundle / 'bundle.json').read_text(), json.dumps(manifest, indent=2))
+
+    def test_native_build_receipts_reject_malformed_wire_without_output(self):
+        binary = self.windows_build_receipt_tool()
+        sha = 'a' * 40
+        digest = 'b' * 64
+        row = b'0074\tsuite.exe\t' + digest.encode('ascii')
+        manifest_args = [str(binary), 'bundle-manifest', 'workspace', sha, digest, digest, digest]
+        symbols_args = [str(binary), 'private-symbols', 'workspace', sha, *([digest] * 4)]
+        for args, payload in (
+                (manifest_args + ['extra'], row),
+                (manifest_args, row + b'\n' + row),
+                (manifest_args, b'zzzz' + row[4:]),
+                (manifest_args, row + b'\textra'),
+                (manifest_args[:2] + ['invalid-selector'] + manifest_args[3:], row),
+                (symbols_args, row)):
+            with self.subTest(args=args, payload=payload):
+                process = subprocess.run(args, input=payload, capture_output=True, timeout=30)
+                self.assertEqual(process.returncode, 1)
+                self.assertEqual(process.stdout, b'')
+                self.assertTrue(process.stderr)
 
     def test_windows_build_source_must_match_before_compilation(self):
         (self.root / 'scripts').mkdir()
@@ -4071,15 +4122,19 @@ try {
     $task = 'DarkReNamerTests-' + 'a' * 32
     $vm = '12345678-1234-5678-9abc-123456789abc'
     Invoke-NativeController $writer $reader "connect $SshHost 7.4"
-    Invoke-NativeController $writer $reader "endpoint Win32NT 7.4.1 admin $vm"
+    Invoke-NativeController $writer $reader "endpoint Win32NT 7.4.1 admin $vm $vm"
     $plan = Invoke-NativeController $writer $reader "schedule $task 1 $TestTimeoutSeconds 2400 v2"
     if (-not $plan.StartsWith('schedule 2460 -NoProfile ')) { throw 'Invalid task action.' }
+    $registration = Invoke-NativeController $writer $reader "register $vm $task $ExpectedDesktopSid"
+    if (-not $registration.StartsWith("create $task $ExpectedDesktopSid 18 3 1 0 ")) { throw 'Invalid task policy.' }
     Invoke-NativeController $writer $reader "running $task 10"
     foreach ($state in 'Running', 'Ready') {
         $sample = Resolve-ObserverTaskPollState passed $state 0 10 11
         Get-NativeTaskDecision $sample 10 $writer $reader
     }
-    Invoke-NativeController $writer $reader "closed $task"
+    if ((Invoke-NativeController $writer $reader "release $vm $task 10") -cne "unregister $task") { throw 'Wrong task.' }
+    if ((Invoke-NativeController $writer $reader "removed $vm $task") -cne "disconnect $vm") { throw 'Wrong session.' }
+    Invoke-NativeController $writer $reader "closed $vm $task"
 } finally {
     $reader.Dispose()
     $writer.Dispose()
@@ -4106,11 +4161,14 @@ try {
     def test_native_task_channel_requires_a_collection_and_reaps_failures(self):
         args = vm.parse_arguments(['--ssh-host', 'vm'])
         task = b'DarkReNamerTests-' + b'b' * 32
+        instance = b'11111111-2222-3333-4444-555555555555'
+        binding = instance + b' ' + task
         setup = [
             (b'connect vm 7.4', b'connect vm yes yes no'),
-            (b'endpoint Win32NT 7.4 admin 11111111-2222-3333-4444-555555555555', b'stage'),
+            (b'endpoint Win32NT 7.4 admin ' + instance + b' ' + instance, b'stage'),
             (b'schedule ' + task + b' 3 ' + str(args.test_timeout_seconds).encode() + b' 2400 v2',
              b'schedule 2460 -NoProfile '),
+            (b'register ' + binding + b' S-1-5-21-1-2-3-1001', b'create ' + task),
             (b'running ' + task + b' 10', b'poll'),
         ]
 
@@ -4126,7 +4184,11 @@ try {
                 self.assertEqual(os.read(read, 16), b'wait\n')
                 os.write(write, b'ready 10 11 1 failed\n')
                 self.assertEqual(os.read(read, 16), b'collect\n')
-                os.write(write, b'closed ' + task + b'\n')
+                os.write(write, b'release ' + binding + b' 10\n')
+                self.assertEqual(os.read(read, 512), b'unregister ' + task + b'\n')
+                os.write(write, b'removed ' + binding + b'\n')
+                self.assertEqual(os.read(read, 512), b'disconnect ' + instance + b'\n')
+                os.write(write, b'closed ' + binding + b'\n')
                 self.assertEqual(os.read(read, 16), b'done\n')
             for message in (b'', b'ready 10 11 0 passed', b'x' * 257, b'ready 10 11 1 passed\n',
                             b'ready 10 11 0 passed\n', b'ready 9 11 0 passed\n'):
@@ -4146,41 +4208,94 @@ try {
                 mock.patch.object(vm, 'windows_host_command', side_effect=AssertionError), \
                 mock.patch.object(subprocess, 'run', side_effect=[
                     subprocess.CompletedProcess([], 0, json.dumps(lease)),
-                    subprocess.CompletedProcess([], 0, '{"status":"stopped"}')]) as call:
+                    subprocess.CompletedProcess([], 0),
+                    subprocess.CompletedProcess([], 0, '{"status":"stopped"}'),
+                    subprocess.CompletedProcess([], 0)]) as call:
             with self.assertRaisesRegex(RuntimeError, 'controller failed'):
                 with vm.managed_desktop(args, self.root, host=Path('/private/host')) as active:
                     args.desktop_helper = 'different'
-                    active.update(leaseId='f' * 32, leasePath=r'C:\other')
+                    args.desktop_scale = 300
+                    active.update(leaseId='f' * 32, leasePath=r'C:\other', expectedDpi=288)
                     raise RuntimeError('controller failed')
-            options = dict(cwd='/mnt/c', text=True, check=True, stdout=subprocess.PIPE, timeout=120)
+            interop = dict(cwd='/mnt/c', text=True, check=True, stdout=subprocess.PIPE, timeout=120)
+            receipt = ['/private/host', 'desktop-lease', '--evidence-root', str(self.root),
+                       '--lease-id', lease['leaseId'], '--desktop-scale', '200', '--stop-status']
+            publish = dict(check=True, timeout=30)
             self.assertEqual(call.call_args_list, [
-                mock.call(['/private/host', 'start', helper, 'ssh', 'vm', '200'], **options),
-                mock.call(['/private/host', 'stop', helper, lease['leasePath'], lease['leaseId']], **options),
+                mock.call(['/private/host', 'desktop-start', '--desktop-helper', helper,
+                           '--ssh-host', 'vm', '--desktop-scale', '200'], **interop),
+                mock.call(receipt + ['failed', '--expected-dpi', '192'], **publish),
+                mock.call(['/private/host', 'desktop-stop', '--desktop-helper', helper,
+                           '--lease-path', lease['leasePath'], '--lease-id', lease['leaseId']], **interop),
+                mock.call(receipt + ['stopped', '--expected-dpi', '192'], **publish),
             ])
-            self.assertTrue(json.loads((self.root / 'desktop-lease.json').read_text())['cleanup_observed'])
 
     def test_native_rdp_does_not_retry_failed_start_or_stop(self):
         args = vm.parse_arguments(['--vm-name', 'VM', '--desktop-width', '800', '--desktop-height', '600'])
         lease = dict(self.desktop_lease(), expectedDesktopWidth=800, expectedDesktopHeight=600)
-        for stage in ('start', 'stop'):
-            failure = subprocess.TimeoutExpired('helper', 120)
-            events = [failure] if stage == 'start' else [json.dumps(lease), failure]
-            root = self.root / stage
-            root.mkdir()
-            with self.subTest(stage=stage), mock.patch.object(vm.Path, 'is_file', return_value=True), \
-                    mock.patch.object(vm, 'windows_host_command', side_effect=AssertionError), \
-                    mock.patch.object(vm, 'run_desktop_host', side_effect=events) as calls:
-                with self.assertRaises(subprocess.TimeoutExpired):
-                    with vm.managed_desktop(args, root, host='host'):
-                        self.assertEqual(stage, 'stop')
+        with vm.desktop_host_tool(REPOSITORY_ROOT) as host:
+            for stage in ('start', 'stop'):
+                failure = subprocess.TimeoutExpired('helper', 120)
+                events = [failure] if stage == 'start' else [json.dumps(lease), failure]
+                root = self.root / stage
+                root.mkdir()
+                with self.subTest(stage=stage), mock.patch.object(vm.Path, 'is_file', return_value=True), \
+                        mock.patch.object(vm, 'windows_host_command', side_effect=AssertionError), \
+                        mock.patch.object(vm, 'run_desktop_host', side_effect=events) as calls:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        with vm.managed_desktop(args, root, host=host):
+                            self.assertEqual(stage, 'stop')
                 self.assertEqual(calls.call_count, len(events))
                 self.assertEqual(calls.call_args_list[0].args,
-                                 ('host', 'start', None, 'vm', 'VM', '200', '800', '600'))
+                                 (host, 'desktop-start', None, '--vm-name', 'VM', '--desktop-scale', '200',
+                                  '--desktop-width', '800', '--desktop-height', '600'))
                 receipt = root / 'desktop-lease.json'
                 if stage == 'start':
                     self.assertFalse(receipt.exists())
                 else:
                     self.assertFalse(json.loads(receipt.read_text())['cleanup_observed'])
+
+    def test_native_lease_matches_compatibility_bytes_and_preserves_failed_publication(self):
+        compatibility = self.root / 'compatibility'
+        native = self.root / 'native'
+        compatibility.mkdir()
+        native.mkdir()
+        lease_id = self.desktop_lease()['leaseId']
+        with vm.desktop_host_tool(REPOSITORY_ROOT) as host:
+            for requested, dpi in (((200, None, None), 192),
+                                   ((100, 1366, 768), {'실패': [True, '"value"', None]}),
+                                   ((200, None, None), None)):
+                for stopped in (False, True):
+                    vm.write_managed_desktop_lease(compatibility, None, lease_id, requested, dpi,
+                                                   stopped=stopped)
+                    vm.write_managed_desktop_lease(native, host, lease_id, requested, dpi, stopped=stopped)
+                    self.assertEqual((compatibility / 'desktop-lease.json').read_bytes(),
+                                     (native / 'desktop-lease.json').read_bytes())
+            collision = self.root / 'collision'
+            collision.mkdir()
+            destination = collision / 'desktop-lease.json'
+            destination.mkdir()
+            preserved = destination / 'original'
+            preserved.write_bytes(b'original')
+            result = subprocess.run([str(host), 'desktop-lease', '--evidence-root', str(collision),
+                                     '--lease-id', lease_id, '--desktop-scale', '200',
+                                     '--stop-status', 'failed', '--expected-dpi', '192'], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(preserved.read_bytes(), b'original')
+            self.assertEqual(list(collision.iterdir()), [destination])
+
+    def test_native_handshake_uses_compact_compatibility_bytes_and_fresh_uuid_v4(self):
+        lease = self.desktop_lease()
+        issued = []
+        with vm.desktop_host_tool(REPOSITORY_ROOT) as host:
+            for _ in range(2):
+                native = vm.owned_cleanup_handshake(host, lease)
+                nonce = json.loads(native)['nonce']
+                self.assertRegex(nonce, r'^[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$')
+                with mock.patch.object(vm.uuid, 'uuid4', return_value=mock.Mock(hex=nonce)):
+                    self.assertEqual(native, vm.owned_cleanup_handshake(None, lease))
+                issued.append(nonce)
+        self.assertNotEqual(*issued)
 
     def test_host_literal_round_trip(self):
         values = ["user's file", "사용자’s ‘VM’", "a‚b‛c", "literal $(text)"]
@@ -4253,6 +4368,16 @@ try {
             })
             observed.append(document['lease_id'])
         self.assertEqual(len(set(observed)), 2)
+
+    def test_ordinary_desktop_rejects_contradictory_stop_binding(self):
+        args = vm.parse_arguments(['--ssh-host', 'vm'])
+        for mismatch in ({'leaseId': 'f' * 32}, {'lifecycleStatus': 'open'}):
+            with self.subTest(mismatch=mismatch), mock.patch.object(vm.Path, 'is_file', return_value=True), \
+                    mock.patch.object(vm, 'windows_host_command', side_effect=[
+                        json.dumps(self.desktop_lease()), json.dumps({'status': 'stopped', **mismatch})]):
+                with self.assertRaisesRegex(RuntimeError, 'cleanup'):
+                    with vm.managed_desktop(args):
+                        pass
 
     def test_owned_desktop_preserves_raw_stop_and_requires_exact_closed_lease(self):
         args = vm.parse_arguments(['--ssh-host', 'vm'])

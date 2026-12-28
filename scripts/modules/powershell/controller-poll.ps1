@@ -35,17 +35,19 @@ function Stop-AcceptanceObserverTaskForRescue {
     Invoke-Command -Session $Session -ArgumentList $TaskName,$TimeoutSeconds -ErrorAction Stop -ScriptBlock {
         param($name,$timeout)
         $trustedRoot = Join-Path (Join-Path $env:ProgramData 'DarkReNamerVmRuns') ($name + '-trusted')
-        $task = Get-ScheduledTask -TaskName $name -ErrorAction Stop
+        $task = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
         if ($task.State.ToString() -cne 'Ready') {
-            Stop-ScheduledTask -TaskName $name -ErrorAction Stop
+            Assert-DrVmRegisteredTask $name
+            Stop-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
         }
         $deadline = (Get-Date).AddSeconds([Math]::Max(5, [Math]::Min(60, $timeout)))
         $observerToken = '"' + (Join-Path $trustedRoot 'windows-vm-acceptance.ps1') + '"'
         do {
-            $task = Get-ScheduledTask -TaskName $name -ErrorAction Stop
+            $task = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
             $taskState = $task.State.ToString()
             if ($taskState -cne 'Ready') {
-                Stop-ScheduledTask -TaskName $name -ErrorAction Stop
+                Assert-DrVmRegisteredTask $name
+                Stop-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
             }
             $processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)
             if ($processes.Count -eq 0) {
@@ -71,11 +73,7 @@ function Stop-AcceptanceObserverTaskForRescue {
         if ($taskState -cne 'Ready' -or $ownedObserverProcesses.Count -ne 0) {
             throw 'Acceptance recovery timed out while stopping the original observer task.'
         }
-        Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction Stop
-        # An exact-name query reports an absent task as an error. Check a successful inventory instead.
-        if (Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskName -ieq $name }) {
-            throw 'Acceptance recovery could not prove the original observer task was removed.'
-        }
+        Remove-DrVmRegisteredTask -Name $name -Required -Quiescent
     }
 }
 function Test-AcceptanceRestoreSnapshot {

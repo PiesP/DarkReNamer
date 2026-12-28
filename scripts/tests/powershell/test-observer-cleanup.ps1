@@ -1068,6 +1068,50 @@ Invoke-DrTestPowerShellModuleScope -Kind controller -Action {
     $oldProgramData = $env:ProgramData
     $env:ProgramData = [IO.Path]::GetTempPath()
     try {
+        # Exercise the actual guest helpers with inert task and COM adapters.
+        $source = Get-DrTestCombinedPowerShellSource -Kind controller
+        $ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$null)
+        foreach ($helper in 'Assert-DrVmRegisteredTask','Remove-DrVmRegisteredTask') {
+            $functions = @($ast.FindAll({
+                param($node)
+                $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+                    $node.Name -ceq "global:$helper"
+            }, $true))
+            if ($functions.Count -ne 1) { throw "Missing task ownership helper $helper" }
+            . ([scriptblock]::Create($functions[0].Extent.Text.Replace('function global:', 'function ')))
+        }
+        $taskFixture = [pscustomobject]@{Xml = '<task />'; security = 'protected'}
+        $taskFixture | Add-Member ScriptMethod GetSecurityDescriptor {
+            param($flags)
+            if ($flags -ne 7) { throw 'Descriptor query weakened.' }
+            $this.security
+        }
+        $serviceFixture = [pscustomobject]@{}
+        $serviceFixture | Add-Member ScriptMethod Connect {}
+        $serviceFixture | Add-Member ScriptMethod GetFolder {
+            param($path)
+            if ($path -cne '\') { throw 'Wrong scheduler folder.' }
+            $this
+        }
+        $serviceFixture | Add-Member ScriptMethod GetTask {
+            param($leaf)
+            if ($leaf -cne $name) { throw 'Wrong task name.' }
+            $taskFixture
+        }
+        function New-Object {
+            param($ComObject, $ErrorAction)
+            if ($ComObject -cne 'Schedule.Service') { throw 'Unexpected COM object.' }
+            $serviceFixture
+        }
+        function Stop-ScheduledTask {
+            param($TaskName, $TaskPath, $ErrorAction)
+            if ($TaskName -cne $name -or $TaskPath -cne '\') { throw 'Unscoped task stop.' }
+            $probe.stopped++
+            if ($mode -ceq 'replaced-after-stop') { $taskFixture.Xml = 'replacement' }
+        }
+        function New-FixtureBinding {
+            [pscustomobject]@{name=$name;xml='<task />';security='protected'}
+        }
         # A remote script starts with Continue even when the host uses Stop.
         function Invoke-Command {
             [CmdletBinding()]
@@ -1083,7 +1127,8 @@ Invoke-DrTestPowerShellModuleScope -Kind controller -Action {
         }
         function Get-ScheduledTask {
             [CmdletBinding()]
-            param($TaskName)
+            param($TaskName, $TaskPath)
+            if ($TaskName -and $TaskPath -cne '\') { throw 'Unscoped task read.' }
             if (-not $probe.unregistered) {
                 if ($mode -ceq 'task-read-denied') {
                     Write-Error 'Task state access denied.' -Category PermissionDenied
@@ -1128,7 +1173,8 @@ Invoke-DrTestPowerShellModuleScope -Kind controller -Action {
         }
         function Start-Sleep { param($Milliseconds) }
         function Unregister-ScheduledTask {
-            param($TaskName, $Confirm, $ErrorAction)
+            param($TaskName, $TaskPath, $Confirm, $ErrorAction)
+            if ($TaskName -cne $name -or $TaskPath -cne '\' -or $Confirm) { throw 'Unscoped removal.' }
             $probe.unregistered = $true
         }
         $cases = @(
@@ -1146,6 +1192,7 @@ Invoke-DrTestPowerShellModuleScope -Kind controller -Action {
         foreach ($case in $cases) {
             $mode = $case.Mode
             $probe = [pscustomobject]@{ processReads = 0; unregistered = $false; removalChecks = 0 }
+            $global:DrVmTaskBinding = New-FixtureBinding
             $stop = {
                 Stop-AcceptanceObserverTaskForRescue -Session @{} -TaskName $name -TimeoutSeconds 5
             }
@@ -1156,7 +1203,33 @@ Invoke-DrTestPowerShellModuleScope -Kind controller -Action {
                 throw "Observer quiescence changed task state before proof in case $mode."
             }
         }
+        foreach ($mode in 'wrong-name','incomplete','changed-xml','changed-security','missing','replaced-after-stop','verified') {
+            $probe = [pscustomobject]@{ unregistered=$false;stopped=0;removalChecks=0 }
+            $global:DrVmTaskBinding = New-FixtureBinding
+            $taskFixture.Xml = '<task />'
+            $taskFixture.security = 'protected'
+            switch ($mode) {
+                'wrong-name' { $global:DrVmTaskBinding.name = "$name-other" }
+                'incomplete' { $global:DrVmTaskBinding.security = $null }
+                'missing' { $global:DrVmTaskBinding = $null }
+                'changed-xml' { $taskFixture.Xml = 'replacement' }
+                'changed-security' { $taskFixture.security = 'replaced' }
+            }
+            if ($mode -ceq 'verified') {
+                Remove-DrVmRegisteredTask -Name $name -Required
+                Remove-DrVmRegisteredTask -Name $name
+                if (!$probe.unregistered -or $probe.stopped -ne 1 -or $probe.removalChecks -ne 1 -or
+                    $null -ne $global:DrVmTaskBinding) { throw 'Task retirement was not idempotent.' }
+            } else {
+                $message = if ($mode -in 'wrong-name','incomplete','missing') { 'ownership record' } else { 'definition changed' }
+                Assert-Fails { Remove-DrVmRegisteredTask -Name $name -Required } $message
+                if ($probe.unregistered -or $probe.stopped -ne [int]($mode -eq 'replaced-after-stop')) {
+                    throw 'Task mutation crossed the ownership boundary.'
+                }
+            }
+        }
     } finally {
+        Remove-Variable -Name DrVmTaskBinding -Scope Global -ErrorAction SilentlyContinue
         $env:ProgramData = $oldProgramData
     }
 }
@@ -1167,12 +1240,12 @@ try {
     & {
         function Get-ScheduledTask {
             [CmdletBinding()]
-            param($TaskName)
+            param($TaskName, $TaskPath)
             [pscustomobject]@{ State = 'Ready' }
         }
         function Get-ScheduledTaskInfo {
             [CmdletBinding()]
-            param($TaskName)
+            param($TaskName, $TaskPath)
             $probe.reads++
             $result = if ($probe.reads -eq 1) { [uint32]7 } else { $terminalResult }
             [pscustomobject]@{ LastRunTime = [datetime]::new(101); LastTaskResult = $result }
@@ -1557,13 +1630,13 @@ try {
                 '{"version":"7.4.0","edition":"Core","effective_policy":"RemoteSigned"}'
             }
             function Get-ScheduledTask {
-                param($TaskName, $ErrorAction)
+                param($TaskName, $TaskPath, $ErrorAction)
                 if (-not $probe.registered) { return $null }
                 [pscustomobject]@{ State = $(if ($probe.polls -le 1) { 'Running' } else { 'Ready' }) }
             }
             function Get-ScheduledTaskInfo {
                 [CmdletBinding()]
-                param($TaskName)
+                param($TaskName, $TaskPath)
                 if (-not $probe.started) { return [pscustomobject]@{ LastRunTime = [datetime]::new(10); LastTaskResult = 0 } }
                 $probe.polls++
                 [pscustomobject]@{
@@ -1574,6 +1647,7 @@ try {
                     Write-Error 'Terminal task result access denied.' -Category PermissionDenied
                 }
             }
+            function Remove-DrVmRegisteredTask { param($Name) }
             function Register-DrVmTask {
                 param($TaskName, $UserSid, $SessionId, $GuestRoot, $RuntimeRoot, $ObserverPath, $ObserverSha256,
                     $BundleSourcePath, $BundleRecords, $InputManifestPath, $InputManifestSha256, $Execute,

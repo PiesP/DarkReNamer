@@ -817,7 +817,7 @@ try {
         $writeAt -lt 0 -or $readAt -le $writeAt -or
         $flowText.Contains('Start-ScheduledTask') -or
         -not $controllerAst.Extent.Text.Contains(
-            'Start-ScheduledTask -TaskName $name -ErrorAction Stop') -or
+            'Start-ScheduledTask -TaskName $name -TaskPath ''\'' -ErrorAction Stop') -or
         -not $controllerAst.Extent.Text.Contains(
             'Registered runtime executable differs from the verified trusted copy.')) {
         throw 'Runtime baseline receipt no longer follows the original owned start.'

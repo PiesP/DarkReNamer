@@ -3,7 +3,9 @@
 
 use std::env;
 use std::ffi::{OsStr, OsString};
+use std::fmt::{self, Write as _};
 use std::fs;
+use std::io::{self, Read as _, Write as _};
 use std::path::Path;
 use std::process::{self, Command, Stdio};
 
@@ -41,7 +43,9 @@ impl Profile {
 #[derive(Clone, Copy)]
 enum TestBuild {
     Workspace,
-    Library(Profile),
+    Focused(Profile),
+    RuntimeModel,
+    RefreshProfile,
     Backend,
 }
 
@@ -49,10 +53,10 @@ impl TestBuild {
     fn parse(selector: &OsStr) -> Result<Self, String> {
         match selector.to_str() {
             Some("workspace") => Ok(Self::Workspace),
-            Some("focused-debug") => Ok(Self::Library(Profile::Debug)),
-            Some("focused-release" | "runtime-model" | "refresh-profile") => {
-                Ok(Self::Library(Profile::Release))
-            }
+            Some("focused-debug") => Ok(Self::Focused(Profile::Debug)),
+            Some("focused-release") => Ok(Self::Focused(Profile::Release)),
+            Some("runtime-model") => Ok(Self::RuntimeModel),
+            Some("refresh-profile") => Ok(Self::RefreshProfile),
             Some("virtual-execution") => Ok(Self::Backend),
             _ => Err("Unknown Windows build test selector.".into()),
         }
@@ -61,8 +65,8 @@ impl TestBuild {
     fn profile(self) -> Profile {
         match self {
             Self::Workspace => Profile::Debug,
-            Self::Library(profile) => profile,
-            Self::Backend => Profile::Release,
+            Self::Focused(profile) => profile,
+            Self::RuntimeModel | Self::RefreshProfile | Self::Backend => Profile::Release,
         }
     }
 
@@ -73,7 +77,9 @@ impl TestBuild {
         }
         match self {
             Self::Workspace => args.extend(["--workspace", "--all-targets"]),
-            Self::Library(_) => args.extend(["-p", "darknamer-app", "--lib"]),
+            Self::Focused(_) | Self::RuntimeModel | Self::RefreshProfile => {
+                args.extend(["-p", "darknamer-app", "--lib"])
+            }
             Self::Backend => {
                 args.extend(["-p", "darknamer-app", "--test", "rename_windows_backend"])
             }
@@ -91,10 +97,7 @@ impl TestBuild {
 }
 
 fn valid_sha(value: &str) -> bool {
-    value.len() == 40
-        && value
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    value.len() == 40 && lowercase_hex(value)
 }
 
 fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
@@ -215,11 +218,357 @@ fn cargo(repo: &Path, target: &Path, args: &[&str]) -> Result<(), String> {
     }
 }
 
+fn lowercase_hex(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn digest(value: &str) -> bool {
+    value.len() == 64 && lowercase_hex(value)
+}
+
+fn executable_leaf(value: &str) -> bool {
+    (5..=160).contains(&value.len())
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+        && value[value.len() - 4..].eq_ignore_ascii_case(".exe")
+}
+
+fn diagnostic_token(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_:-".contains(&byte))
+}
+
+fn decimal(value: &str) -> Result<u32, String> {
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|parsed| parsed.to_string() == value)
+        .ok_or_else(|| "Noncanonical integer in Windows build receipt.".into())
+}
+
+// Free text travels as hexadecimal UTF-16BE. The JSON format escapes every
+// non-ASCII code unit, including supplementary pairs and lone surrogates.
+struct ReceiptText<'a>(&'a str);
+
+impl<'a> ReceiptText<'a> {
+    fn parse(value: &'a str) -> Result<Self, String> {
+        if value.len().is_multiple_of(4) && lowercase_hex(value) {
+            Ok(Self(value))
+        } else {
+            Err("Invalid encoded text in Windows build receipt.".into())
+        }
+    }
+}
+
+impl fmt::Display for ReceiptText<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("\"")?;
+        for start in (0..self.0.len()).step_by(4) {
+            let unit = u16::from_str_radix(&self.0[start..start + 4], 16).unwrap();
+            match unit {
+                8 => out.write_str("\\b")?,
+                9 => out.write_str("\\t")?,
+                10 => out.write_str("\\n")?,
+                12 => out.write_str("\\f")?,
+                13 => out.write_str("\\r")?,
+                34 => out.write_str("\\\"")?,
+                92 => out.write_str("\\\\")?,
+                0x20..=0x7e => out.write_char(char::from(u8::try_from(unit).unwrap()))?,
+                _ => write!(out, "\\u{unit:04x}")?,
+            }
+        }
+        out.write_str("\"")
+    }
+}
+
+fn receipt_fields<const N: usize>(line: &str) -> Result<[&str; N], String> {
+    line.split('\t')
+        .collect::<Vec<_>>()
+        .try_into()
+        .map_err(|_| "Unexpected field count in Windows build receipt row.".into())
+}
+
+fn manifest_diagnostic(out: &mut String, build: TestBuild, fields: &[&str]) -> Result<(), String> {
+    if fields.iter().any(|value| !diagnostic_token(value)) {
+        return Err("Invalid Windows build diagnostic field.".into());
+    }
+    let profile = build.profile().name();
+    match (build, fields) {
+        (TestBuild::Workspace, []) => return Ok(()),
+        (TestBuild::RuntimeModel, [name, scope]) => write!(
+            out,
+            r#",
+  "diagnostic": {{
+    "kind": "runtime-model-baseline",
+    "test_profile": "{profile}",
+    "test_name": "{name}",
+    "scope": "{scope}",
+    "schema_version": 1,
+    "records": 183"#
+        )
+        .unwrap(),
+        (TestBuild::RefreshProfile, [name, version, first, second]) => {
+            let version = decimal(version)?;
+            write!(
+                out,
+                r#",
+  "diagnostic": {{
+    "kind": "profile-refresh-stages",
+    "test_profile": "{profile}",
+    "test_name": "{name}",
+    "record_schema_version": {version},
+    "orders": [
+      "{first}",
+      "{second}"
+    ]"#
+            )
+            .unwrap();
+        }
+        (TestBuild::Focused(_), [kind @ ("icon" | "refresh"), filter, cases @ ..])
+            if matches!(cases.len(), 1 | 4) =>
+        {
+            write!(
+                out,
+                r#",
+  "diagnostic": {{
+    "kind": "focused-{kind}-tests",
+    "test_profile": "{profile}",
+    "test_filter": "{filter}","#
+            )
+            .unwrap();
+            if let [case] = cases {
+                write!(out, "\n    \"test_name\": \"{filter}{case}\"").unwrap();
+            } else {
+                out.push_str("\n    \"test_names\": [");
+                for (index, case) in cases.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    write!(out, "\n      \"{filter}{case}\"").unwrap();
+                }
+                out.push_str("\n    ]");
+            }
+        }
+        (TestBuild::Backend, [name, count, iteration]) => {
+            let count = decimal(count)?;
+            let iteration = decimal(iteration)?;
+            if !matches!(count, 100 | 1000 | 10000) || iteration > 5 {
+                return Err("Invalid Windows build virtual execution selection.".into());
+            }
+            write!(
+                out,
+                r#",
+  "diagnostic": {{
+    "kind": "virtual-execution",
+    "test_profile": "{profile}",
+    "test_name": "{name}",
+    "count": {count},
+    "iteration": {iteration},
+    "media": "virtual",
+    "evidence_class": "virtual-execution",
+    "scope": "vm-durable",
+    "variant": "baseline",
+    "topology": "same-parent""#
+            )
+            .unwrap();
+        }
+        _ => return Err("Unexpected Windows build diagnostic selection.".into()),
+    }
+    out.push_str("\n  }");
+    Ok(())
+}
+
+fn manifest_json(build: TestBuild, fields: &[&str], rows: &str) -> Result<String, String> {
+    let [source, lock, application, runner, options @ ..] = fields else {
+        return Err("Missing Windows build manifest identity.".into());
+    };
+    if !valid_sha(source)
+        || ![lock, application, runner]
+            .into_iter()
+            .all(|value| digest(value))
+    {
+        return Err("Invalid Windows build manifest identity.".into());
+    }
+    let mut out = format!(
+        r#"{{
+  "schema_version": 1,
+  "source_sha": "{source}",
+  "source_state": "clean",
+  "target": "{TARGET}",
+  "cargo_lock_sha256": "{lock}",
+  "test_binaries": ["#
+    );
+    let mut previous = "";
+    for line in rows.split('\n') {
+        let [name, file, sha] = receipt_fields(line)?;
+        if !executable_leaf(file) || !digest(sha) || file <= previous {
+            return Err("Invalid or unordered Windows build test binary.".into());
+        }
+        let name = ReceiptText::parse(name)?;
+        if !previous.is_empty() {
+            out.push(',');
+        }
+        write!(
+            out,
+            r#"
+    {{
+      "name": {name},
+      "file": "{file}",
+      "sha256": "{sha}"
+    }}"#
+        )
+        .unwrap();
+        previous = file;
+    }
+    write!(
+        out,
+        r#"
+  ],
+  "application": {{
+    "file": "DarkReNamer.exe",
+    "sha256": "{application}"
+  }},
+  "runner": {{
+    "file": "windows-vm-guest.ps1",
+    "sha256": "{runner}"
+  }}"#
+    )
+    .unwrap();
+    manifest_diagnostic(&mut out, build, options)?;
+    out.push_str("\n}");
+    Ok(out)
+}
+
+fn guid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn symbols_json(build: TestBuild, fields: &[&str], rows: &str) -> Result<String, String> {
+    let [source, lock, toolchain, script, manifest] = fields else {
+        return Err("Unexpected Windows build symbols identity fields.".into());
+    };
+    if !valid_sha(source)
+        || ![lock, toolchain, script, manifest]
+            .into_iter()
+            .all(|value| digest(value))
+    {
+        return Err("Invalid Windows build symbols identity.".into());
+    }
+    let profile = build.profile().name();
+    let mut out = format!(
+        r#"{{
+  "schema_version": 1,
+  "source_sha": "{source}",
+  "source_state": "clean",
+  "build_kind": "cargo-xwin-source-built",
+  "target": "{TARGET}",
+  "application_profile": "release",
+  "test_profile": "{profile}",
+  "cargo_lock_sha256": "{lock}",
+  "rust_toolchain_sha256": "{toolchain}",
+  "measurement_script_sha256": "{script}",
+  "bundle_manifest_sha256": "{manifest}",
+  "binaries": ["#
+    );
+    let mut previous = "";
+    for line in rows.split('\n') {
+        let [role, exe, pdb, measurement, exe_sha, pdb_sha, identity, age] = receipt_fields(line)?;
+        let valid_role = if previous.is_empty() {
+            role == "application"
+        } else {
+            role > previous && role.strip_prefix("test:").is_some_and(executable_leaf)
+        };
+        if !valid_role
+            || [exe, pdb, measurement].contains(&"")
+            || !digest(exe_sha)
+            || !digest(pdb_sha)
+            || !guid(identity)
+        {
+            return Err("Invalid or unordered Windows build symbol identity.".into());
+        }
+        let exe = ReceiptText::parse(exe)?;
+        let pdb = ReceiptText::parse(pdb)?;
+        let measurement = ReceiptText::parse(measurement)?;
+        let age = decimal(age)?;
+        if !previous.is_empty() {
+            out.push(',');
+        }
+        write!(
+            out,
+            r#"
+    {{
+      "role": "{role}",
+      "exe": {exe},
+      "pdb": {pdb},
+      "measurement": {measurement},
+      "executable_sha256": "{exe_sha}",
+      "pdb_sha256": "{pdb_sha}",
+      "codeview_guid": "{identity}",
+      "codeview_age": {age}
+    }}"#
+        )
+        .unwrap();
+        previous = role;
+    }
+    if previous == "application" {
+        return Err("Windows build symbols receipt has no test binaries.".into());
+    }
+    out.push_str("\n  ]\n}\n");
+    Ok(out)
+}
+
+fn receipt(phase: &str, selector: &OsStr, fields: &[OsString]) -> Result<(), String> {
+    let build = TestBuild::parse(selector)?;
+    let fields: Vec<_> = fields
+        .iter()
+        .map(|value| {
+            value
+                .to_str()
+                .ok_or("Windows build receipt fields must be UTF-8.")
+        })
+        .collect::<Result<_, _>>()?;
+    // All inputs are generated by the authenticated host. Limit even a
+    // malformed invocation before expanding escaped UTF-16 in the receipt.
+    const MAX_RECEIPT_INPUT: u64 = 16 * 1024 * 1024;
+    let mut rows = String::new();
+    io::stdin()
+        .take(MAX_RECEIPT_INPUT + 1)
+        .read_to_string(&mut rows)
+        .map_err(|error| format!("Could not read Windows build receipt rows: {error}"))?;
+    if rows.len() as u64 > MAX_RECEIPT_INPUT {
+        return Err("Windows build receipt exceeds its input limit.".into());
+    }
+    let json = if phase == "bundle-manifest" {
+        manifest_json(build, &fields, &rows)?
+    } else {
+        symbols_json(build, &fields, &rows)?
+    };
+    io::stdout()
+        .write_all(json.as_bytes())
+        .map_err(|error| format!("Could not write Windows build receipt: {error}"))
+}
+
 fn run(args: &[OsString]) -> Result<(), String> {
-    let [phase, repo, rest @ ..] = args else {
+    let [phase, subject, rest @ ..] = args else {
         return Err("Missing Windows build phase or repository.".into());
     };
-    let repo = Path::new(repo);
+    if let Some(phase @ ("bundle-manifest" | "private-symbols")) = phase.to_str() {
+        return receipt(phase, subject, rest);
+    }
+    let repo = Path::new(subject);
     match (phase.to_str(), rest) {
         (Some("source"), [selector]) => source(repo, TestBuild::parse(selector)?),
         (Some(phase @ ("check-build" | "check-bundle" | "check-symbols")), [sha]) => {
