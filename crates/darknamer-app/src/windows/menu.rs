@@ -269,7 +269,7 @@ pub(super) fn create_message_font(dpi: u32) -> HFONT {
     create_message_font_at_scale(dpi, query_system_text_scale_factor())
 }
 
-fn create_message_font_at_scale(dpi: u32, text_scale_factor: f64) -> HFONT {
+pub(super) fn create_message_font_at_scale(dpi: u32, text_scale_factor: f64) -> HFONT {
     let Some(metrics) = nonclient_metrics(dpi) else {
         return null_mut();
     };

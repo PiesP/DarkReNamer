@@ -1092,10 +1092,16 @@ pub(crate) fn calculate_blank_list_body_rect(
     })
 }
 
+#[cfg(any(windows, test))]
+pub(crate) const MIN_PROMPT_CONTENT_WIDTH_DIP: i32 = 356;
+
 /// Message-font measurements used by the native prompt layout.
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct PromptFontMetrics {
+    pub(crate) button_text_width: i32,
+    pub(crate) choice_text_width: i32,
+    pub(crate) preview_min_width: i32,
     pub(crate) title_width: i32,
     pub(crate) title_height: i32,
     pub(crate) label_width: i32,
@@ -1131,6 +1137,26 @@ pub(crate) struct PromptLayout {
     pub(crate) cancel: LayoutRect,
 }
 
+#[cfg(any(windows, test))]
+impl PromptLayout {
+    /// Reserve extra lines only from spare work area. Keep fields and both
+    /// footer buttons intact even when the complete message cannot fit.
+    pub(crate) fn reserve_preview_height(&mut self, required: i32, maximum_height: i32) {
+        let Some(preview) = &mut self.preview else {
+            return;
+        };
+        let growth = required
+            .saturating_sub(preview.height)
+            .min(maximum_height.saturating_sub(self.client.height))
+            .max(0);
+        preview.height = preview.height.saturating_add(growth);
+        self.separator.y = self.separator.y.saturating_add(growth);
+        self.ok.y = self.ok.y.saturating_add(growth);
+        self.cancel.y = self.cancel.y.saturating_add(growth);
+        self.client.height = self.client.height.saturating_add(growth);
+    }
+}
+
 /// Calculates a message-font-aware prompt layout for the active field combination.
 #[cfg(any(windows, test))]
 #[must_use]
@@ -1144,19 +1170,41 @@ pub(crate) fn calculate_prompt_layout(
     let maximum_height = maximum_client.height.max(1);
     let desired_padding = scale_dip(12, dpi);
     let desired_gap = scale_dip(8, dpi);
-    let minimum_content_width = scale_dip(356, dpi);
+    let minimum_content_width = scale_dip(MIN_PROMPT_CONTENT_WIDTH_DIP, dpi);
     let desired_label_width = measured
         .label_width
         .max(0)
         .saturating_add(scale_dip(8, dpi))
         .max(scale_dip(70, dpi));
-    let desired_edit_width = scale_dip(275, dpi);
+    // Keep the native dropdown arrow and the selected text clear of each other.
+    let desired_edit_width = scale_dip(275, dpi).max(if fields.choice {
+        measured
+            .choice_text_width
+            .saturating_add(scale_dip(32, dpi))
+    } else {
+        0
+    });
+    let desired_button_width = scale_dip(75, dpi).max(
+        measured
+            .button_text_width
+            .saturating_add(scale_dip(12, dpi)),
+    );
     let desired_field_width = desired_edit_width
         .saturating_add(desired_gap)
         .saturating_add(desired_label_width);
     // Leave enough room for the measured label before the one-third cap
     // below is applied, even when the edit would otherwise need less space.
     let desired_content_width = minimum_content_width
+        .max(if fields.preview {
+            measured.preview_min_width
+        } else {
+            0
+        })
+        .max(
+            desired_button_width
+                .saturating_mul(2)
+                .saturating_add(desired_gap),
+        )
         .max(
             desired_label_width
                 .saturating_mul(3)
@@ -1294,7 +1342,7 @@ pub(crate) fn calculate_prompt_layout(
     let button_height = next_height();
     let button_gap = horizontal_gap.min(content_width.saturating_sub(2) / 3);
     let available_for_buttons = content_width.saturating_sub(button_gap);
-    let button_width = scale_dip(75, dpi).min(available_for_buttons / 2);
+    let button_width = desired_button_width.min(available_for_buttons / 2);
     let cancel = LayoutRect {
         x: client_width
             .saturating_sub(horizontal_padding)

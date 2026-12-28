@@ -4921,6 +4921,7 @@ mod tests {
                 label_width: 44,
                 label_height: 18,
                 line_height: 18,
+                ..PromptFontMetrics::default()
             },
             PromptFields {
                 value_one: false,
@@ -4943,6 +4944,7 @@ mod tests {
                 label_width: 96,
                 label_height: 30,
                 line_height: 30,
+                ..PromptFontMetrics::default()
             },
             PromptFields {
                 value_one: true,
@@ -5001,6 +5003,7 @@ mod tests {
                 label_width: 400,
                 label_height: 144,
                 line_height: 72,
+                ..PromptFontMetrics::default()
             },
             PromptFields {
                 value_one: true,
@@ -5036,6 +5039,138 @@ mod tests {
     }
 
     #[test]
+    fn enlarged_prompt_reserves_localized_choices_actions_and_preview() {
+        for dpi in [96, 120, 144, 168, 192] {
+            let dip = |value| scale_dip(value, dpi);
+            let measured = PromptFontMetrics {
+                label_width: dip(192),
+                label_height: dip(37),
+                line_height: dip(37),
+                choice_text_width: dip(490),
+                button_text_width: dip(135),
+                preview_min_width: dip(801),
+                ..Default::default()
+            };
+            let maximum = LayoutRect {
+                width: dip(1200),
+                height: dip(900),
+                ..Default::default()
+            };
+            for fields in [
+                PromptFields {
+                    choice: true,
+                    ..Default::default()
+                },
+                PromptFields {
+                    value_one: true,
+                    value_two: true,
+                    choice: true,
+                    preview: true,
+                },
+            ] {
+                let layout = calculate_prompt_layout(dpi, measured, fields, maximum);
+                assert!(
+                    layout
+                        .choice
+                        .is_some_and(|r| r.width >= measured.choice_text_width + dip(32))
+                );
+                assert!(
+                    layout
+                        .choice_label
+                        .is_some_and(|r| r.width >= measured.label_width)
+                );
+                assert_eq!(layout.ok.width, layout.cancel.width);
+                assert_eq!(layout.cancel.width, measured.button_text_width + dip(12));
+                assert!(layout.ok.right() < layout.cancel.x);
+                assert!(layout.cancel.right() <= layout.client.width);
+                if fields.preview {
+                    assert!(
+                        layout
+                            .preview
+                            .is_some_and(|r| r.width + 2 * dip(6) >= measured.preview_min_width)
+                    );
+                } else {
+                    assert!(layout.title.width < measured.preview_min_width);
+                }
+            }
+            let tight = LayoutRect {
+                width: dip(380),
+                height: dip(280),
+                ..Default::default()
+            };
+            let bounded = calculate_prompt_layout(
+                dpi,
+                measured,
+                PromptFields {
+                    choice: true,
+                    ..Default::default()
+                },
+                tight,
+            );
+            assert!(bounded.client.width <= tight.width);
+            assert!(bounded.choice.is_some_and(|r| r.right() <= tight.width));
+            assert!(bounded.ok.right() < bounded.cancel.x);
+            assert!(bounded.cancel.right() <= tight.width);
+        }
+    }
+
+    #[test]
+    fn wrapped_preview_errors_use_only_spare_height_without_moving_fields() {
+        let bounds = LayoutRect {
+            width: 780,
+            height: 640,
+            ..Default::default()
+        };
+        let fields = PromptFields {
+            value_one: true,
+            value_two: true,
+            choice: true,
+            preview: true,
+        };
+        let base = calculate_prompt_layout(96, PromptFontMetrics::default(), fields, bounds);
+        let old = base.preview.unwrap_or_default();
+        for (required, available, extra) in [
+            (0, 640, 0),
+            (old.height + 40, 640, 40),
+            (i32::MAX, base.client.height + 15, 15),
+            (i32::MAX, base.client.height, 0),
+        ] {
+            let mut layout = base;
+            layout.reserve_preview_height(required, available);
+            assert_eq!(layout.client.height, base.client.height + extra);
+            assert_eq!(layout.edit_one, base.edit_one);
+            assert_eq!(layout.edit_two, base.edit_two);
+            assert_eq!(layout.choice, base.choice);
+            assert_eq!(
+                layout.preview,
+                Some(LayoutRect {
+                    height: old.height + extra,
+                    ..old
+                })
+            );
+            assert_eq!(layout.separator.y, base.separator.y + extra);
+            assert_eq!(layout.ok.y, base.ok.y + extra);
+            assert_eq!(layout.cancel.y, base.cancel.y + extra);
+            assert!(layout.cancel.bottom() <= layout.client.height);
+            let once = layout;
+            layout.reserve_preview_height(required, available);
+            assert_eq!(layout, once);
+        }
+        let mut sort = calculate_prompt_layout(
+            96,
+            PromptFontMetrics::default(),
+            PromptFields {
+                choice: true,
+                ..Default::default()
+            },
+            bounds,
+        );
+        let unchanged = sort;
+        sort.reserve_preview_height(i32::MAX, 640);
+        assert_eq!(sort, unchanged);
+    }
+
+    #[test]
     fn prompt_layout_preserves_all_field_combinations_and_height_remainders() {
         let measured = PromptFontMetrics {
             title_width: 120,
@@ -5043,6 +5178,7 @@ mod tests {
             label_width: 44,
             label_height: 18,
             line_height: 18,
+            ..PromptFontMetrics::default()
         };
         let rect = |x, y, width, height| LayoutRect {
             x,
@@ -5206,6 +5342,7 @@ mod tests {
             label_width: 96,
             label_height: 30,
             line_height: 30,
+            ..PromptFontMetrics::default()
         };
         let fields = PromptFields {
             value_one: true,
@@ -5286,6 +5423,7 @@ mod tests {
             label_width: -1,
             label_height: -1,
             line_height: -1,
+            ..PromptFontMetrics::default()
         };
         let clamped = calculate_prompt_layout(
             96,
@@ -5303,6 +5441,7 @@ mod tests {
             label_width: i32::MAX,
             label_height: i32::MAX,
             line_height: i32::MAX,
+            ..PromptFontMetrics::default()
         };
         assert_eq!(
             calculate_prompt_layout(u32::MAX, saturated, fields, rect(0, 0, 380, 84)),
@@ -5332,6 +5471,7 @@ mod tests {
             label_width: 64,
             label_height: 20,
             line_height: 20,
+            ..PromptFontMetrics::default()
         };
         let fields = PromptFields {
             value_one: true,
