@@ -647,7 +647,7 @@
       "bundle": "ui-context-scenarios.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "a40ca6c611a7b7e2e937c3f5a8108c94cfe5d9cd0620d1f9e1ba84f129ec8203",
+      "sha256": "8ae736d6f559cb31291f1da29ed4d04603a582521baca3e5d9431397a97ec764",
       "dependencies": []
     },
     {

@@ -1025,7 +1025,7 @@ function Assert-ObserverAppearanceColumnPreference {
     if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
         $item.Length -ne $ExpectedBytes.Length) { throw 'Appearance column preference changed.' }
     $actual = [IO.File]::ReadAllBytes($item.FullName)
-    if (-not [Linq.Enumerable]::SequenceEqual[byte]($actual, $ExpectedBytes)) {
+    if (-not [Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($actual, $ExpectedBytes)) {
         throw 'Appearance column preference changed.'
     }
     Get-LowerSha256 -Path $item.FullName
