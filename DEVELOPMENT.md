@@ -375,11 +375,7 @@ applies to hosted jobs. Independently prepared VMs and hosts require their own
 interpreter readback.
 
 Each hosted Python job runs `scripts/check-python-runtime.py` before its tools.
-The documentation classifier selects an explicit version in the workflow, then
-extracts both the runtime check and classification policy from the protected
-base. Its runtime identity stays step-local. Missing trusted inputs or failed
-verification select full checks. The other hosted Python jobs select the
-matching exact release from `.python-version`.
+The hosted Python jobs select the exact release from `.python-version`.
 The JSON log records the executable, full version, build/compiler and OpenSSL,
 GIL and JIT state, and verifies the exact selected executable and patch. The
 selected absolute path is then carried as `DARKRENAMER_PYTHON`; the tooling
@@ -411,7 +407,20 @@ interpreter explicitly with the documented `-I` commands and record its identity
 ### Documentation-only CI routing
 
 The [protected CI workflow](.github/workflows/ci.yaml) uses the document list
-and comparison rules in [the classifier](scripts/classify-ci-docs.py).
+and comparison rules in [the classifier](scripts/classify_ci_docs.rs).
+The Ubuntu classifier needs Git, GNU coreutils and rustup. It reads the Rust
+source from the protected base and compiles it in a private runner directory
+with the explicit `POLICY_RUST` version. Keep this pin aligned with
+`rust-toolchain.toml` when upgrading Rust. The proposed checkout supplies
+neither the compiler selection nor its build configuration. Each Git query
+in the classifier has a 30-second timeout. Missing base source, a wrong
+compiler, failed execution or any output other than the exact bytes `true`
+selects full verification. This also applies to the first rollout from a
+base without the Rust classifier.
+
+The raw diff tests compile directly with `rustc --edition=2024 --test`.
+The Python history fixtures execute the actual workflow shell steps.
+
 The [tooling registry](config/tooling-tests.json) provides the
 `ci-docs-classifier` test selection. Reassess build, runtime, release and
 evidence consumers before expanding the list or adding a reader for a file on
@@ -421,7 +430,7 @@ On the documentation path, `pr-gate/quality` still checks the Rust-only source
 and tracked-document inventory. `pr-gate/security` still validates its pinned
 tools and checks fresh advisories and dependency policy. `pr-gate/unit` and
 `pr-gate/windows` report successful steps that state the omitted tests are not
-required for this change; quality also states why Rust, Clippy, and tooling
+required for this change; quality also states why workspace builds, Clippy and tooling
 were omitted. A green no-op is not evidence that those tests ran. If
 classification fails, all three dependent gates run their original full
 commands. A canceled workflow is not a completed validation result. The

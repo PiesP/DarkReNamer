@@ -1,24 +1,21 @@
 #!/usr/bin/env python3
 """Real Git history and workflow bootstrap fixtures for documentation CI routing."""
 
-import importlib.util
 import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 
 from tooling_test_paths import REPOSITORY_ROOT
 
 
-CLASSIFIER = REPOSITORY_ROOT / "scripts" / "classify-ci-docs.py"
+CLASSIFIER = REPOSITORY_ROOT / "scripts" / "classify_ci_docs.rs"
 WORKFLOW = REPOSITORY_ROOT / ".github" / "workflows" / "ci.yaml"
-SPEC = importlib.util.spec_from_file_location("ci_docs_classifier", CLASSIFIER)
-assert SPEC is not None and SPEC.loader is not None
-CLASSIFY = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(CLASSIFY)
+PIN = re.search(r"(?m)^          POLICY_RUST: '([0-9.]+)'$", WORKFLOW.read_text(encoding="utf-8"))
+assert PIN is not None
+CHANNEL = PIN.group(1)
 
 
 def workflow_run_block(step_name: str, source: str | None = None) -> str:
@@ -44,27 +41,12 @@ def git(root: Path, *args: str, env: dict[str, str]) -> str:
 
 class RawDiffTests(unittest.TestCase):
     def test_exact_ordinary_modification_only(self) -> None:
-        header = b":" + b"100644 100644 " + b"0" * 40 + b" " + b"1" * 40 + b" M\0"
-        self.assertTrue(CLASSIFY.allowed_raw_diff(header + b"docs/USER-GUIDE.md\0"))
-        for path in (
-            b"README.md", b"DEVELOPMENT.md", b"DISTRIBUTION.md",
-            b"SAFETY.md", b"config/tracked-documents.txt",
-            b"docs/other.md", b"docs/space name.md",
-            "docs/유니코드.md".encode(), b"docs/new\nline.md", b"-option.md",
-        ):
-            with self.subTest(path=path):
-                self.assertFalse(CLASSIFY.allowed_raw_diff(header + path + b"\0"))
-        for raw in (
-            b"", header, header + b"docs/USER-GUIDE.md",
-            header + b"docs/USER-GUIDE.md\0extra\0",
-            header + b"docs/USER-GUIDE.md\0" * 2,
-            header.replace(b"100644", b"100755", 1) + b"docs/USER-GUIDE.md\0",
-            header.replace(b" M\0", b" A\0") + b"docs/USER-GUIDE.md\0",
-            header.replace(b" M\0", b" R100\0") + b"docs/USER-GUIDE.md\0",
-            header.replace(b"0" * 40, b"z" * 40, 1) + b"docs/USER-GUIDE.md\0",
-        ):
-            with self.subTest(raw=raw):
-                self.assertFalse(CLASSIFY.allowed_raw_diff(raw))
+        with tempfile.TemporaryDirectory(prefix="docs-raw-") as folder:
+            binary = Path(folder) / "raw-tests"
+            subprocess.run(("rustc", "--edition=2024", "--test", str(CLASSIFIER),
+                            "-o", str(binary)), cwd=REPOSITORY_ROOT, check=True)
+            result = subprocess.check_output((str(binary),), text=True)
+            self.assertIn("only_distinct_regular_modifications_are_admitted ... ok", result)
 
 
 class GitHistoryTests(unittest.TestCase):
@@ -90,16 +72,7 @@ class GitHistoryTests(unittest.TestCase):
         (self.root / "scripts").mkdir()
         (self.root / "docs").mkdir()
         (self.root / "scripts" / CLASSIFIER.name).write_bytes(CLASSIFIER.read_bytes())
-        # The fixture checks bootstrap ordering/identity, not the host's patch
-        # version. Hosted jobs execute the actual protected runtime verifier.
-        (self.root / "scripts" / "check-python-runtime.py").write_text(
-            "import os, sys\n"
-            "assert sys.flags.isolated\n"
-            "assert os.path.samefile(sys.executable, os.environ['DARKRENAMER_PYTHON'])\n"
-            "assert os.environ['PYTHON_JIT'] == '0'\n"
-            "assert sys.argv[1:] == ['--exact', '3.15.3']\n"
-        )
-        (self.root / ".python-version").write_text("3.15.3\n")
+        (self.root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "invalid"\n')
         (self.root / "docs" / "USER-GUIDE.md").write_text("initial\n")
         (self.root / "README.md").write_text("initial\n")
         self.base = self.commit()
@@ -147,8 +120,7 @@ class GitHistoryTests(unittest.TestCase):
         target.write_text(content, encoding="utf-8")
         return self.commit()
 
-    def decide(self, event: str, head: str, before: str = "",
-               python: str = sys.executable) -> str:
+    def decide(self, event: str, head: str, before: str = "") -> str:
         output = Path(self.temporary.name) / "output"
         output.write_text("")
         environment = Path(self.temporary.name) / "environment"
@@ -156,11 +128,10 @@ class GitHistoryTests(unittest.TestCase):
         env = dict(self.git_env, EVENT_NAME=event, EVENT_SHA=head,
                    EVENT_BEFORE=before, RUNNER_TEMP=self.temporary.name,
                    GITHUB_OUTPUT=str(output), GITHUB_ENV=str(environment),
-                   DARKRENAMER_PYTHON=python, PYTHON_JIT="0")
+                   POLICY_RUST=CHANNEL)
         source = WORKFLOW.read_text(encoding="utf-8")
         classifier = source.split("  classify:\n", 1)[1].split("\n  quality:", 1)[0]
         # Run every shell step, including any bootstrap before classification.
-        # setup-python itself is hosted; its selected path is supplied above.
         for step in re.split(r"(?m)(?=^      - name: )", classifier):
             if "\n        run: |\n" not in step:
                 continue
@@ -186,26 +157,27 @@ class GitHistoryTests(unittest.TestCase):
                 self.assertEqual(self.decide(event, head, self.base), "docs_only=false")
                 self.assertFalse(sentinel.exists(), "proposed bootstrap helper ran")
 
-    def test_missing_or_failing_trusted_runtime_never_selects_docs(self) -> None:
-        for source in (None, "raise RuntimeError('fixture bootstrap failure')\n"):
-            with self.subTest(source=source):
-                self.reset_to_base()
-                runtime = self.root / "scripts" / "check-python-runtime.py"
-                if source is None:
-                    runtime.unlink()
-                else:
-                    runtime.write_text(source)
-                base = self.commit()
-                self.git("push", "origin", "master")
-                head = self.edit("docs/USER-GUIDE.md", "changed\n")
-                self.assertEqual(self.decide("pull_request", head), "docs_only=false")
-                self.git("push", "--force", "origin", f"{self.base}:master")
-
-    def test_unavailable_interpreter_never_selects_docs(self) -> None:
+    def test_missing_or_failing_trusted_compiler_never_selects_docs(self) -> None:
         head = self.edit("docs/USER-GUIDE.md", "changed\n")
-        self.assertEqual(self.decide("pull_request", head,
-                                    python=str(self.root / "missing-python")),
-                         "docs_only=false")
+        tools = Path(self.temporary.name) / "tools"
+        tools.mkdir()
+        self.git_env["PATH"] = str(tools) + os.pathsep + self.git_env["PATH"]
+        stub = tools / "rustup"
+        for command in ("exit 127", "exit 1", "echo 'rustc 0.0.0 (wrong)'"):
+            with self.subTest(command=command):
+                stub.write_text(
+                    '#!/bin/sh\n'
+                    'if [ "$2" != "--install" ]; then touch "$RUNNER_TEMP/compiled"; exit 1; fi\n'
+                    + command + "\n"
+                )
+                stub.chmod(0o700)
+                self.assertEqual(self.decide("pull_request", head), "docs_only=false")
+                self.assertFalse((tools.parent / "compiled").exists())
+
+    def test_invalid_trusted_source_never_selects_docs(self) -> None:
+        base = self.edit("scripts/classify_ci_docs.rs", "cannot compile\n")
+        head = self.edit("docs/USER-GUIDE.md", "changed\n")
+        self.assertEqual(self.decide("push", head, base), "docs_only=false")
 
     def test_allowed_document_multicommit_and_trusted_merge_group(self) -> None:
         head = self.edit("docs/USER-GUIDE.md", "first\n")
@@ -276,7 +248,7 @@ class GitHistoryTests(unittest.TestCase):
         )
 
     def test_untrusted_policy_in_earlier_queue_entry_cannot_select_docs(self) -> None:
-        head = self.edit("scripts/classify-ci-docs.py", "print('true')\n")
+        head = self.edit("scripts/classify_ci_docs.rs", 'fn main() { print!("true"); }')
         head = self.edit("docs/USER-GUIDE.md", "later queue entry\n")
         self.assertEqual(self.decide("merge_group", head), "docs_only=false")
 
@@ -302,11 +274,11 @@ class GitHistoryTests(unittest.TestCase):
         self.assertEqual(self.decide("push", head, prior), "docs_only=false")
 
     def test_malformed_trusted_results_never_select_docs(self) -> None:
-        for source in ("print('TRUE')\n", "print('true')\n",
-                       "print('true extra')\n", "pass\n",
-                       "raise RuntimeError('failed')\n"):
+        for source in ('fn main() { print!("TRUE"); }', 'fn main() { println!("true"); }',
+                       'fn main() { print!("true extra"); }', 'fn main() {}',
+                       'fn main() { print!("true"); std::process::exit(1); }'):
             with self.subTest(source=source):
-                base = self.edit("scripts/classify-ci-docs.py", source)
+                base = self.edit("scripts/classify_ci_docs.rs", source)
                 self.git("push", "origin", "master")
                 head = self.edit("docs/USER-GUIDE.md", f"head {base}\n")
                 self.assertEqual(self.decide("pull_request", head), "docs_only=false")
