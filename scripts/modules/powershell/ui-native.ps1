@@ -1425,6 +1425,27 @@ public static class DarkReNamerVmAcceptanceNative {
         return text.ToString();
     }
 
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, IntPtr wParam,
+        out Rect area, uint flags, uint timeout, out IntPtr result);
+
+    private static int EditCharacterPosition(IntPtr edit, int index) {
+        // EM_POSFROMCHAR returns two signed coordinates for a standard Edit.
+        IntPtr result;
+        if (SendMessageTimeoutW(edit, 0x00D6, new IntPtr(index), IntPtr.Zero, 3, 500, out result) == IntPtr.Zero
+            || unchecked((int)result.ToInt64()) == -1)
+            throw new InvalidOperationException("Cannot locate Apply revision text.");
+        return unchecked((int)result.ToInt64());
+    }
+
+    private static bool VisibleEditCharacter(Rect client, Rect format, int position, int lineHeight) {
+        int x = unchecked((short)position);
+        int y = position >> 16;
+        return lineHeight > 0 && x >= Math.Max(client.Left, format.Left)
+            && x < Math.Min(client.Right, format.Right) && y >= Math.Max(client.Top, format.Top)
+            && y + lineHeight <= Math.Min(client.Bottom, format.Bottom);
+    }
+
     public static string ReadVisibleApplyEnding(IntPtr edit, IntPtr dialog, uint expectedProcessId, string document) {
         uint processId;
         StringBuilder className = new StringBuilder(128);
@@ -1445,16 +1466,20 @@ public static class DarkReNamerVmAcceptanceNative {
             throw new InvalidOperationException("Native Apply preview differs from its accessible document.");
         Rect client;
         if (!GetClientRect(edit, out client)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        // EM_GETRECT identifies the inset formatting area, excluding blank padding.
+        Rect format;
+        if (SendMessageTimeoutW(edit, 0x00B2, IntPtr.Zero, out format, 3, 500, out result) == IntPtr.Zero)
+            throw new InvalidOperationException("Cannot measure Apply preview formatting rectangle.");
         int start = text.LastIndexOf('\n') + 1;
-        if (start == 0 || start == text.Length || text.Length - start > 128)
+        if (start < 3 || start == text.Length || text.Length - start > 128 || text[start - 2] != '\r')
             throw new InvalidOperationException("Invalid Apply revision line.");
+        // The preceding fingerprint and the final revision use the same native font.
+        int previous = EditCharacterPosition(edit, start - 3);
+        int first = EditCharacterPosition(edit, start);
+        int lineHeight = (first >> 16) - (previous >> 16);
         for (int index = start; index < text.Length; index++) {
-            // EM_POSFROMCHAR returns two signed client coordinates for a standard Edit.
-            if (SendMessageTimeoutW(edit, 0x00D6, new IntPtr(index), IntPtr.Zero, 3, 500, out result) == IntPtr.Zero)
-                throw new InvalidOperationException("Cannot locate Apply revision text.");
-            int x = unchecked((short)result.ToInt64());
-            int y = unchecked((short)(result.ToInt64() >> 16));
-            if (x < client.Left || y < client.Top || x >= client.Right || y >= client.Bottom)
+            int position = index == start ? first : EditCharacterPosition(edit, index);
+            if (!VisibleEditCharacter(client, format, position, lineHeight))
                 throw new InvalidOperationException("Apply revision text is outside the preview.");
         }
         return text.Substring(start);

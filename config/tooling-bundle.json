@@ -602,7 +602,7 @@
       "bundle": "ui-native.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "db41354dfde870f3fc4ede401dad6efb83aa4734de3ebf7a661fffe4af358b62",
+      "sha256": "8f4b22d85216b04bb2f20bae40f8a7166c17c34191916aa55cd623232199354f",
       "dependencies": []
     },
     {

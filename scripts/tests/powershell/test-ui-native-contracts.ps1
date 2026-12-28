@@ -93,6 +93,29 @@ function Get-NativeFixtureMember {
     if ($depth -ne 0) { throw "Unbalanced native test member: $Signature" }
     $nativeSource.Substring($start, $end - $start)
 }
+$rectMember = Get-NativeFixtureMember 'public struct Rect {'
+$visibleMember = Get-NativeFixtureMember 'private static bool VisibleEditCharacter('
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class ApplyVisibility {
+    $rectMember
+    $visibleMember
+    public static bool Check(int x, int y, int height) {
+        Rect client = new Rect { Right = 200, Bottom = 100 };
+        Rect format = new Rect { Left = 8, Top = 8, Right = 192, Bottom = 92 };
+        return VisibleEditCharacter(client, format, (y << 16) | (x & 65535), height);
+    }
+}
+"@
+Assert-Equal ([ApplyVisibility]::Check(8, 76, 16)) $true 'Last complete line fits'
+Assert-Equal ([ApplyVisibility]::Check(8, 77, 16)) $false 'Partially clipped revision'
+Assert-Equal ([ApplyVisibility]::Check(8, 92, 16)) $false 'Origin in bottom padding'
+Assert-Equal ([ApplyVisibility]::Check(192, 8, 16)) $false 'Origin in right padding'
+Assert-Equal ([ApplyVisibility]::Check(-1, 8, 16)) $false 'Signed offscreen X'
+Assert-Equal ([ApplyVisibility]::Check(8, -1, 16)) $false 'Signed offscreen Y'
+Assert-Equal ([ApplyVisibility]::Check(8, 76, 0)) $false 'Unknown line height'
+
 $members = foreach ($signature in @(
     'public sealed class HighContrastSnapshot', 'public sealed class ClipboardSnapshot',
     'public sealed class PerformanceCommandDiagnostic',
