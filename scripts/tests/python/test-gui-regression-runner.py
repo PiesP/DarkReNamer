@@ -636,14 +636,14 @@ class GuiRegressionRunnerTests(unittest.TestCase):
 
         def tree(bounds):
             return [{
-                "automation_id": "CommandLink_1101", "enabled": True, "offscreen": False,
+                "automation_id": "1101", "enabled": True, "offscreen": False,
                 "bounds": bounds,
             }]
 
         integral = {"x": 203.0, "y": 411.0, "width": 478.0, "height": 41.0}
         fractional = {"x": 203.25, "y": 410.5, "width": 478.5, "height": 41.25}
-        self.assertTrue(runner.visible_control(tree(integral), "CommandLink_1101", work_area))
-        self.assertTrue(runner.visible_control(tree(fractional), "CommandLink_1101", work_area))
+        self.assertTrue(runner.visible_control(tree(integral), "1101", work_area))
+        self.assertTrue(runner.visible_control(tree(fractional), "1101", work_area))
         for invalid in (
             {**integral, "x": True},
             {**integral, "width": float("inf")},
@@ -653,7 +653,7 @@ class GuiRegressionRunnerTests(unittest.TestCase):
             {**integral, "y": 540.0, "height": 12.25},
         ):
             self.assertFalse(
-                runner.visible_control(tree(invalid), "CommandLink_1101", work_area),
+                runner.visible_control(tree(invalid), "1101", work_area),
                 invalid,
             )
 

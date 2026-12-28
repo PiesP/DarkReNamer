@@ -180,7 +180,7 @@
       "bundle": "tooling-vm-launcher.py",
       "kind": "python",
       "module": "darkrenamer_tooling.vm.launcher",
-      "sha256": "0e2a50dee6df33bbc331d1b984e7c6a4457a409018f59236a6f9fb53f9b6cc86",
+      "sha256": "c839b6256456f4e5e095c47f3a61badde63a52cdacbdd9c95aaace412a2621dd",
       "dependencies": [
         "tooling-loader",
         "package-root",
@@ -200,7 +200,7 @@
       "bundle": "tooling-vm-gui.py",
       "kind": "python",
       "module": "darkrenamer_tooling.vm.gui",
-      "sha256": "2a86fb1e4a26170478163afa8dadb66617870411392ecfd73e0aef7c0576f268",
+      "sha256": "1ffb1156215390f7a92f20259e3fcb05b1d7122541d82b01626fce2c76f920c3",
       "dependencies": [
         "tooling-loader",
         "package-root",
@@ -264,7 +264,7 @@
       "bundle": "tooling-contracts-platform.py",
       "kind": "python",
       "module": "darkrenamer_tooling.contracts.platform",
-      "sha256": "664c77cd78213bd8fd8b6c503bc71a1410b893d62c97ee72ba739654ac29df64",
+      "sha256": "dac79d449f271220cabab18ed3c3a6869242179c9ebc7d5fbf83b36ae4856b7f",
       "dependencies": [
         "package-root",
         "package-contracts",
@@ -446,7 +446,7 @@
       "bundle": "tooling-evidence-gui.py",
       "kind": "python",
       "module": "darkrenamer_tooling.evidence.gui",
-      "sha256": "7628e4e8cf255ca60dc9d0a99e4f0cb7a22fe580f8b6eb3b40adadf09eb6c0fc",
+      "sha256": "a78254178cf888e1ed5d41bdfcd9d2a264019a882356228bbdb49cd10b05b159",
       "dependencies": [
         "tooling-loader",
         "package-root",
@@ -529,7 +529,7 @@
       "bundle": "guest-uia.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "5230281a7528e4c6dbb8f7bbc96581a9466435096838676c0ef065e064b0389b",
+      "sha256": "4d36a99c97e0ed17d66fc1b0d83cbd42ec0dc7b7a404fbbc6deed42cafb14500",
       "dependencies": []
     },
     {
@@ -547,7 +547,7 @@
       "bundle": "guest-scenario.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "58de864240e30113d84500d4a630b2d16f61374f4091e93bc56429608c137c71",
+      "sha256": "30672606bb72f8e4536719d0d810ec444bafe4f2a8e0dae6902f0f2f0b944c72",
       "dependencies": []
     },
     {
@@ -602,7 +602,7 @@
       "bundle": "ui-native.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "f6ea5ceba5ca3bbdf5147b95c4fa8a3b7278bac4e0ec7ede575d1e2d6f6fb8ba",
+      "sha256": "8f4b22d85216b04bb2f20bae40f8a7166c17c34191916aa55cd623232199354f",
       "dependencies": []
     },
     {
@@ -620,7 +620,7 @@
       "bundle": "ui-input.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "9ba88f41f2d8b5c680444a0936a36a5822ab977c76150c331926562ad143937e",
+      "sha256": "4c4dfd56a0963c679712b3212b7379b68d4e58560c89b1846c37f9c81950aa14",
       "dependencies": []
     },
     {
@@ -629,7 +629,7 @@
       "bundle": "ui-application.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "2ba26be8efb8ab15926d11a203880d8736ef754da57632f8d017c212b4fd71d0",
+      "sha256": "15cc83c29666dc671da6be124b6b9939cbf8ee95415fe82b4f6b54501d31a099",
       "dependencies": []
     },
     {
@@ -647,7 +647,7 @@
       "bundle": "ui-context-scenarios.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "d932a5dbcefa028d8a3f61a198577ecb0160b77ef039698f659284e608635ca4",
+      "sha256": "a40ca6c611a7b7e2e937c3f5a8108c94cfe5d9cd0620d1f9e1ba84f129ec8203",
       "dependencies": []
     },
     {
@@ -665,7 +665,7 @@
       "bundle": "ui-current-dpi.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "fa3f0f6a519f888d21e8e06a7e290a424439e6f3c7bc589051e9cd17dde8145d",
+      "sha256": "759ef4f2641c4a68f4d4e5c90d2b0bbfb74aac6821b410e45f190b498a4cda42",
       "dependencies": []
     },
     {
@@ -748,7 +748,7 @@
       "bundle": "recovery-worker.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "ddee5a07727d54daaf3c3a595a74367e3ec9f2bc0450158935f7963b086b20af",
+      "sha256": "8f85329ff490f5b6da77ac42fa8defa83ce2a31cc1dd659cb03a22f72148b237",
       "dependencies": []
     },
     {

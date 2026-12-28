@@ -619,10 +619,11 @@ try {
             Assert-Equal $Root $window 'Context target root'
             Assert-Equal $ControlType 'Button' 'Context target type'
             Assert-Equal $RequireEnabled.IsPresent $true 'Context enabled target'
-            if ($AutomationId -cin @('CommandButton_2','CommandLink_1101')) { Assert-Equal $RequireWindowHandle.IsPresent $true 'Context bound target HWND' }
+            if ($AutomationId -cin @('2','1101')) { Assert-Equal $RequireWindowHandle.IsPresent $true 'Context bound target HWND' }
             [DarkReNamerVmAcceptanceNative]::Calls.Add('target:'+$AutomationId)
             $element = [Windows.Automation.AutomationElement]::new()
-            if ($AutomationId -ceq 'CommandLink_1102') { $element.Current.Name = '예시 전체 정보 · 복사' }
+            if ($AutomationId -ceq '1102') { $element.Current.Name = '예시 전체 정보 · 복사' }
+            if ($AutomationId -ceq '1103') { $element.Current.Name = '상세 정보 표시' }
             $element
         }
         function Get-ObserverControlReachability {
@@ -635,8 +636,6 @@ try {
             [DarkReNamerVmAcceptanceNative]::Calls.Add('receipt-write')
             [IO.File]::WriteAllText($Path,($Value|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($true))
         }
-        $expander = [Windows.Automation.AutomationElement]::new(); $expander.Current.Name = '진단 정보 표시'
-        $window.Children = [Windows.Automation.AutomationElement[]]@($expander)
         foreach ($failedLabel in @('','context Cancel','context Apply','context full details','context expander')) {
             [DarkReNamerVmAcceptanceNative]::Calls.Clear()
             $path = Join-Path $root 'context-reachability.json'
@@ -647,7 +646,7 @@ try {
                 $controls = & $action
                 Assert-Equal $controls.reachability.Count 4 'Context receipt controls'
             } else { Assert-Fails $action $failedLabel }
-            Assert-Equal ([DarkReNamerVmAcceptanceNative]::Calls -join ',') 'target:CommandButton_2,target:CommandLink_1101,target:CommandLink_1102,receipt-write' 'Context target IDs and persisted receipt'
+            Assert-Equal ([DarkReNamerVmAcceptanceNative]::Calls -join ',') 'target:2,target:1101,target:1102,target:1103,receipt-write' 'Context target IDs and persisted receipt'
             if (-not (Test-Path -LiteralPath $path)) { throw 'Rejected reachability lost its receipt.' }
             $receipt = [IO.File]::ReadAllText($path)|ConvertFrom-Json
             Assert-Equal $receipt.schema_version 1 'Context receipt schema'

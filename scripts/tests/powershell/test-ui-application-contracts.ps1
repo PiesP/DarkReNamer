@@ -155,6 +155,12 @@ public static class DarkReNamerAcceptanceNativeOpen {
     }
 }
 public static class DarkReNamerVmAcceptanceNative {
+    public static string VisibleEnding;
+    public static string ReadVisibleApplyEnding(IntPtr edit, IntPtr dialog, uint pid, string document) {
+        if (edit.ToInt64() != 101 || dialog.ToInt64() != 10 || pid != 42 || document != "plan\nrevision")
+            throw new InvalidOperationException("Unexpected Apply preview binding.");
+        return VisibleEnding;
+    }
     public static string CancelMode = "normal";
     public static uint CancelProcessId;
     public static IntPtr FindUniqueDirectChildById(IntPtr main, int id, uint expectedPid) {
@@ -403,58 +409,35 @@ public static class DarkReNamerIconStatusObserver {
 
 & {
     function Start-Sleep { param($Milliseconds) }
-    function Get-ElementObservation { param($Element) @{ automation_id = $Element.Current.AutomationId } }
-    function Get-ObserverWindowTree { param($Window, $Process, $SessionId, $Label) @() }
-    function Save-WindowScreenshot { param($ForegroundObservations, $Window, $Process, $ExpectedSession, $Root, $Leaf, $Label) $Leaf }
-    function Get-GuiRegressionPhysicalTarget { param($Element, $Application, $SessionId, $ExpectedRoot, $Label, [switch]$Click)
-        if (-not $Click -or $ExpectedRoot -ne [IntPtr]10 -or $Element -ne $scrollFixture.down) { throw 'Scroll input lost its exact target.' }
-        $probe.clicks++; @{ click = $probe.clicks }
+    function Set-ObserverExactEditFocus { param($Application, $Edit, $SessionId, $Label)
+        if ($Edit -ne $body.edit -or $SessionId -ne 1) { throw 'Scroll focus lost its bound edit.' }
+        $calls.Add('focus')
     }
+    function Send-AcceptanceChord { param($Process, $ExpectedSession, $Modifier, $VirtualKey, $Label, [switch]$ExtendedKey)
+        if ($ExpectedSession -ne 1 -or $Modifier -ne 0x11 -or $VirtualKey -ne 0x23 -or !$ExtendedKey) {
+            throw 'Scroll input must send Ctrl+End.'
+        }
+        $calls.Add('keyboard')
+    }
+    function Save-WindowScreenshot { param($ForegroundObservations, $Window, $Process, $ExpectedSession, $Root, $Leaf, $Label) $Leaf }
     $script:acceptanceForegroundObservations = [Collections.Generic.List[object]]::new()
     $confirmation = [Windows.Automation.AutomationElement]::new()
-    $scroll = [Windows.Automation.AutomationElement]::new()
-    $scroll.Current.AutomationId = 'VerticalScrollBar'; $scroll.Current.ControlType = [Windows.Automation.ControlType]::ScrollBar
-    $scroll.Current.NativeWindowHandle = 21
-    $down = [Windows.Automation.AutomationElement]::new()
-    $down.Current.Name = '아래쪽 스크롤 화살표'
-    $scroll.Children.Add($down)
-    $scrollFixture = @{ down = $down }
-    [DarkReNamerVmAcceptanceNative]::Hit = [IntPtr]21
-    foreach ($case in @('fits', 'success', 'initial-null', 'initial-four', 'initial-six', 'lost-null', 'lost-six', 'changed-range', 'stalled')) {
-        $confirmation.Children.Clear()
-        if ($case -cne 'fits') { $confirmation.Children.Add($scroll) }
-        $probe = @{ clicks = 0 }
-        $captures = [Collections.Generic.List[object]]::new()
-        [DarkReNamerVmAcceptanceNative]::ScrollReads = 0
-        $initial = [int[]]@(0, 10, 3, 0, 0)
-        $final = [int[]]@(0, 10, 3, 8, 8)
-        switch ($case) {
-            'initial-null' { $initial = $null; $final = $null }
-            'initial-four' { $initial = [int[]]@(0, 10, 3, 0); $final = $initial }
-            'initial-six' { $initial = [int[]]@(0, 10, 3, 0, 0, 0); $final = $initial }
-            'lost-null' { $final = $null }
-            'lost-six' { $final = [int[]]@(0, 10, 3, 8, 8, 8) }
-            'changed-range' { $final = [int[]]@(0, 20, 3, 8, 8) }
-            'stalled' { $final = $initial }
-        }
-        [DarkReNamerVmAcceptanceNative]::ScrollValues = [int[][]]@($initial, $final)
-        $arguments = @{ Confirmation = $confirmation; Application = @{ process = $null }; SessionId = 1; WaitSeconds = 1;
-            OutputRoot = 'fixture'; CaptureLeaf = 'bottom.png'; Label = 'scroll fixture'; Captures = $captures }
-        if ($case -cin @('fits', 'success')) {
-            $result = Scroll-ObserverTaskDialogToEnd @arguments
-            if ($captures.Count -ne 1 -or $result.bottom_capture -cne 'bottom.png') { throw 'Scroll success did not capture its final state.' }
-            if ($case -ceq 'success' -and ($probe.clicks -ne 1 -or $result.range_value.final -ne 8 -or
-                $result.range_value.maximum -ne 8 -or $result.range_value.provider -cne 'Win32.GetScrollInfo')) { throw 'Win32 five-value range was interpreted incorrectly.' }
-        }
-        else {
-            $expected = if ($case -like 'initial-*') { 'no verifiable UIA or Win32' } elseif ($case -like 'lost-*') { 'lost Win32 scroll position' } `
-                elseif ($case -ceq 'changed-range') { 'range changed' } else { 'after 128 physical clicks' }
-            Assert-Fails { Scroll-ObserverTaskDialogToEnd @arguments } $expected
-            if ($captures.Count -ne 0) { throw 'Failed scroll published a success capture.' }
-            $expectedClicks = if ($case -like 'initial-*') { 0 } elseif ($case -ceq 'stalled') { 128 } else { 1 }
-            if ($probe.clicks -ne $expectedClicks) { throw "Unexpected $case physical input count." }
-        }
-    }
+    $body = @{ edit = [Windows.Automation.AutomationElement]::new(); text = "plan`r`nrevision" }
+    $body.edit.Current.NativeWindowHandle = 101
+    $captures = [Collections.Generic.List[object]]::new()
+    $calls = [Collections.Generic.List[string]]::new()
+    $arguments = @{ Confirmation = $confirmation; Application = @{ process = @{Id=42} }; SessionId = 1;
+        Body = $body; ExpectedEnding = '목록 버전: 5'; OutputRoot = 'fixture'; CaptureLeaf = 'bottom.png'; Captures = $captures }
+    [DarkReNamerVmAcceptanceNative]::VisibleEnding = '목록 버전:'
+    Assert-Fails { Get-ObserverConfirmationEnd @arguments } 'did not expose the technical ending'
+    if ($captures.Count -ne 0) { throw 'Failed Ctrl+End published a success capture.' }
+    $visible = '목록 버전: 5'
+    [DarkReNamerVmAcceptanceNative]::VisibleEnding = $visible
+    $result = Get-ObserverConfirmationEnd @arguments
+    if (($calls -join ',') -cne 'focus,keyboard,focus,keyboard' -or
+        $captures.Count -ne 1 -or $result.bottom_capture -cne 'bottom.png' -or
+        $result.input -cne 'native-edit-ctrl-end' -or !$result.ending_visible -or
+        $result.visible_text -cne $visible) { throw 'Ctrl+End receipt did not bind focus, input and visible tail.' }
 }
 
 & {

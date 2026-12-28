@@ -982,12 +982,22 @@ class GuiEvidenceTests(SyntheticFixtureTestCase):
         with self.assertRaisesRegex(evidence.EvidenceError, "full_details_exact_document"):
             self.validate(self.tooltip)
 
+    def test_expanded_confirmation_requires_visible_technical_ending(self):
+        raw_path = self.tooltip / "output/acceptance-result.json"
+        raw = json.loads(raw_path.read_text())
+        expanded = raw["assertions"]["scenario"]["surface"]["confirmation"]["expanded"]
+        expanded["bottom_scroll"]["visible_text"] = "계획 지문: abcd"
+        write_json(raw_path, raw)
+        self.fixture.refresh(self.tooltip)
+        with self.assertRaisesRegex(evidence.EvidenceError, "expanded_bottom_reached"):
+            self.validate(self.tooltip)
+
     def test_text_reachability_and_native_crop_binding_are_enforced(self):
         raw_path = self.text / "output/acceptance-result.json"
         raw = json.loads(raw_path.read_text())
         for row in raw["assertions"]["scenario"]["confirmation"]["tree"]:
             if row.get("automation_id") in {
-                    "CommandLink_1101", "CommandLink_1102", "ExpandoButton", "CommandButton_2"}:
+                    "1101", "1102", "1103", "2"}:
                 row["bounds"] = {"x": 10.25, "y": 10.5, "width": 40.25, "height": 20.5}
         write_json(raw_path, raw)
         self.fixture.refresh(self.text)
@@ -1006,7 +1016,7 @@ class GuiEvidenceTests(SyntheticFixtureTestCase):
         raw_path = self.text / "output/acceptance-result.json"
         raw = json.loads(raw_path.read_text())
         tree = raw["assertions"]["scenario"]["confirmation"]["tree"]
-        next(row for row in tree if row.get("automation_id") == "CommandLink_1101")["bounds"]["width"] = True
+        next(row for row in tree if row.get("automation_id") == "1101")["bounds"]["width"] = True
         write_json(raw_path, raw)
         self.fixture.refresh(self.text)
         with self.assertRaisesRegex(evidence.EvidenceError, "required_controls_reachable"):
@@ -1016,7 +1026,7 @@ class GuiEvidenceTests(SyntheticFixtureTestCase):
         raw_path = self.text / "output/acceptance-result.json"
         raw = json.loads(raw_path.read_text())
         tree = raw["assertions"]["scenario"]["confirmation"]["tree"]
-        next(row for row in tree if row.get("automation_id") == "CommandLink_1101")["bounds"]["x"] = float("inf")
+        next(row for row in tree if row.get("automation_id") == "1101")["bounds"]["x"] = float("inf")
         write_json(raw_path, raw)
         self.fixture.refresh(self.text)
         with self.assertRaisesRegex(evidence.EvidenceError, "non-finite"):
@@ -1026,7 +1036,7 @@ class GuiEvidenceTests(SyntheticFixtureTestCase):
         raw_path = self.text / "output/acceptance-result.json"
         raw = json.loads(raw_path.read_text())
         tree = raw["assertions"]["scenario"]["confirmation"]["tree"]
-        next(row for row in tree if row.get("automation_id") == "CommandLink_1101")["bounds"]["x"] = -0.5
+        next(row for row in tree if row.get("automation_id") == "1101")["bounds"]["x"] = -0.5
         write_json(raw_path, raw)
         self.fixture.refresh(self.text)
         with self.assertRaisesRegex(evidence.EvidenceError, "required_controls_reachable"):

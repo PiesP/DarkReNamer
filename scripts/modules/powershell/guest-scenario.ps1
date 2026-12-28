@@ -40,6 +40,7 @@ function Get-ProductionLanguageSpec {
             menu = '언어(&L) · 다음 실행부터'; rail = '이름 앞에 문자열 붙이기...'
             system = '시스템 언어'; question = '계획된 파일 변경을 적용하시겠습니까?'
             no_overwrite = '기존 파일을 덮어쓰지 않습니다.'
+            apply_button = '변경 적용'; full_details = '예시 전체 정보 · 복사'; show_details = '상세 정보 표시'; cancel = '취소'
             recovery = 'DarkReNamer - 복구 상태'; recovery_locked = '새 적용은 잠겼습니다.'
             recovery_confirm = 'DarkReNamer - 이전 변경 복구 확인'
             recovery_question = '이전 실행에서 중단된 이름 변경을 복구하시겠습니까?'
@@ -53,6 +54,7 @@ function Get-ProductionLanguageSpec {
             menu = '&Language · next startup'; rail = 'Add a name prefix...'
             system = 'System language'; question = 'Apply the planned file changes?'
             no_overwrite = 'Existing files will not be overwritten.'
+            apply_button = 'Apply changes'; full_details = 'Full example details · Copy'; show_details = 'Show details'; cancel = 'Cancel'
             recovery = 'DarkReNamer - Recovery status'; recovery_locked = 'Apply is locked.'
             recovery_confirm = 'DarkReNamer - Confirm recovery'
             recovery_question = 'Recover name changes interrupted in the previous run?'
@@ -66,6 +68,7 @@ function Get-ProductionLanguageSpec {
             menu = '言語(&L) · 次回起動から'; rail = '名前の先頭に文字列を追加...'
             system = 'システム言語'; question = '計画されたファイル変更を適用しますか？'
             no_overwrite = '既存のファイルは上書きしません。'
+            apply_button = '変更を適用'; full_details = '変更例の詳細・コピー'; show_details = '詳細を表示'; cancel = 'キャンセル'
             recovery = 'DarkReNamer - 復旧状態'; recovery_locked = '適用をロックしました。'
             recovery_confirm = 'DarkReNamer - 復旧の確認'
             recovery_question = '前回の実行で中断された名前変更を復旧しますか？'
@@ -215,21 +218,24 @@ function Assert-ProductionApplyCopy {
         $bounds.Width -gt 16384 -or $bounds.Height -gt 16384) {
         throw "$Language Apply confirmation has invalid native bounds."
     }
-    $children = $Window.FindAll([Windows.Automation.TreeScope]::Descendants,
-        [Windows.Automation.Condition]::TrueCondition)
-    if ($children.Count -gt 512) { throw "$Language Apply confirmation tree exceeds its bound." }
-    $names = [Collections.Generic.List[string]]::new()
-    foreach ($element in $children) {
-        if ($element.Current.ProcessId -eq $Process.Id -and
-            -not [string]::IsNullOrEmpty($element.Current.Name)) {
-            $names.Add([string]$element.Current.Name)
-        }
-    }
-    $copy = [string]::Join("`n", $names)
-    if ($copy.Length -gt 32768 -or
-        $copy.IndexOf($labels.question, [StringComparison]::Ordinal) -lt 0 -or
-        $copy.IndexOf($labels.no_overwrite, [StringComparison]::Ordinal) -lt 0) {
+    $question = Find-UniqueAutomationElement -Root $Window -Process $Process -ExpectedSession $Session `
+        -AutomationId '1105' -ControlType ([Windows.Automation.ControlType]::Text) `
+        -TimeoutSeconds 5 -Label "$Language Apply confirmation question" -RequireWindowHandle
+    $body = Get-ApplyConfirmationBody -Window $Window -Process $Process -SessionId $Session -WaitSeconds 5
+    if ($question.Current.IsOffscreen -or $question.Current.Name -cne $labels.question -or
+        $body.text.IndexOf($labels.no_overwrite, [StringComparison]::Ordinal) -lt 0) {
         throw "$Language Apply confirmation lost its localized question or no-overwrite guidance."
+    }
+    foreach ($buttonSpec in @(
+        @('1101', $labels.apply_button), @('1102', $labels.full_details), @('1103', $labels.show_details),
+        @('2', $labels.cancel))) {
+        $button = Find-UniqueAutomationElement -Root $Window -Process $Process -ExpectedSession $Session `
+            -AutomationId $buttonSpec[0] -ControlType ([Windows.Automation.ControlType]::Button) `
+            -TimeoutSeconds 5 -Label "$Language Apply confirmation button $($buttonSpec[0])" -RequireEnabled -RequireWindowHandle
+        if ($button.Current.IsOffscreen -or $button.Current.Name -cne $buttonSpec[1] -or
+            ($buttonSpec[0] -ceq '2' -and -not $button.Current.HasKeyboardFocus)) {
+            throw "$Language Apply confirmation button $($buttonSpec[0]) lost its translated text, visibility or default Cancel focus."
+        }
     }
     [ordered]@{
         title = [string]$Window.Current.Name
@@ -607,7 +613,7 @@ function Invoke-ProductionRenameFlow {
             -MainWindowHandle $MainWindowHandle `
             -Name $labels.apply `
             -TimeoutSeconds $TimeoutSeconds `
-            -Label 'apply confirmation task dialog'
+            -Label 'Apply confirmation'
         $flow['localized_confirmation'] = Assert-ProductionApplyCopy `
             -Window $confirmation -Process $Process -Session $ExpectedSession -Language $Language
         $confirmationHandle = [IntPtr]$confirmation.Current.NativeWindowHandle
@@ -617,14 +623,14 @@ function Invoke-ProductionRenameFlow {
             -ExpectedSession $ExpectedSession `
             -Root $OutputRoot `
             -Leaf "${artifactPrefix}apply-confirmation.png" `
-            -Label 'apply confirmation task dialog' `
+            -Label 'apply confirmation dialog' `
             -ForegroundObservations $foregroundObservations))
         $flow.screenshots = $screenshots.ToArray()
         $cancel = Find-UniqueAutomationElement `
             -Root $confirmation `
             -Process $Process `
             -ExpectedSession $ExpectedSession `
-            -AutomationId 'CommandButton_2' `
+            -AutomationId '2' `
             -ControlType ([Windows.Automation.ControlType]::Button) `
             -TimeoutSeconds $TimeoutSeconds `
             -Label 'apply confirmation cancel button' `
@@ -634,7 +640,7 @@ function Invoke-ProductionRenameFlow {
         Wait-WindowClosed `
             -Handle $confirmationHandle `
             -TimeoutSeconds $TimeoutSeconds `
-            -Label 'cancelled apply confirmation task dialog'
+            -Label 'cancelled Apply confirmation'
         Complete-AutomationControlInvoke -State $invoke -TimeoutSeconds $TimeoutSeconds
         $flow.cancellation_source_present = Test-Path -LiteralPath $sourcePath -PathType Leaf
         $flow.cancellation_destination_present = Test-Path -LiteralPath $destinationPath -PathType Leaf
@@ -685,13 +691,13 @@ function Invoke-ProductionRenameFlow {
             -MainWindowHandle $MainWindowHandle `
             -Name $labels.apply `
             -TimeoutSeconds $TimeoutSeconds `
-            -Label 'second apply confirmation task dialog'
+            -Label 'second Apply confirmation'
         $confirmationHandle = [IntPtr]$confirmation.Current.NativeWindowHandle
         $confirm = Find-UniqueAutomationElement `
             -Root $confirmation `
             -Process $Process `
             -ExpectedSession $ExpectedSession `
-            -AutomationId 'CommandLink_1101' `
+            -AutomationId '1101' `
             -ControlType ([Windows.Automation.ControlType]::Button) `
             -TimeoutSeconds $TimeoutSeconds `
             -Label 'exact destructive confirmation button' `
@@ -701,7 +707,7 @@ function Invoke-ProductionRenameFlow {
         Wait-WindowClosed `
             -Handle $confirmationHandle `
             -TimeoutSeconds $TimeoutSeconds `
-            -Label 'confirmed apply task dialog'
+            -Label 'confirmed Apply dialog'
         Complete-AutomationControlInvoke -State $invoke -TimeoutSeconds $TimeoutSeconds
 
         $deadline = (Get-Date).AddSeconds([Math]::Min(30, $TimeoutSeconds))

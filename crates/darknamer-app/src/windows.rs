@@ -53,6 +53,7 @@ use import_trace::{ICONS_SETTLED, IMPORT_COMMAND_READY};
 mod appearance;
 mod appearance_dialog;
 mod application;
+mod apply_dialog;
 mod clipboard;
 mod command_dispatch;
 mod command_rail;

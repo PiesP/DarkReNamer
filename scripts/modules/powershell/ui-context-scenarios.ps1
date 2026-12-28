@@ -13,18 +13,17 @@ function Get-ObserverContextConfirmationReachability {
         [Parameter(Mandatory)][string] $Prefix
     )
 
-    $cancel = Find-UniqueAutomationElement -Root $confirmation -Process $Application.process -ExpectedSession $SessionId -AutomationId 'CommandButton_2' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'context Cancel button' -RequireEnabled -RequireWindowHandle
-    $confirm = Find-UniqueAutomationElement -Root $confirmation -Process $Application.process -ExpectedSession $SessionId -AutomationId 'CommandLink_1101' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'context confirmation Apply link' -RequireEnabled -RequireWindowHandle
-    $detailsButton = Find-UniqueAutomationElement -Root $confirmation -Process $Application.process -ExpectedSession $SessionId -AutomationId 'CommandLink_1102' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'context full-details command link' -RequireEnabled
+    $cancel = Find-UniqueAutomationElement -Root $confirmation -Process $Application.process -ExpectedSession $SessionId -AutomationId '2' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'context Cancel button' -RequireEnabled -RequireWindowHandle
+    $confirm = Find-UniqueAutomationElement -Root $confirmation -Process $Application.process -ExpectedSession $SessionId -AutomationId '1101' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'context confirmation Apply link' -RequireEnabled -RequireWindowHandle
+    $detailsButton = Find-UniqueAutomationElement -Root $confirmation -Process $Application.process -ExpectedSession $SessionId -AutomationId '1102' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'context full-details command link' -RequireEnabled
     if ($detailsButton.Current.Name -cne '예시 전체 정보 · 복사') { throw 'Context full-details command text differs.' }
-    $buttonCondition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
-    $expanders = @($confirmation.FindAll([Windows.Automation.TreeScope]::Descendants, $buttonCondition) | Where-Object { $_.Current.Name -cin @('진단 정보 표시', '상세 정보 표시') })
-    if ($expanders.Count -ne 1) { throw 'Context detail expander was not uniquely available.' }
+    $expander = Find-UniqueAutomationElement -Root $Confirmation -Process $Application.process -ExpectedSession $SessionId -AutomationId '1103' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'context detail expander' -RequireEnabled -RequireWindowHandle
+    if ($expander.Current.Name -cne '상세 정보 표시') { throw 'Context detail expander text differs.' }
     $reachability = [ordered]@{
         cancel = Get-ObserverControlReachability -Element $cancel -Application $Application -SessionId $SessionId -ExpectedRoot $confirmationHandle -WorkArea $WorkArea -Label 'context Cancel'
         apply = Get-ObserverControlReachability -Element $confirm -Application $Application -SessionId $SessionId -ExpectedRoot $confirmationHandle -WorkArea $WorkArea -Label 'context Apply'
         full_details = Get-ObserverControlReachability -Element $detailsButton -Application $Application -SessionId $SessionId -ExpectedRoot $confirmationHandle -WorkArea $WorkArea -Label 'context full details'
-        expander = Get-ObserverControlReachability -Element $expanders[0] -Application $Application -SessionId $SessionId -ExpectedRoot $confirmationHandle -WorkArea $WorkArea -Label 'context expander'
+        expander = Get-ObserverControlReachability -Element $expander -Application $Application -SessionId $SessionId -ExpectedRoot $confirmationHandle -WorkArea $WorkArea -Label 'context expander'
     }
     Write-JsonUtf8Bom -Path (Join-Path $OutputRoot ($Prefix + '-reachability.json')) -Value ([ordered]@{
         schema_version = 1
@@ -36,7 +35,7 @@ function Get-ObserverContextConfirmationReachability {
         throw ('After context confirmation has a mouse-inaccessible required control: ' +
             [string]::Join(', ', $failedLabels) + '.')
     }
-    [ordered]@{ cancel = $cancel; confirm = $confirm; details_button = $detailsButton; expanders = $expanders; reachability = $reachability; button_condition = $buttonCondition }
+    [ordered]@{ cancel = $cancel; confirm = $confirm; details_button = $detailsButton; reachability = $reachability }
 }
 
 function Get-ObserverInfotipExitPoint {
@@ -136,7 +135,8 @@ function Invoke-ObserverContextConfirmation {
     $confirmationHandle = [IntPtr]$confirmation.Current.NativeWindowHandle
     $confirmationWindowMetrics = Get-ObserverNativeWindowMetrics -Window $confirmation
     $tree = Get-ObserverWindowTree -Window $confirmation -Process $Application.process -SessionId $SessionId -Label 'context Apply confirmation'
-    $treeText = [string]::Join("`n", @($tree | ForEach-Object { $_.name } | Where-Object { $_ }))
+    $body = Get-ApplyConfirmationBody -Window $confirmation -Process $Application.process -SessionId $SessionId -WaitSeconds $WaitSeconds
+    $treeText = Normalize-ObserverText $body.text
     Write-JsonUtf8Bom -Path (Join-Path $OutputRoot ($Prefix + '-confirmation-tree.json')) -Value $tree
     [void]$Captures.Add((Save-WindowScreenshot -ForegroundObservations $script:acceptanceForegroundObservations -Window $confirmation -Process $Application.process -ExpectedSession $SessionId -Root $OutputRoot -Leaf ($Prefix + '-confirmation.png') -Label 'context confirmation'))
     $modalOverlay = $null
@@ -145,7 +145,7 @@ function Invoke-ObserverContextConfirmation {
         Start-Sleep -Milliseconds 3000
         $settledWindows = Get-ObserverProcessWindows -Process $Application.process
         [void]$Captures.Add((Save-WindowScreenshot -ForegroundObservations $script:acceptanceForegroundObservations -Window $confirmation -Process $Application.process -ExpectedSession $SessionId -Root $OutputRoot -Leaf ($Prefix + '-confirmation-settled.png') -Label 'context confirmation after tooltip settling interval'))
-        $essential = @($tree | Where-Object { $_.automation_id -cin @('ContentText', 'CommandLink_1101', 'CommandLink_1102', 'CommandButton_2') })
+        $essential = @($tree | Where-Object { $_.automation_id -cin @('1104', '1105', '1101', '1102', '1103', '2') })
         $entryTooltip = @($entryWindows | Where-Object { $_.hwnd -eq $tooltipHandle -and $_.visible })
         $settledTooltip = @($settledWindows | Where-Object { $_.hwnd -eq $tooltipHandle -and $_.visible })
         $blocking = @($settledTooltip | Where-Object {
@@ -222,10 +222,8 @@ function Invoke-ObserverContextConfirmation {
     $cancel = $contextControls.cancel
     $confirm = $contextControls.confirm
     $detailsButton = $contextControls.details_button
-    $expanders = $contextControls.expanders
     $reachability = $contextControls.reachability
-    $buttonCondition = $contextControls.button_condition
-    $cancel = Find-UniqueAutomationElement -Root $confirmation -Process $Application.process -ExpectedSession $SessionId -AutomationId 'CommandButton_2' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'context Cancel after default scroll' -RequireEnabled -RequireWindowHandle
+    $cancel = Find-UniqueAutomationElement -Root $confirmation -Process $Application.process -ExpectedSession $SessionId -AutomationId '2' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'context Cancel before opening full details' -RequireEnabled -RequireWindowHandle
     $cancel.SetFocus()
 
     $opened = Open-ObserverConfirmationDetails -Confirmation $confirmation -Application $Application -SessionId $SessionId -WaitSeconds $WaitSeconds
@@ -273,15 +271,15 @@ function Invoke-ObserverContextConfirmation {
             throw 'ListView infotip reappeared over the confirmation after full-details return.'
         }
     }
-    $expanders = @($confirmation.FindAll([Windows.Automation.TreeScope]::Descendants, $buttonCondition) | Where-Object { $_.Current.Name -cin @('진단 정보 표시', '상세 정보 표시') })
-    if ($expanders.Count -ne 1) { throw 'Recreated context detail expander was not uniquely available.' }
-    $reachability.expander = Get-ObserverControlReachability -Element $expanders[0] -Application $Application -SessionId $SessionId -ExpectedRoot $confirmationHandle -WorkArea $WorkArea -Label 'recreated context expander'
+    $expander = Find-UniqueAutomationElement -Root $confirmation -Process $Application.process -ExpectedSession $SessionId -AutomationId '1103' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'recreated context detail expander' -RequireEnabled -RequireWindowHandle
+    if ($expander.Current.Name -cne '상세 정보 표시') { throw 'Recreated context detail expander text differs.' }
+    $reachability.expander = Get-ObserverControlReachability -Element $expander -Application $Application -SessionId $SessionId -ExpectedRoot $confirmationHandle -WorkArea $WorkArea -Label 'recreated context expander'
     if ($reachability.expander.status -cne 'reachable') {
         throw 'After context confirmation recreated an inaccessible expander.'
     }
 
     $expanderInput = 'physical-mouse'
-    $physicalExpander = Get-GuiRegressionPhysicalTarget -Click -Element $expanders[0] -Application $Application -SessionId $SessionId -ExpectedRoot $confirmationHandle -Label 'context detail expander'
+    $physicalExpander = Get-GuiRegressionPhysicalTarget -Click -Element $expander -Application $Application -SessionId $SessionId -ExpectedRoot $confirmationHandle -Label 'context detail expander'
     Start-Sleep -Milliseconds 200
     $expandedTree = Get-ObserverWindowTree -Window $confirmation -Process $Application.process -SessionId $SessionId -Label 'expanded context confirmation'
     $expandedWindowMetrics = Get-ObserverNativeWindowMetrics -Window $confirmation
@@ -300,16 +298,21 @@ function Invoke-ObserverContextConfirmation {
             throw 'ListView infotip reappeared over the expanded confirmation.'
         }
     }
-    $expandedBottom = Scroll-ObserverTaskDialogToEnd -Confirmation $confirmation -Application $Application -SessionId $SessionId -WaitSeconds $WaitSeconds -OutputRoot $OutputRoot -CaptureLeaf ($Prefix + '-confirmation-expanded-bottom.png') -Label 'context confirmation expanded' -Captures $Captures
-    $expandedInfo = @($expandedBottom.tree | Where-Object { $_.automation_id -ceq 'ExpandedInformationText' })
-    if ($expandedInfo.Count -ne 1 -or $expandedInfo[0].offscreen -or
-        $expandedInfo[0].name.IndexOf('계획 지문', [StringComparison]::Ordinal) -lt 0 -or
-        $expandedInfo[0].name.IndexOf('목록 버전', [StringComparison]::Ordinal) -lt 0 -or
-        $expandedInfo[0].name.IndexOf(':\', [StringComparison]::Ordinal) -ge 0) {
-        throw 'Expanded context diagnostic was not visibly technical-only at the native scroll bottom.'
+    $expandedBody = Get-ApplyConfirmationBody -Window $confirmation -Process $Application.process -SessionId $SessionId -WaitSeconds $WaitSeconds
+    $expandedText = Normalize-ObserverText $expandedBody.text
+    $prefixText = "$treeText`n`n"
+    if (-not $expandedText.StartsWith($prefixText, [StringComparison]::Ordinal)) {
+        throw 'Expanding diagnostics altered the Apply confirmation summary.'
     }
+    $technicalDetails = $expandedText.Substring($prefixText.Length)
+    if ($technicalDetails.IndexOf('계획 지문', [StringComparison]::Ordinal) -lt 0 -or
+        $technicalDetails.IndexOf('목록 버전', [StringComparison]::Ordinal) -lt 0 -or
+        $technicalDetails.IndexOf(':\', [StringComparison]::Ordinal) -ge 0) {
+        throw 'Expanded context diagnostic lost the technical-only fingerprint and revision.'
+    }
+    $expandedBottom = Get-ObserverConfirmationEnd -Confirmation $confirmation -Application $Application -SessionId $SessionId -Body $expandedBody -ExpectedEnding ($technicalDetails.Split("`n")[-1]) -OutputRoot $OutputRoot -CaptureLeaf ($Prefix + '-confirmation-expanded-bottom.png') -Captures $Captures
     if ($PhysicalMouseActivation) {
-        $cancel = Find-UniqueAutomationElement -Root $confirmation -Process $Application.process -ExpectedSession $SessionId -AutomationId 'CommandButton_2' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'context Cancel after expanded scroll' -RequireEnabled -RequireWindowHandle
+        $cancel = Find-UniqueAutomationElement -Root $confirmation -Process $Application.process -ExpectedSession $SessionId -AutomationId '2' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'context Cancel after expanded scroll' -RequireEnabled -RequireWindowHandle
         $cancelTarget = Get-GuiRegressionPhysicalTarget -Click -Element $cancel -Application $Application -SessionId $SessionId -ExpectedRoot $confirmationHandle -Label 'context confirmation Cancel'
         $cancelInput = 'physical-mouse'
     }
@@ -388,7 +391,7 @@ function Invoke-ObserverContextConfirmation {
         destination_context_visible = $destination
         default_focus = $defaultFocus
         reachability = $reachability
-        expanded = [ordered]@{ window = $expandedWindowMetrics; input = $expanderInput; target = $physicalExpander; tree = $expandedTree; bottom_scroll = $expandedBottom }
+        expanded = [ordered]@{ window = $expandedWindowMetrics; input = $expanderInput; target = $physicalExpander; tree = $expandedTree; technical_details = $technicalDetails; bottom_scroll = $expandedBottom }
         cancellation = [ordered]@{ input = $cancelInput; target = $cancelTarget; returned_to_preview = $true; default_cancel_preserved = $true }
     }
     if ($Standard) {
@@ -613,7 +616,8 @@ function Invoke-ObserverContextScenario {
         $applyInvocation = $actualApplyTrigger.invocation
         $actualConfirmation = Wait-ObserverConfirmation -Application $moveApplication -SessionId $SessionId -WaitSeconds $WaitSeconds -Label 'actual move confirmation'
         $actualTree = Get-ObserverWindowTree -Window $actualConfirmation -Process $moveApplication.process -SessionId $SessionId -Label 'actual move confirmation'
-        $actualText = [string]::Join("`n", @($actualTree | ForEach-Object { $_.name } | Where-Object { $_ }))
+        $actualBody = Get-ApplyConfirmationBody -Window $actualConfirmation -Process $moveApplication.process -SessionId $SessionId -WaitSeconds $WaitSeconds
+        $actualText = Normalize-ObserverText $actualBody.text
         Write-JsonUtf8Bom -Path (Join-Path $EvidenceRoot ($movePrefix + '-actual-apply-confirmation-tree.json')) -Value $actualTree
         [void]$Captures.Add((Save-WindowScreenshot -ForegroundObservations $script:acceptanceForegroundObservations -Window $actualConfirmation -Process $moveApplication.process -ExpectedSession $SessionId -Root $EvidenceRoot -Leaf ($movePrefix + '-actual-apply-confirmation.png') -Label 'actual move confirmation'))
         if ($actualText.IndexOf('목록 전체 1개 · 선택 1개 · 실제 변경 1개', [StringComparison]::Ordinal) -lt 0) {
@@ -625,7 +629,7 @@ function Invoke-ObserverContextScenario {
             $actualText.IndexOf($actualParentSnippet, [StringComparison]::Ordinal) -ge 0
         if (-not $actualDestinationVisible) { throw 'Actual move confirmation omitted destination context.' }
         $actualHandle = [IntPtr]$actualConfirmation.Current.NativeWindowHandle
-        $confirm = Find-UniqueAutomationElement -Root $actualConfirmation -Process $moveApplication.process -ExpectedSession $SessionId -AutomationId 'CommandLink_1101' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'actual move confirmation Apply link' -RequireEnabled -RequireWindowHandle
+        $confirm = Find-UniqueAutomationElement -Root $actualConfirmation -Process $moveApplication.process -ExpectedSession $SessionId -AutomationId '1101' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'actual move confirmation Apply link' -RequireEnabled -RequireWindowHandle
         $actualReachability = Get-ObserverControlReachability -Element $confirm -Application $moveApplication -SessionId $SessionId -ExpectedRoot $actualHandle -WorkArea $environment.work_area -Label 'actual move Apply'
         if ($actualReachability.status -cne 'reachable') { throw 'Actual move Apply is mouse-inaccessible.' }
         $actualApplyInput = 'physical-mouse'
@@ -747,9 +751,7 @@ function Invoke-ObserverContextScenario {
         $thirdDiagnosticWindow = Open-ObserverDiagnosticKeyboard -Application $mixedApplication -SessionId $SessionId -WaitSeconds $WaitSeconds
         $thirdDiagnostic = Inspect-ObserverDiagnostic -Window $thirdDiagnosticWindow -Application $mixedApplication -SessionId $SessionId -WaitSeconds $WaitSeconds -ExpectedText $thirdDiagnosticText -OutputRoot $EvidenceRoot -Prefix ($mixedPrefix + '-third-destination') -CloseMethod escape -Captures $Captures
         $reentryConfirmation = Invoke-ObserverContextConfirmation -Application $mixedApplication -ExpectedScope '목록 전체 3개 · 선택 1개 · 실제 변경 3개' -ExpectedFullText $mixedFullText -ExpectedDestinationParent '' -ExpectItemSpecificDestination -OutputRoot $EvidenceRoot -Prefix ($mixedPrefix + '-reentry') -SessionId $SessionId -WaitSeconds $WaitSeconds -WorkArea $environment.work_area -Captures $Captures
-        $firstExpanded = @($mixedConfirmation.expanded.tree | Where-Object { $_.automation_id -ceq 'ExpandedInformationText' })
-        $secondExpanded = @($reentryConfirmation.expanded.tree | Where-Object { $_.automation_id -ceq 'ExpandedInformationText' })
-        $expandedIdentityStable = $firstExpanded.Count -eq 1 -and $secondExpanded.Count -eq 1 -and $firstExpanded[0].name -ceq $secondExpanded[0].name
+        $expandedIdentityStable = $mixedConfirmation.expanded.technical_details -ceq $reentryConfirmation.expanded.technical_details
         if (-not $expandedIdentityStable) { throw 'Expanded plan fingerprint/list revision changed across cancellation, selected diagnostic, and reentry.' }
         $enterTrigger = Start-ObserverApplyFromPublicUi -Application $mixedApplication -SessionId $SessionId -Label 'mixed default Enter cancellation Apply command'
         $enterConfirmation = Wait-ObserverConfirmation -Application $mixedApplication -SessionId $SessionId -WaitSeconds $WaitSeconds -Label 'mixed default Enter cancellation confirmation'
@@ -4319,9 +4321,8 @@ function Invoke-ObserverGuiApplyFeedbackScenario {
             throw 'GUI Apply initial owner acceptance is stale or follows its feedback.'
         }
         $confirmation = $readyConfirmation.window
-        $tree = Get-ObserverWindowTree -Window $confirmation -Process $application.process `
-            -SessionId $SessionId -Label 'GUI Apply confirmation scope'
-        $scopeText = [string]::Join("`n", @($tree | ForEach-Object { $_.name } | Where-Object { $_ }))
+        $scopeBody = Get-ApplyConfirmationBody -Window $confirmation -Process $application.process -SessionId $SessionId -WaitSeconds $WaitSeconds
+        $scopeText = Normalize-ObserverText $scopeBody.text
         if ($scopeText.IndexOf("목록 전체 ${count}개", [StringComparison]::Ordinal) -lt 0 -or
             $scopeText.IndexOf("실제 변경 ${count}개", [StringComparison]::Ordinal) -lt 0) {
             throw 'GUI Apply confirmation is not bound to the exact changed-row scope.'
@@ -4335,7 +4336,7 @@ function Invoke-ObserverGuiApplyFeedbackScenario {
             confirmation_handle=[long]$confirmation.Current.NativeWindowHandle;
             expected_changed_rows=$count }
         $confirm = Find-UniqueAutomationElement -Root $confirmation -Process $application.process `
-            -ExpectedSession $SessionId -AutomationId 'CommandLink_1101' `
+            -ExpectedSession $SessionId -AutomationId '1101' `
             -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds `
             -Label 'measured Apply acceptance' -RequireEnabled -RequireWindowHandle
         $sampler.SetPhase('execution')

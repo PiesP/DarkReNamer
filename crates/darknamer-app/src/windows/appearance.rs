@@ -1345,6 +1345,7 @@ pub(super) fn paint_menu_bottom_edge(window: HWND, color: u32) {
 pub(super) enum NativeThemeTarget {
     FileList,
     AppearanceViewport,
+    ApplyPreview,
 }
 
 fn configure_native_control_theme(
@@ -1357,7 +1358,9 @@ fn configure_native_control_theme(
     // column dividers cannot extend through the empty workspace.
     let association = match (target, theme) {
         (
-            NativeThemeTarget::FileList | NativeThemeTarget::AppearanceViewport,
+            NativeThemeTarget::FileList
+            | NativeThemeTarget::AppearanceViewport
+            | NativeThemeTarget::ApplyPreview,
             ResolvedTheme::Dark,
         ) => Some("DarkMode_Explorer"),
         _ => None,
@@ -1699,6 +1702,7 @@ mod native_control_theme_tests {
         for target in [
             NativeThemeTarget::FileList,
             NativeThemeTarget::AppearanceViewport,
+            NativeThemeTarget::ApplyPreview,
         ] {
             calls.clear();
             assert!(!configure_native_control_theme(

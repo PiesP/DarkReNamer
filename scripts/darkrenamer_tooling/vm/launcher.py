@@ -1536,7 +1536,7 @@ def verify_gui_flow(root, manifest, flow, require_checkpoints=False, gui_binding
         if not isinstance(observations, list) or len(observations) != 3:
             raise ValueError('Language flow screenshot foreground evidence is incomplete.')
         for observation, label, window_class in zip(observations,
-                ('prefix prompt', 'production rename preview', 'apply confirmation task dialog'),
+                ('prefix prompt', 'production rename preview', 'apply confirmation dialog'),
                 ('DarkReNamerInputWindow', 'DarkReNamerWindow', '#32770')):
             verify_flow_foreground_observation(observation, binding, label, window_class)
         if (type(flow.get('prefix_prompt_hwnd')) is not int or
@@ -1548,7 +1548,7 @@ def verify_gui_flow(root, manifest, flow, require_checkpoints=False, gui_binding
         observations = flow.get('foreground_observations')
         expected_observations = (
             ('production rename preview', 'DarkReNamerWindow'),
-            ('apply confirmation task dialog', '#32770'),
+            ('apply confirmation dialog', '#32770'),
         )
         if not isinstance(observations, list) or len(observations) != len(expected_observations):
             raise ValueError('VM candidate flow foreground observations are incomplete.')

@@ -217,7 +217,7 @@ class CampaignFixture:
         main = environment["target_display"]["hwnd"]
         events = []
         for ordinal, (action, automation) in enumerate(
-                (("escape", "CommandButton_2"), ("enter", "CommandLink_1101")), start=1):
+                (("escape", "2"), ("enter", "1101")), start=1):
             dialog = main + ordinal
             events.append({
                 "action": action, "input_method": "keyboard",

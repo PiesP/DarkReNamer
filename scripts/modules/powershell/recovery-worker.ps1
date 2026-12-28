@@ -191,7 +191,7 @@ function Invoke-AcceptanceApply {
         -Root $confirmation `
         -Process $process `
         -ExpectedSession $SessionId `
-        -AutomationId 'CommandLink_1101' `
+        -AutomationId '1101' `
         -ControlType ([Windows.Automation.ControlType]::Button) `
         -TimeoutSeconds $WaitSeconds `
         -Label 'exact apply confirmation' `
