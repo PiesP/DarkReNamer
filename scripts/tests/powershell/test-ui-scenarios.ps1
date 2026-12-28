@@ -654,6 +654,26 @@ try {
                 Assert-Equal (@($receipt.controls.PSObject.Properties.Value|Where-Object status -cne 'reachable').Count) 1 'Retained failed reachability row'
             }
         }
+        function Get-ElementObservation { param($Element) @{automation_id='1102'} }
+        function Move-TabFocusToId {
+            param($Process,$ExpectedSession,$AutomationId)
+            [DarkReNamerVmAcceptanceNative]::Calls.Add('tab:'+$AutomationId)
+            $target = [Windows.Automation.AutomationElement]::new()
+            $target.Current.NativeWindowHandle = $focusHandle
+            $target
+        }
+        function Send-AcceptanceTap {
+            param($Process,$ExpectedSession,$VirtualKey,$Label)
+            [DarkReNamerVmAcceptanceNative]::Calls.Add('key:'+$VirtualKey)
+        }
+        function Wait-UniqueAutomationWindow { param($Process,$ExpectedSession,$Owner,$Name,$TimeoutSeconds,$Label) $window }
+        $open = { Open-ObserverConfirmationDetails -Confirmation $window -Application @{process=$process;main=$window} -SessionId 1 -WaitSeconds 2 }
+        foreach ($focusHandle in @(101, 102)) {
+            [DarkReNamerVmAcceptanceNative]::Calls.Clear()
+            if ($focusHandle -eq 101) { $null = & $open } else { Assert-Fails $open 'different full-details button' }
+            $expected = if ($focusHandle -eq 101) { 'target:1102,tab:1102,key:13' } else { 'target:1102,tab:1102' }
+            Assert-Equal ([DarkReNamerVmAcceptanceNative]::Calls -join ',') $expected 'Enter only on the bound details button'
+        }
     }
     & {
         function New-ClipboardSnapshot {

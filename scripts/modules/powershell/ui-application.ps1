@@ -1706,13 +1706,17 @@ function Get-ObserverConfirmationEnd {
 }
 function Open-ObserverConfirmationDetails {
     param([Parameter(Mandatory)][Windows.Automation.AutomationElement] $Confirmation, [Parameter(Mandatory)][object] $Application, [Parameter(Mandatory)][int] $SessionId, [Parameter(Mandatory)][int] $WaitSeconds)
-    $button = Find-UniqueAutomationElement -Root $Confirmation -Process $Application.process -ExpectedSession $SessionId -AutomationId '1102' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'confirmation full-details command link' -RequireEnabled
+    $button = Find-UniqueAutomationElement -Root $Confirmation -Process $Application.process -ExpectedSession $SessionId -AutomationId '1102' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'confirmation full-details command link' -RequireEnabled -RequireWindowHandle
     if ($button.Current.Name -cne '예시 전체 정보 · 복사') { throw 'Confirmation full-details command text differs.' }
     $buttonObservation = Get-ElementObservation -Element $button
     if ($buttonObservation.automation_id -cne '1102') {
         throw "Full-details command link has unexpected AutomationId $($buttonObservation.automation_id)."
     }
-    $button.SetFocus()
+    # Tab lets the modal dialog update its default button before Enter.
+    $focused = Move-TabFocusToId -Process $Application.process -ExpectedSession $SessionId -AutomationId '1102'
+    if ($focused.Current.NativeWindowHandle -ne $button.Current.NativeWindowHandle) {
+        throw 'Keyboard navigation reached a different full-details button.'
+    }
     Send-AcceptanceTap -Process $Application.process -ExpectedSession $SessionId -VirtualKey 0x0D -Label 'confirmation full-details command link Enter'
     $details = Wait-UniqueAutomationWindow -Process $Application.process -ExpectedSession $SessionId -Owner $Application.main -Name 'DarkReNamer - 변경 예시 전체 정보' -TimeoutSeconds $WaitSeconds -Label 'confirmation full-details prompt'
     [pscustomobject]@{ window = $details; command_link = $buttonObservation }
