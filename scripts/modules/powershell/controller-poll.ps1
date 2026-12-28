@@ -220,6 +220,34 @@ function Open-NativeTaskPipe {
     } finally { $inherited.Dispose() }
 }
 
+function Invoke-NativeController {
+    param($Writer, $Reader, [string]$Event)
+
+    # Each event has one ASCII reply. Reject injected frames, truncation,
+    # unbounded messages and a stalled or disconnected local controller.
+    if ($Event.Length -gt 255 -or $Event -cnotmatch '\A[ -~]+\z') {
+        throw 'Invalid native controller event.'
+    }
+    $bytes = [Text.Encoding]::ASCII.GetBytes($Event + "`n")
+    $Writer.Write($bytes, 0, $bytes.Length)
+    $buffer = [char[]]::new(512)
+    $used = 0
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($used -lt $buffer.Length) {
+        $reply = $Reader.ReadAsync($buffer, $used, $buffer.Length - $used)
+        $remaining = 5000 - [int]$timer.ElapsedMilliseconds
+        if ($remaining -le 0 -or -not $reply.Wait($remaining)) { throw 'Native task controller timed out.' }
+        if ($reply.Result -eq 0) { break }
+        $used += $reply.Result
+        if ($buffer[$used - 1] -eq "`n") {
+            $line = [string]::new($buffer, 0, $used - 1)
+            if ($line -cmatch '\A[ -~]+\z') { return $line }
+            break
+        }
+    }
+    throw 'Invalid native task controller response.'
+}
+
 function Get-NativeTaskDecision {
     param($Poll, [long]$Registered, $Writer, $Reader)
 
@@ -229,12 +257,9 @@ function Get-NativeTaskDecision {
              elseif ($Poll.task_state -eq 'Ready') { 'ready-insensitive' } else { 'other' }
     $status = if ($Poll.result_status -ceq 'passed') { 'passed' }
               elseif ($Poll.result_status -in @('passed','failed')) { 'failed' } else { 'absent' }
-    $line = "$state $Registered $($Poll.last_run_time_ticks) $($Poll.task_result) $status`n"
-    $bytes = [Text.Encoding]::ASCII.GetBytes($line)
-    $Writer.Write($bytes, 0, $bytes.Length)
-    $reply = $Reader.ReadLineAsync()
-    if (-not $reply.Wait(5000)) { throw 'Native task controller timed out.' }
-    switch -CaseSensitive ($reply.Result) {
+    $eventLine = "$state $Registered $($Poll.last_run_time_ticks) $($Poll.task_result) $status"
+    switch -CaseSensitive (Invoke-NativeController $Writer $Reader $eventLine) {
+        'timeout' { throw 'VM test suite timed out.' }
         'wait' { return 'wait' }
         'collect' { return 'collect' }
         'early' { throw ('Guest test task failed before producing results: ' + $Poll.task_result) }

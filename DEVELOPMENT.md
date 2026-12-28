@@ -1041,6 +1041,23 @@ GUI-only and performance lanes retain their separate scopes. Repeat relevant
 display configurations and inspect the original captures; a focused language
 cycle does not establish the full GUI or release acceptance matrix.
 
+Every source build uses the [Rust build runner](scripts/windows_build.rs)
+compiled once per bundle from the bytes pinned by `WINDOWS_BUILD_SOURCES`.
+It selects a fixed Cargo xwin test command, runs the release application
+build and metadata query, and checks clean Git identity before and after
+the build and after staging. It also checks source identity after optional
+symbol measurement. On WSL it replaces itself with Cargo for each invocation.
+The Python launcher owns the private target directory and keeps the artifact
+admission check between test compilation and the application build. It verifies
+Cargo JSON, hashes the admitted files and writes the existing manifests.
+Prepared bundle reuse and exact-candidate runs skip the build runner.
+
+Single-run model, virtual execution and focused diagnostics share the same
+build and execution path. Each retains its own result verifier. For source
+builds, `--private-symbol-output` writes matching EXE/PDB pairs outside the
+transport bundle. The test profile in that receipt comes from the build
+selector. Virtual execution uses the release backend test binary.
+
 For ordinary source-built core runs, the host compiles
 [`native_evidence.rs`](scripts/native_evidence.rs) once in a private temporary
 directory, using the pinned toolchain. The authenticated VM launcher checks
@@ -1076,19 +1093,28 @@ are separate programs and neither is copied to the guest.
 
 For managed SSH core runs the same binary builds the fixed PowerShell 7
 argument vector and replaces itself with the verified host executable.
-A second instance reads normalized task samples over private pipes. It
-authorizes collection only after a fresh Ready result. A failed test report
-can be collected for diagnosis. Missing results, contradictory success,
-channel loss and malformed replies fail the run. The launcher checks the
-policy process exit and reaps it even when the session fails. PowerShell
-still owns remoting, task registration and sampling, bounded file transfer,
-and guest cleanup. PowerShell Direct retains its existing task decisions.
+A second instance drives a single ordered transaction over host-only pipes.
+It binds the SSH alias and options, checks the reported Windows endpoint,
+specifies the scheduled action and execution limit, and binds subsequent
+polls to the original task and registration time. A fresh Ready observation
+can authorize collection of a passing report or a failure for diagnosis.
+The transaction completes only after the adapter reports guest cleanup and
+session closure. Missing results, changed identities, out-of-order events
+and channel loss fail the run. No session or task is restarted on failure.
+
+PowerShell is the adapter for PSSession, transfer and Task Scheduler APIs.
+It independently checks the planned command against the expected guest
+action and keeps registration, verification and start together. Cleanup
+remains unconditional if the Rust process fails. The launcher owns process
+deadlines, strict failure preservation and reaping. Independent evidence
+validation is still required. PowerShell Direct and specialized observers
+retain their original session and task control paths.
 
 The private Windows helper still owns local credentials and the RDP client.
 Existing-desktop runs skip RDP control. Candidate, GUI and focused diagnostic
 paths keep their original host prerequisites and helper interface.
-After reviewing controller changes, update `WINDOWS_HOST_SOURCES` in the VM
-launcher and regenerate and check the tooling bundle. Run the registered
+After reviewing host changes, update the affected `WINDOWS_HOST_SOURCES`
+or `WINDOWS_BUILD_SOURCES` entry in the launcher and regenerate and check the tooling bundle. Run the registered
 `windows-vm-runner` suite and verify actual managed start and cleanup on
 the prepared VM.
 
@@ -1171,6 +1197,14 @@ Hyper-V VM identity and name. The controller resolves and rechecks the GUID,
 connects PowerShell Direct by GUID, and verifies the returned transport identity.
 Without the optional GUID, it first resolves one exact VM name and pins that
 resolved GUID for the session.
+
+The Direct bootstrap parses every bundled PowerShell module under Windows
+PowerShell 5.1 before establishing the remote session. Keep controller and
+job helper sources compatible with the Desktop compiler and .NET Framework.
+The guest task itself still requires the verified PowerShell 7 executable.
+Both the Desktop and Core workspace adapters apply the supplied security
+descriptor at directory creation. The Windows bootstrap regression parses
+the bundle and compiles the root guard and job helper with the legacy engine.
 
 PowerShell Direct credentials stay outside the checkout and bundle. By default
 that transport loads the Windows host user's local

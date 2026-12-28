@@ -11,6 +11,10 @@ using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 public sealed class DarkReNamerVmOwnedRootGuard : IDisposable {
+    static byte[] Digest(byte[] data) {
+        using (SHA256 algorithm = SHA256.Create()) { return algorithm.ComputeHash(data); }
+    }
+
     const uint READ_ATTRIBUTES = 0x80, LIST_DIRECTORY = 1, READ_CONTROL = 0x20000;
     const uint DELETE = 0x10000, SYNCHRONIZE = 0x100000;
     const uint SHARE_READ = 1, OPEN_EXISTING = 3, FILE_OPEN = 1;
@@ -563,7 +567,8 @@ public sealed class DarkReNamerVmOwnedRootGuard : IDisposable {
     // any target handle. No original retained root is admitted here.
     public sealed class ExactManifestTxFFixtureLease : IDisposable {
         public sealed class FixtureLeaseProtocol {
-            public string State { get; private set; } = "prepared";
+            public string State { get; private set; }
+            public FixtureLeaseProtocol() { State = "prepared"; }
             public bool ClosureUnknown { get; private set; }
             public void Acquired() {
                 if (State != "prepared") throw new InvalidOperationException("Phase B acquisition cannot repeat.");
@@ -685,7 +690,7 @@ public sealed class DarkReNamerVmOwnedRootGuard : IDisposable {
             }
         }
         static void RequireRunPrivateDirectory(string path, string currentSid) {
-            DirectorySecurity acl = FileSystemAclExtensions.GetAccessControl(new DirectoryInfo(path));
+            DirectorySecurity acl = new DirectoryInfo(path).GetAccessControl();
             if (!acl.AreAccessRulesProtected ||
                 acl.GetOwner(typeof(SecurityIdentifier)).Value != currentSid)
                 throw new InvalidOperationException("Run fixture directory owner or ACL is not private.");
@@ -710,11 +715,12 @@ public sealed class DarkReNamerVmOwnedRootGuard : IDisposable {
         static void RequireRunBatchBinding(string scopePath, string batchGuid,
             string expectedSourceSha, string expectedVmGuid, string expectedSid,
             string runsRootId, string batchRootId, string authoritySha) {
+            Guid vm;
             if (!ExactSetEngine.LowerHex(expectedSourceSha, 40) ||
                 !ExactSetEngine.LowerHex(runsRootId, 48) ||
                 !ExactSetEngine.LowerHex(batchRootId, 48) ||
                 !ExactSetEngine.LowerHex(authoritySha, 64) ||
-                !Guid.TryParseExact(expectedVmGuid, "D", out Guid vm) ||
+                !Guid.TryParseExact(expectedVmGuid, "D", out vm) ||
                 vm == Guid.Empty || expectedVmGuid != vm.ToString("D") ||
                 String.IsNullOrEmpty(expectedSid) ||
                 WindowsIdentity.GetCurrent().User.Value != expectedSid)
@@ -756,7 +762,7 @@ public sealed class DarkReNamerVmOwnedRootGuard : IDisposable {
                 bytes = new byte[count];
                 Array.Copy(bounded, bytes, count);
             }
-            string observedSha = BitConverter.ToString(SHA256.HashData(bytes)).Replace("-", "")
+            string observedSha = BitConverter.ToString(Digest(bytes)).Replace("-", "")
                 .ToLowerInvariant();
             if (observedSha != authoritySha)
                 throw new InvalidOperationException("Run fixture batch authority bytes changed.");
@@ -841,7 +847,7 @@ public sealed class DarkReNamerVmOwnedRootGuard : IDisposable {
                     throw new InvalidOperationException("Phase B fixture ancestor is a reparse point.");
             }
             SecurityIdentifier current = WindowsIdentity.GetCurrent().User;
-            DirectorySecurity acl = FileSystemAclExtensions.GetAccessControl(new DirectoryInfo(exactScope));
+            DirectorySecurity acl = new DirectoryInfo(exactScope).GetAccessControl();
             if (!acl.AreAccessRulesProtected || !acl.GetOwner(typeof(SecurityIdentifier)).Equals(current))
                 throw new InvalidOperationException("Phase B fixture root is not private to the current owner.");
             foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier))) {
@@ -857,7 +863,7 @@ public sealed class DarkReNamerVmOwnedRootGuard : IDisposable {
                 authorityInfo.Length > 1024)
                 throw new InvalidOperationException("Phase B fixture authority file is absent or unsafe.");
             string[] lines = File.ReadAllLines(authorityPath, Encoding.UTF8);
-            string nonceSha = BitConverter.ToString(SHA256.HashData(Encoding.UTF8.GetBytes(nonce)))
+            string nonceSha = BitConverter.ToString(Digest(Encoding.UTF8.GetBytes(nonce)))
                 .Replace("-", "").ToLowerInvariant();
             if (lines.Length != 6 || lines[0] != expectedSourceSha || lines[1] != nonceSha ||
                 !String.Equals(lines[2], exactScope, StringComparison.OrdinalIgnoreCase) ||
@@ -939,7 +945,7 @@ public sealed class DarkReNamerVmOwnedRootGuard : IDisposable {
         public int CommitCalls { get; private set; }
         public int RollbackCalls { get; private set; }
         public int LastNativeError { get; private set; }
-        public string Settlement { get; private set; } = "not-started";
+        public string Settlement { get; private set; }
         public bool TargetHandlesClosed { get; private set; }
         public int HeldEntryCount { get { return held.Count; } }
         public string ApprovedDigest { get { return approvedDigest; } }
@@ -1024,13 +1030,14 @@ public sealed class DarkReNamerVmOwnedRootGuard : IDisposable {
                         stream.WriteByte((byte)(unit >> 8));
                     }
                 }
-                return BitConverter.ToString(SHA256.HashData(stream.ToArray()))
+                return BitConverter.ToString(Digest(stream.ToArray()))
                     .Replace("-", "").ToLowerInvariant();
             }
         }
 
         readonly IExactSetPreparation preparation;
         public ExactSetEngine(IExactSetPreparation prepared) {
+            Settlement = "not-started";
             if (prepared == null || String.IsNullOrEmpty(prepared.Scope) ||
                 String.IsNullOrEmpty(prepared.Target) ||
                 !LowerHex(prepared.SourceSha, 40) || !LowerHex(prepared.NonceSha, 64) ||

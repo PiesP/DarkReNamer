@@ -1179,6 +1179,69 @@ class VmRunnerTests(unittest.TestCase):
                                 '--virtual-execution-count', '100',
                                 '--virtual-execution-iteration', '1'])
 
+    def test_one_shot_diagnostics_forward_private_symbols_before_launch(self):
+        private = self.root / 'private-symbols'
+        base = ['--ssh-host', 'prepared-vm', '--expected-vm-id',
+                '11111111-2222-3333-4444-555555555555', '--private-symbol-output', str(private)]
+        for options, expected in (
+            (['--virtual-execution-count', '1000', '--virtual-execution-iteration', '0'],
+             {'virtual_execution': (1000, 0)}),
+            (['--profile-runtime-model'], {'runtime_model': True}),
+            (['--focused-icon-tests', '--native-test-profile', 'debug'],
+             {'focused_kind': 'icon', 'focused_case': None, 'focused_profile': 'debug'}),
+            (['--focused-refresh-tests', '--native-test-profile', 'release'],
+             {'focused_kind': 'refresh', 'focused_case': None, 'focused_profile': 'release'}),
+        ):
+            with self.subTest(options=options), \
+                    mock.patch.object(vm, 'prepare_transport', return_value=(self.root, None, 'pwsh')), \
+                    mock.patch.object(vm, 'build_bundle', side_effect=RuntimeError('build failed')) as build, \
+                    mock.patch.object(vm, 'run_controller') as launch:
+                with self.assertRaisesRegex(RuntimeError, 'build failed'):
+                    vm.main(REPOSITORY_ROOT, base + options)
+                build.assert_called_once_with(REPOSITORY_ROOT, self.root, None,
+                                              private_symbol_output=private, **expected)
+                launch.assert_not_called()
+
+    def test_diagnostic_controller_failure_cannot_publish_a_success(self):
+        for options, verifier, kind in (
+            (['--profile-runtime-model'], 'verify_runtime_model_result', None),
+            (['--virtual-execution-count', '100', '--virtual-execution-iteration', '1'],
+             'verify_virtual_execution_result', None),
+            (['--focused-icon-tests', '--native-test-profile', 'debug'],
+             'verify_focused_native_result', 'icon'),
+            (['--focused-refresh-tests', '--native-test-profile', 'release'],
+             'verify_focused_native_result', 'refresh'),
+        ):
+            for failed in (False, True):
+                with self.subTest(options=options, failed=failed):
+                    root = self.root / (options[0] + str(failed))
+                    root.mkdir()
+                    (root / 'bundle.json').write_text('{}')
+                    (root / 'result.json').write_text('{"case": 1}')
+                    observed = {'status': 'passed', 'records': 183, 'test_profile': 'debug',
+                                'passed': 1, 'failed': 0}
+                    argv = ['--ssh-host', 'vm', '--expected-vm-id',
+                            '11111111-2222-3333-4444-555555555555', *options]
+                    failure = subprocess.CalledProcessError(1, ['controller']) if failed else None
+                    with mock.patch.object(vm, 'prepare_transport', return_value=(root, None, 'pwsh')), \
+                            mock.patch.object(vm, 'build_bundle', return_value={'case': 2}), \
+                            mock.patch.object(vm, 'run_controller', side_effect=failure) as execute, \
+                            mock.patch.object(vm, verifier, return_value=observed) as verify:
+                        model = options[0] == '--profile-runtime-model'
+                        if model and failed:
+                            with self.assertRaisesRegex(RuntimeError, 'failed after collection'):
+                                vm.main(REPOSITORY_ROOT, argv)
+                        else:
+                            self.assertEqual(vm.main(REPOSITORY_ROOT, argv), int(failed))
+                        execute.assert_called_once()
+                        self.assertEqual(execute.call_args.args[1].expected_bundle_manifest_sha256,
+                                         vm.sha256(root / 'bundle.json'))
+                        verify.assert_called_once_with(
+                            root, {'case': 2}, {'case': 1}, 'ssh', argv[3],
+                            vm.sha256(REPOSITORY_ROOT / 'config/vm-automated-v2.json'),
+                            **({'kind': kind} if kind else {}))
+                        self.assertEqual((root / 'validation-result.json').exists(), model and not failed)
+
     def test_virtual_execution_receipt_rejects_incomplete_or_reclassified_runs(self):
         output = self.virtual_execution_output()
         observed = vm.verify_virtual_execution_lines(
@@ -2875,22 +2938,30 @@ class VmRunnerTests(unittest.TestCase):
                             source_values=None, outputs=None, target_directories=None,
                             target_permissions=None, reported_artifact_path=None,
                             reported_metadata_target=None, focused_profile=None,
-                            focused_case=None, focused_kind='icon',
+                            focused_case=None, focused_kind='icon', refresh_profile=False,
                             virtual_execution=None, runtime_model=False, commands=None,
                             private_symbol_output=None,
-                            missing_pdb=None, additional_test=False):
+                            missing_pdb=None, additional_test=False, tooling=None):
         outputs = outputs if outputs is not None else {}
         target_directories = target_directories if target_directories is not None else []
         target_permissions = target_permissions if target_permissions is not None else []
 
+        profile_by_selector = {
+            'workspace': 'debug', 'focused-debug': 'debug', 'focused-release': 'release',
+            'runtime-model': 'release', 'refresh-profile': 'release', 'virtual-execution': 'release',
+        }
+        build_tool = str(self.root / 'windows-build-tool')
+
         def run(command, **kwargs):
+            self.assertEqual(command[0], build_tool)
+            self.assertEqual(command[2], str(repo))
             if commands is not None:
                 commands.append(command)
-            target_root = Path(kwargs['env']['CARGO_TARGET_DIR'])
+            target_root = Path(command[3])
             target_directories.append(target_root)
             target_permissions.append(stat.S_IMODE(target_root.stat().st_mode))
-            if command[1:3] == ['xwin', 'test']:
-                profile = 'release' if focused_profile == 'release' or virtual_execution or runtime_model else 'debug'
+            if command[1] == 'test':
+                profile = profile_by_selector[command[4]]
                 artifact = target_root / vm.TARGET / profile / 'deps' / 'suite.exe'
                 artifact.parent.mkdir(parents=True)
                 artifact.write_bytes(b'test executable bytes')
@@ -2900,7 +2971,7 @@ class VmRunnerTests(unittest.TestCase):
                 compiler_artifact = {
                     'reason': 'compiler-artifact', 'profile': {'test': True},
                     'target': {'name': ('rename_windows_backend' if virtual_execution else
-                                        'darknamer_app' if focused_profile or runtime_model else 'suite')},
+                                        'darknamer_app' if command[4] != 'workspace' else 'suite')},
                     'executable': str(reported_artifact_path or artifact),
                 }
                 kwargs['stdout'].write(json.dumps(compiler_artifact) + '\n')
@@ -2911,36 +2982,84 @@ class VmRunnerTests(unittest.TestCase):
                         second.with_suffix('.pdb').write_bytes(b'other test PDB bytes')
                     kwargs['stdout'].write(json.dumps(dict(
                         compiler_artifact, target={'name': 'other'}, executable=str(second))) + '\n')
-            elif command[1:3] == ['xwin', 'build']:
+            elif command[1] == 'application':
                 application = target_root / vm.TARGET / 'release' / 'DarkReNamer.exe'
                 application.parent.mkdir(parents=True, exist_ok=True)
                 application.write_bytes(b'application executable bytes')
                 if private_symbol_output is not None and missing_pdb != 'application':
                     application.with_suffix('.pdb').write_bytes(b'application PDB bytes')
                 outputs['application'] = application
+            else:
+                self.fail('Unexpected Windows build tool command: ' + repr(command))
             return subprocess.CompletedProcess(command, 0)
 
         statuses = iter(status_values or ['', '', '', ''])
         revisions = iter(source_values or ['a' * 40] * 4)
 
-        def check_output(command, **kwargs):
-            if command[:2] == ['git', 'status']:
-                return next(statuses)
-            if command[:2] == ['git', 'rev-parse']:
-                return next(revisions)
-            if command[:2] == ['cargo', 'metadata']:
-                target_directories.append(Path(kwargs['env']['CARGO_TARGET_DIR']))
-                target = reported_metadata_target or kwargs['env']['CARGO_TARGET_DIR']
-                return json.dumps({'target_directory': str(target)})
-            raise AssertionError('unexpected subprocess command: ' + repr(command))
+        def build_source(binary, source_repo, phase, argument):
+            self.assertEqual((str(binary), source_repo), (build_tool, repo))
+            if phase == 'source':
+                self.assertFalse(next(statuses))
+                return next(revisions) + '\n' + profile_by_selector[argument] + '\n'
+            revision = next(revisions)
+            status = next(statuses) if revision == argument or phase == 'check-bundle' else None
+            if revision != argument or status:
+                raise RuntimeError({
+                    'check-build': 'Checkout changed during the build',
+                    'check-bundle': 'Checkout changed during source-built bundle creation',
+                    'check-symbols': 'Checkout or measurement script changed during private symbol measurement',
+                }[phase])
 
-        with mock.patch.object(vm.subprocess, 'run', side_effect=run), \
+        def check_output(command, **kwargs):
+            self.assertEqual(command[:3], [build_tool, 'metadata', str(repo)])
+            target_directories.append(Path(command[3]))
+            target = reported_metadata_target or command[3]
+            return json.dumps({'target_directory': str(target)})
+
+        @contextmanager
+        def compile_tool(source_repo):
+            self.assertEqual(source_repo, repo)
+            yield Path(build_tool)
+
+        with mock.patch.object(vm, 'windows_build_tool', side_effect=compile_tool), \
+             mock.patch.object(vm, 'windows_build_source', side_effect=build_source), \
+             mock.patch.object(vm.subprocess, 'run', side_effect=run), \
              mock.patch.object(vm.subprocess, 'check_output', side_effect=check_output):
-            return vm.build_bundle(repo, output, focused_profile=focused_profile,
+            return vm.build_bundle(repo, output, tooling, focused_profile=focused_profile,
                                    focused_case=focused_case, focused_kind=focused_kind,
-                                   virtual_execution=virtual_execution,
+                                   refresh_profile=refresh_profile, virtual_execution=virtual_execution,
                                    runtime_model=runtime_model,
                                    private_symbol_output=private_symbol_output)
+
+    def test_windows_build_rust_contracts(self):
+        binary = self.root / ('windows-build-tests.exe' if os.name == 'nt' else 'windows-build-tests')
+        subprocess.run(['rustc', '--edition=2024', '-Dwarnings', '--test',
+                        str(SCRIPT_ROOT / 'windows_build.rs'), '-o', str(binary)],
+                       cwd=REPOSITORY_ROOT, check=True, timeout=120)
+        subprocess.run([str(binary)], check=True, timeout=30)
+
+    def test_windows_build_source_must_match_before_compilation(self):
+        (self.root / 'scripts').mkdir()
+        (self.root / 'scripts' / 'windows_build.rs').write_bytes(b'changed host build source')
+        with mock.patch.object(vm.subprocess, 'run') as run:
+            with self.assertRaisesRegex(ValueError, 'Windows build runner source digest mismatch'):
+                with vm.windows_build_tool(self.root):
+                    self.fail('Unverified Windows build source was compiled.')
+            run.assert_not_called()
+
+    def test_source_bundle_routes_refresh_profile_and_stages_verified_tooling(self):
+        repo, target, _, _, _ = self.source_build_inputs('-refresh-profile')
+        bundle = self.root / 'refresh-profile-bundle'
+        commands = []
+        tooling = object()
+        with mock.patch.object(vm, 'stage_verified_tooling') as stage:
+            manifest = self.build_source_bundle(repo, target, bundle, refresh_profile=True,
+                                                tooling=tooling, commands=commands)
+        stage.assert_called_once_with(tooling, bundle)
+        self.assertEqual(commands[0][1], 'test')
+        self.assertEqual(commands[0][4], 'refresh-profile')
+        self.assertEqual(manifest['diagnostic']['test_profile'], 'release')
+        self.assertEqual(manifest['diagnostic']['test_name'], vm.REFRESH_PROFILE_TEST)
 
     def test_runtime_model_cli_and_source_bundle_are_fixed_and_separate(self):
         args = vm.parse_arguments(['--ssh-host', 'prepared-vm', '--expected-vm-id',
@@ -2968,9 +3087,8 @@ class VmRunnerTests(unittest.TestCase):
             'test_name': vm.RUNTIME_MODEL_TEST, 'scope': vm.RUNTIME_MODEL_SCOPE,
             'schema_version': 1, 'records': 183})
         self.assertEqual([row['name'] for row in manifest['test_binaries']], ['darknamer_app'])
-        self.assertIn('--release', commands[0])
-        self.assertIn('--lib', commands[0])
-        self.assertNotIn('--workspace', commands[0])
+        self.assertEqual(commands[0][1], 'test')
+        self.assertEqual(commands[0][4], 'runtime-model')
         private = self.root / 'runtime-model-symbols'
         def measure(_script, exe, pdb, output):
             record = {'schema_version': 1,
@@ -3134,10 +3252,28 @@ class VmRunnerTests(unittest.TestCase):
             'scope': 'vm-durable', 'variant': 'baseline', 'topology': 'same-parent'})
         self.assertEqual([row['name'] for row in manifest['test_binaries']],
                          ['rename_windows_backend'])
-        self.assertIn('--release', commands[0])
-        self.assertEqual(commands[0][commands[0].index('--test') + 1],
-                         'rename_windows_backend')
-        self.assertNotIn('--workspace', commands[0])
+        self.assertEqual(commands[0][1], 'test')
+        self.assertEqual(commands[0][4], 'virtual-execution')
+
+    def test_virtual_execution_private_symbols_record_the_release_profile(self):
+        repo, target, _, _, _ = self.source_build_inputs('-virtual-symbols')
+        bundle = self.root / 'virtual-symbol-bundle'
+        private = self.root / 'virtual-private-symbols'
+
+        def measure(_script, exe, pdb, output):
+            record = {'schema_version': 1, 'executable': {'sha256': vm.sha256(exe)},
+                      'debug_symbols': {'pdb_sha256': vm.sha256(pdb),
+                                        'guid': '4f7eddc7-cf33-b9e9-4c4c-44205044422e', 'age': 1}}
+            output.write_text(json.dumps(record))
+            return record
+
+        with mock.patch.object(vm, 'measure_private_binary', side_effect=measure):
+            manifest = self.build_source_bundle(repo, target, bundle, virtual_execution=(100, 0),
+                                                private_symbol_output=private)
+        receipt = json.loads((private / 'private-symbols.json').read_text())
+        self.assertEqual(manifest['diagnostic']['test_profile'], 'release')
+        self.assertEqual(receipt['test_profile'], 'release')
+        self.assertEqual(receipt['bundle_manifest_sha256'], vm.sha256(bundle / 'bundle.json'))
 
     def test_private_symbols_are_external_and_bound_to_source_bundle(self):
         repo, target, _, _, _ = self.source_build_inputs('-private-symbols')
@@ -3281,10 +3417,8 @@ class VmRunnerTests(unittest.TestCase):
                                    for case in vm.FOCUSED_ICON_CASES]})
                 self.assertEqual([row['name'] for row in manifest['test_binaries']],
                                  ['darknamer_app'])
-                test_command = commands[0]
-                self.assertIn('--lib', test_command)
-                self.assertNotIn('--workspace', test_command)
-                self.assertEqual('--release' in test_command, profile == 'release')
+                self.assertEqual(commands[0][1], 'test')
+                self.assertEqual(commands[0][4], 'focused-' + profile)
                 selected = self.build_source_bundle(
                     repo, target, self.root / ('selected-' + profile),
                     focused_profile=profile, focused_case=vm.FOCUSED_ICON_CASES[2])
@@ -3306,8 +3440,8 @@ class VmRunnerTests(unittest.TestCase):
                                    for case in vm.FOCUSED_REFRESH_CASES]})
                 self.assertEqual([row['name'] for row in manifest['test_binaries']],
                                  ['darknamer_app'])
-                self.assertIn('--lib', commands[0])
-                self.assertEqual('--release' in commands[0], profile == 'release')
+                self.assertEqual(commands[0][1], 'test')
+                self.assertEqual(commands[0][4], 'focused-' + profile)
                 selected = self.build_source_bundle(
                     repo, target, self.root / ('native-refresh-single-' + profile),
                     focused_profile=profile, focused_kind='refresh',
@@ -3934,17 +4068,25 @@ try {
     $ExpectedDesktopSid
     $AcceptanceProfileSha256
     $ExpectedBundleManifestSha256
+    $task = 'DarkReNamerTests-' + 'a' * 32
+    $vm = '12345678-1234-5678-9abc-123456789abc'
+    Invoke-NativeController $writer $reader "connect $SshHost 7.4"
+    Invoke-NativeController $writer $reader "endpoint Win32NT 7.4.1 admin $vm"
+    $plan = Invoke-NativeController $writer $reader "schedule $task 1 $TestTimeoutSeconds 2400 v2"
+    if (-not $plan.StartsWith('schedule 2460 -NoProfile ')) { throw 'Invalid task action.' }
+    Invoke-NativeController $writer $reader "running $task 10"
     foreach ($state in 'Running', 'Ready') {
         $sample = Resolve-ObserverTaskPollState passed $state 0 10 11
         Get-NativeTaskDecision $sample 10 $writer $reader
     }
+    Invoke-NativeController $writer $reader "closed $task"
 } finally {
     $reader.Dispose()
     $writer.Dispose()
 }
 """, encoding='utf-8')
         lease = self.desktop_lease()
-        with vm.desktop_host_tool(REPOSITORY_ROOT) as host, vm.native_poll_channel(host) as pipes:
+        with vm.desktop_host_tool(REPOSITORY_ROOT) as host, vm.native_control_channel(host, args) as pipes:
             # This fixture has no VM credentials. Hosted CI can install pwsh under a runner-owned prefix.
             pwsh = shutil.which('pwsh')
             self.assertIsNotNone(pwsh)
@@ -3958,21 +4100,42 @@ try {
                     raise
                 self.assertEqual(process.returncode, 0)
                 self.assertEqual(output.splitlines(), [str(process.pid), 'vm', 'core',
-                                 lease['expectedGuestSid'], 'b' * 64, 'a' * 64, 'wait', 'collect'])
+                                 lease['expectedGuestSid'], 'b' * 64, 'a' * 64,
+                                 'connect vm yes yes no', 'stage', 'poll', 'wait', 'collect', 'done'])
 
     def test_native_task_channel_requires_a_collection_and_reaps_failures(self):
+        args = vm.parse_arguments(['--ssh-host', 'vm'])
+        task = b'DarkReNamerTests-' + b'b' * 32
+        setup = [
+            (b'connect vm 7.4', b'connect vm yes yes no'),
+            (b'endpoint Win32NT 7.4 admin 11111111-2222-3333-4444-555555555555', b'stage'),
+            (b'schedule ' + task + b' 3 ' + str(args.test_timeout_seconds).encode() + b' 2400 v2',
+             b'schedule 2460 -NoProfile '),
+            (b'running ' + task + b' 10', b'poll'),
+        ]
+
+        def start(read, write):
+            for message, expected in setup:
+                os.write(write, message + b'\n')
+                self.assertTrue(os.read(read, 512).startswith(expected))
+
         with vm.desktop_host_tool(REPOSITORY_ROOT) as host:
-            with vm.native_poll_channel(host) as (read, write):
+            with vm.native_control_channel(host, args) as (read, write):
+                start(read, write)
                 os.write(write, b'other 10 11 0 passed\n')
                 self.assertEqual(os.read(read, 16), b'wait\n')
                 os.write(write, b'ready 10 11 1 failed\n')
                 self.assertEqual(os.read(read, 16), b'collect\n')
-            for message in (b'', b'ready 0 1 0 passed', b'x' * 129, b'ready 10 11 1 passed\n'):
+                os.write(write, b'closed ' + task + b'\n')
+                self.assertEqual(os.read(read, 16), b'done\n')
+            for message in (b'', b'ready 10 11 0 passed', b'x' * 257, b'ready 10 11 1 passed\n',
+                            b'ready 10 11 0 passed\n', b'ready 9 11 0 passed\n'):
                 with self.subTest(message=message), self.assertRaisesRegex(RuntimeError, 'authorize'):
-                    with vm.native_poll_channel(host) as (_, write):
+                    with vm.native_control_channel(host, args) as (read, write):
+                        start(read, write)
                         os.write(write, message)
             with self.assertRaisesRegex(ValueError, 'original failure'):
-                with vm.native_poll_channel(host):
+                with vm.native_control_channel(host, args):
                     raise ValueError('original failure')
 
     def test_native_rdp_uses_one_host_and_stops_on_controller_failure(self):

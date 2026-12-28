@@ -2990,10 +2990,19 @@ while (-not [IO.File]::Exists($ReleasePath)) { Start-Sleep -Milliseconds 50 }
         $processLedgerIndex -lt 0 -or $runtimeDeleteIndex -le $processLedgerIndex) {
         throw 'Core observer protection must precede the open result writer, and runtime deletion must follow closed process-job evidence.'
     }
-    if ([regex]::Matches(
-            $hostRunnerText,
-            '\[System\.IO\.FileSystemAclExtensions\]::CreateDirectory\('
-        ).Count -ne 8 -or
+    $directoryCalls = [regex]::Matches($hostRunnerText,
+        '(?m)^\s*New-DrVmSecuredDirectory -Security (\$\w+) -Path (\$\w+)\s*$')
+    $directoryPairs = @($directoryCalls | ForEach-Object { $_.Groups[1].Value + ' ' + $_.Groups[2].Value })
+    $expectedPairs = @(
+        '$baseSecurity $base', '$trustedTaskSecurity $trustedTaskRoot',
+        '$trustedTaskSecurity $directoryPath', '$trustedTaskSecurity $trustedOutputRoot',
+        '$trustedTaskSecurity $trustedPrivateRoot', '$trustedTaskSecurity $outputDirectory',
+        '$security $path', '$rootSecurity $path'
+    )
+    if ($directoryCalls.Count -ne 8 -or ($directoryPairs -join ',') -cne ($expectedPairs -join ',') -or
+        [regex]::Matches($hostRunnerText, '\[System\.IO\.FileSystemAclExtensions\]::CreateDirectory\(').Count -ne 1 -or
+        -not $hostRunnerText.Contains('[System.IO.FileSystemAclExtensions]::CreateDirectory($Security, $Path)') -or
+        -not $hostRunnerText.Contains('[IO.DirectoryInfo]::new($Path).Create($Security)') -or
         $hostRunnerText.IndexOf('[IO.Directory]::CreateDirectory(', [StringComparison]::Ordinal) -ge 0) {
         throw 'Every security-sensitive VM directory must be created with its explicit ACL in one operation.'
     }
@@ -3043,6 +3052,45 @@ while (-not [IO.File]::Exists($ReleasePath)) { Start-Sleep -Milliseconds 50 }
     )
     if ($controllerEntryErrors.Count -ne 0) {
         throw 'The controller entrypoint must parse before its cleanup contract is exercised.'
+    }
+    $taskDefinitions = @($controllerEntryAst.FindAll({
+        param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -ceq 'Complete-DrControllerV2TaskExecution'
+    }, $true))
+    if ($taskDefinitions.Count -ne 1) { throw 'Expected one controller task binding guard.' }
+    & {
+        . ([scriptblock]::Create($taskDefinitions[0].Extent.Text))
+        $taskName = 'DarkReNamerTests-' + 'a' * 32
+        $engine = [pscustomobject]@{ action_executable='C:\vm\pwsh.exe'
+            action_arguments='-File ' + $taskName + ' -AcceptanceProfileId vm-automated-v2-owned-resources'
+            registered_last_run_time_ticks=10L }
+        $life = [pscustomobject]@{ pid=42; start_time_utc_ticks='100'; session_id=2
+            owner_sid='S-1-5-21-1-2-3-1001'; image_path=$engine.action_executable
+            command_line=$engine.action_executable + ' ' + $engine.action_arguments }
+        $binding = @{Session='fixture';TaskName=$taskName;RunnerSid=$life.owner_sid;SessionId=2
+            Engine=$engine;CompletedTicks=11L;TaskResult=0;Result=[pscustomobject]@{observer_lifecycle=$life}}
+        $requests = [Collections.Generic.List[object]]::new()
+        function Invoke-Command {
+            param($Session, $ArgumentList, $ScriptBlock)
+            $requests.Add($ArgumentList)
+            $true
+        }
+        foreach ($value in @([int]42, [long]42)) {
+            $life.pid = $value
+            $requests.Clear()
+            $observed = Complete-DrControllerV2TaskExecution @binding
+            if (!$observed.observer_lifetime_absent -or $requests.Count -ne 2 -or
+                $requests[0][0] -cne $life.command_line -or $requests[1] -ne 42) {
+                throw 'The exact task command and PID must both be checked.'
+            }
+        }
+        $requests.Clear()
+        foreach ($invalid in @($null, $true, '42', 42.0, 0, -1, 4294967296L)) {
+            $life.pid = $invalid
+            Assert-Fails { Complete-DrControllerV2TaskExecution @binding } 'did not bind its original process lifetime'
+        }
+        if ($requests.Count) { throw 'Invalid observer PID reached a guest request.' }
     }
     $identityDefinitions = @($controllerEntryAst.FindAll({
         param($node)
@@ -3620,10 +3668,14 @@ if ($waitProbeResult.natural_status -cne 'natural-exit' -or
         [StringComparison]::Ordinal
     )
     $resultReadIndex = $hostRunnerText.IndexOf(
-        '$data = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json',
+        '$data = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json',
         $corePollParamIndex,
         [StringComparison]::Ordinal
     )
+    if (-not $hostRunnerText.Contains(
+            'Get-Content -LiteralPath (Join-Path $BundleRoot ''result.json'') -Raw -Encoding UTF8 | ConvertFrom-Json')) {
+        throw 'The host must preserve UTF-8 in the native result on Windows PowerShell.'
+    }
     $registeredRunTimeIndex = $hostRunnerText.IndexOf(
         '$registeredLastRunTimeTicks = [long]$registered.LastRunTime.Ticks',
         [StringComparison]::Ordinal
@@ -3736,6 +3788,20 @@ if ($waitProbeResult.natural_status -cne 'natural-exit' -or
     }
     try {
         $null = New-SshControllerSession -HostAlias 'darkrenamer-vm'
+        $originalOptions = $script:capturedSshSession.options
+        $script:capturedSshSession = $null
+        foreach ($policy in @('', 'connect other yes yes no', 'connect darkrenamer-vm yes no no',
+                'connect darkrenamer-vm no yes no', 'connect darkrenamer-vm yes yes yes')) {
+            Assert-Fails {
+                New-SshControllerSession -HostAlias 'darkrenamer-vm' -NativePolicy $policy
+            } 'Invalid native SSH policy'
+        }
+        if ($null -ne $script:capturedSshSession) { throw 'A rejected policy opened a session.' }
+        $null = New-SshControllerSession -HostAlias 'darkrenamer-vm' -NativePolicy 'connect darkrenamer-vm yes yes no'
+        if ($originalOptions.Count -ne 3 -or $originalOptions.BatchMode -cne 'yes' -or
+            $originalOptions.StrictHostKeyChecking -cne 'yes' -or $originalOptions.ForwardAgent -cne 'no') {
+            throw 'Compatibility SSH policy changed.'
+        }
     }
     finally {
         Remove-Item Function:\New-PSSession

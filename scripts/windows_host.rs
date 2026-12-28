@@ -131,17 +131,7 @@ fn ssh_core(args: &[String]) -> Result<Command, &'static str> {
     {
         return Err("Invalid SSH core binding.");
     }
-    if !vm.is_empty()
-        && (vm.len() != 36
-            || !vm.bytes().enumerate().all(|(i, b)| {
-                if matches!(i, 8 | 13 | 18 | 23) {
-                    b == b'-'
-                } else {
-                    b.is_ascii_hexdigit()
-                }
-            })
-            || vm == "00000000-0000-0000-0000-000000000000")
-    {
+    if !vm.is_empty() && !vm_id(vm) {
         return Err("Invalid VM identity.");
     }
     let root = std::env::current_dir().map_err(|_| "Cannot resolve the native bundle.")?;
@@ -210,30 +200,154 @@ fn decision(line: &str) -> Option<&'static str> {
     })
 }
 
-fn poll_core() -> ExitCode {
-    use std::io::{self, BufRead, Read, Write};
-    let mut input = io::stdin().lock();
-    let mut text = String::new();
-    loop {
-        text.clear();
-        if input.by_ref().take(128).read_line(&mut text).is_err() || !text.ends_with('\n') {
-            return ExitCode::FAILURE;
-        }
-        let Some(verdict) = decision(&text) else {
-            return ExitCode::FAILURE;
-        };
-        println!("{verdict}");
-        if io::stdout().flush().is_err() {
-            return ExitCode::FAILURE;
-        }
-        if verdict != "wait" {
-            return if verdict == "collect" {
-                ExitCode::SUCCESS
+fn vm_id(vm: &str) -> bool {
+    vm.len() == 36
+        && vm.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
             } else {
-                ExitCode::FAILURE
-            };
+                b.is_ascii_hexdigit() && !b.is_ascii_uppercase()
+            }
+        })
+        && vm != "00000000-0000-0000-0000-000000000000"
+}
+
+fn supported_version(version: &str) -> bool {
+    let components: Option<Vec<_>> = version
+        .split('.')
+        .map(|s| {
+            if !s.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            s.parse::<i32>().ok()
+        })
+        .collect();
+    components.is_some_and(|v| (2..=4).contains(&v.len()) && (v[0], v[1]) >= (7, 4))
+}
+
+fn frame(input: &mut impl std::io::BufRead) -> Result<String, &'static str> {
+    use std::io::{BufRead, Read};
+    let mut line = String::new();
+    input
+        .take(256)
+        .read_line(&mut line)
+        .map_err(|_| "Cannot read controller event.")?;
+    if line.pop() != Some('\n') || !line.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
+        return Err("Invalid or incomplete controller event.");
+    }
+    Ok(line)
+}
+
+fn send(output: &mut impl std::io::Write, line: &str) -> Result<(), &'static str> {
+    writeln!(output, "{line}")
+        .and_then(|()| output.flush())
+        .map_err(|_| "Cannot send controller action.")
+}
+
+// One transaction, in order. The adapter retains the live PSSession, Windows
+// handles and paths. No endpoint-provided strings become command fragments.
+fn control_core(
+    args: &[String],
+    input: &mut impl std::io::BufRead,
+    output: &mut impl std::io::Write,
+) -> Result<(), &'static str> {
+    let [alias, expected_vm, timeout, profile] = args else {
+        return Err("Missing controller binding.");
+    };
+    if !ssh_alias(alias)
+        || (expected_vm != "-" && !vm_id(expected_vm))
+        || !timeout
+            .parse::<u16>()
+            .is_ok_and(|n| (10..=1800).contains(&n))
+        || !matches!(profile.as_str(), "v1" | "v2")
+    {
+        return Err("Invalid controller binding.");
+    }
+
+    let request = frame(input)?;
+    let fields: Vec<_> = request.split(' ').collect();
+    let ["connect", host, version] = fields.as_slice() else {
+        return Err("Expected SSH session request.");
+    };
+    if *host != alias || !supported_version(version) {
+        return Err("SSH host or PowerShell version mismatch.");
+    }
+    send(output, &format!("connect {alias} yes yes no"))?;
+
+    let endpoint = frame(input)?;
+    let fields: Vec<_> = endpoint.split(' ').collect();
+    let ["endpoint", "Win32NT", version, "admin", vm] = fields.as_slice() else {
+        return Err("Unexpected Windows endpoint.");
+    };
+    if !supported_version(version)
+        || (expected_vm != "-" && *vm != expected_vm)
+        || !(vm_id(vm) || (*vm == "-" && profile == "v1" && expected_vm == "-"))
+    {
+        return Err("Guest identity or PowerShell version mismatch.");
+    }
+    send(output, "stage")?;
+
+    const SUITE_SECONDS: u64 = 2400;
+    let schedule = frame(input)?;
+    let fields: Vec<_> = schedule.split(' ').collect();
+    let ["schedule", name, session, seconds, suite, lane] = fields.as_slice() else {
+        return Err("Expected native task request.");
+    };
+    let session = session
+        .parse::<i32>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or("Invalid desktop session.")?;
+    if !name
+        .strip_prefix("DarkReNamerTests-")
+        .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9'|b'a'..=b'f')))
+        || *suite != SUITE_SECONDS.to_string()
+        || *seconds != timeout
+        || *lane != profile
+    {
+        return Err("Native task binding mismatch.");
+    }
+    // The four paths are substituted as data in the guest before its existing
+    // trusted-root rewrite and registration checks. Keep register/start atomic.
+    let suffix = if profile == "v2" {
+        " -AcceptanceProfileId vm-automated-v2-owned-resources"
+    } else {
+        ""
+    };
+    let limit = SUITE_SECONDS + 60;
+    let action = format!(
+        r#"schedule {limit} -NoProfile -NonInteractive -WindowStyle Normal -File "{{0}}" -BundleRoot "{{1}}" -ExpectedSessionId {session} -TestTimeoutSeconds {timeout} -OutputRoot "{{2}}" -RuntimeRoot "{{3}}"{suffix}"#
+    );
+    send(output, &action)?;
+
+    let running = frame(input)?;
+    let registered = running
+        .strip_prefix(&format!("running {name} "))
+        .filter(|s| s.parse::<i64>().is_ok_and(|n| n >= 0))
+        .ok_or("Task registration mismatch.")?;
+    let started = std::time::Instant::now();
+    send(output, "poll")?;
+    loop {
+        let sample = frame(input)?;
+        if sample.split_ascii_whitespace().nth(1) != Some(registered) {
+            return Err("Task registration changed.");
+        }
+        let verdict = decision(&sample).ok_or("Invalid task sample.")?;
+        if verdict == "wait" && started.elapsed().as_secs() >= SUITE_SECONDS {
+            send(output, "timeout")?;
+            return Err("VM test suite timed out.");
+        }
+        send(output, verdict)?;
+        match verdict {
+            "wait" => {}
+            "collect" => break,
+            _ => return Err("Native task failed."),
         }
     }
+    if frame(input)? != format!("closed {name}") {
+        return Err("Missing task and session closure.");
+    }
+    send(output, "done")
 }
 
 fn command(args: &[String]) -> Result<Command, &'static str> {
@@ -259,8 +373,20 @@ fn command(args: &[String]) -> Result<Command, &'static str> {
 
 fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    if args == ["poll-core"] {
-        return poll_core();
+    if let [mode, rest @ ..] = args.as_slice()
+        && mode == "control-core"
+    {
+        return match control_core(
+            rest,
+            &mut std::io::stdin().lock(),
+            &mut std::io::stdout().lock(),
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(reason) => {
+                eprintln!("{reason}");
+                ExitCode::FAILURE
+            }
+        };
     }
     match command(&args) {
         Ok(mut cmd) => {
@@ -282,6 +408,48 @@ mod tests {
 
     fn plan(input: &[&str]) -> Result<String, &'static str> {
         script(&input.iter().map(|v| v.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn control_requires_one_bound_session_task_and_closure() {
+        let task = "DarkReNamerTests-0123456789abcdef0123456789abcdef";
+        let vm = "aaaaaaaa-bbbb-cccc-dddd-000000000001";
+        let args = ["vm", vm, "300", "v2"].map(String::from);
+        let events = format!(
+            "connect vm 7.4
+endpoint Win32NT 7.4.2 admin {vm}
+schedule {task} 7 300 2400 v2
+running {task} 11
+ready 11 11 0 passed
+ready 11 12 0 passed
+closed {task}\n"
+        );
+        let mut out = Vec::new();
+        control_core(&args, &mut events.as_bytes(), &mut out).unwrap();
+        let actions = String::from_utf8(out).unwrap();
+        let lines: Vec<_> = actions.lines().collect();
+        assert_eq!(&lines[..2], ["connect vm yes yes no", "stage"]);
+        assert!(lines[2].starts_with("schedule 2460 -NoProfile "));
+        assert!(lines[2].contains("-ExpectedSessionId 7 -TestTimeoutSeconds 300"));
+        assert!(lines[2].ends_with("-AcceptanceProfileId vm-automated-v2-owned-resources"));
+        assert_eq!(&lines[3..], ["poll", "wait", "collect", "done"]);
+        for bad in [
+            events.replace("connect vm", "connect other"),
+            events.replace("7.4.2", "7.3.9"),
+            events.replace("admin", "user"),
+            events.replace(vm, "-"),
+            events.replace(vm, &vm.to_ascii_uppercase()),
+            events.replace("300 2400", "301 2400"),
+            events.replace("2400 v2", "2400 v1"),
+            events.replace("running Dark", "running X"),
+            events.replace("ready 11 12", "ready 9 12"),
+            events.replace("closed Dark", "closed X"),
+            events.split("closed").next().unwrap().to_owned(),
+        ] {
+            let mut out = Vec::new();
+            assert!(control_core(&args, &mut bad.as_bytes(), &mut out).is_err());
+            assert!(!out.ends_with(b"done\n"));
+        }
     }
 
     #[test]

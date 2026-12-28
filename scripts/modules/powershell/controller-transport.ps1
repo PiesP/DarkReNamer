@@ -9,12 +9,22 @@
         throw "$Context requires PowerShell 7.4 or newer."
     }
 }
-function New-SshControllerSession([string] $HostAlias) {
+function New-SshControllerSession([string] $HostAlias, [string] $NativePolicy) {
     Assert-SshPowerShellVersion -Version $PSVersionTable.PSVersion.ToString() -Context 'SSH transport controller host'
+    # Keep the same minimum SSH policy even on an invalid channel response.
+    $required = "connect $HostAlias yes yes no"
+    if ($PSBoundParameters.ContainsKey('NativePolicy')) {
+        if (-not [string]::Equals($NativePolicy, $required, [StringComparison]::Ordinal)) {
+            throw 'Invalid native SSH policy.'
+        }
+    } else {
+        $NativePolicy = $required
+    }
+    $fields = $NativePolicy.Split(' ')
     $options = @{
-        BatchMode = 'yes'
-        StrictHostKeyChecking = 'yes'
-        ForwardAgent = 'no'
+        BatchMode = $fields[2]
+        StrictHostKeyChecking = $fields[3]
+        ForwardAgent = $fields[4]
     }
     New-PSSession -HostName $HostAlias -Options $options
 }

@@ -259,6 +259,32 @@ try {
     }
     Assert-DrPublicPickerBinding
 
+    # Direct authenticates and parses the entire bundle under Windows
+    # PowerShell before it can create a guest session, including UI modules.
+    if ($IsWindows) {
+        $legacy = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        Push-Location -LiteralPath $toolingTestPaths.RepositoryRoot
+        try {
+            & $legacy -WindowStyle Hidden -NoProfile -NonInteractive -Command {
+                $ErrorActionPreference = 'Stop'
+                $manifest = Get-Content -LiteralPath 'config/tooling-bundle.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+                $sources = @($manifest.modules | Where-Object kind -CEQ 'powershell')
+                if (!$sources.Count -or $PSVersionTable.PSVersion.Major -ne 5) { throw 'Expected Windows PowerShell 5.' }
+                foreach ($entry in $sources) {
+                    $errors = $null
+                    $text = Get-Content -LiteralPath $entry.source -Raw -Encoding UTF8
+                    [void][Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$errors)
+                    if ($errors.Count) { throw "$($entry.source) at $($errors[0].Extent.StartLineNumber) $($errors[0].Message)" }
+                }
+                . './scripts/modules/powershell/controller-owned-root-guard.ps1'
+                Add-Type -TypeDefinition $script:DrOwnedRootGuardSource -ErrorAction Stop
+                . './scripts/modules/powershell/guest-process.ps1'
+                Initialize-JobBoundProcessRuntime
+            }
+            Assert-DrTestTrue -Condition ($LASTEXITCODE -eq 0) -Message 'Direct requires a Windows PowerShell compatible bundle.'
+        } finally { Pop-Location }
+    }
+
     # The controller transfers this verified source to the guest before using
     # either the original finalizer or the maintained read-only collector.
     . (Join-Path $toolingScriptsRoot 'modules/powershell/controller-owned-root-guard.ps1')

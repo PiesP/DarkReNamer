@@ -1520,7 +1520,7 @@ function Complete-DrControllerV2TaskExecution {
     param($Session,$TaskName,$RunnerSid,$SessionId,$Engine,$CompletedTicks,$TaskResult,$Result)
     $lifecycle = $Result.observer_lifecycle
     if ($null -eq $Engine -or $null -eq $lifecycle -or
-        $lifecycle.pid -isnot [long] -or $lifecycle.pid -le 0 -or
+        ($lifecycle.pid -isnot [int] -and $lifecycle.pid -isnot [long]) -or $lifecycle.pid -le 0 -or
         $lifecycle.pid -gt [uint32]::MaxValue -or
         $lifecycle.start_time_utc_ticks -isnot [string] -or
         $lifecycle.start_time_utc_ticks -cnotmatch '^[1-9][0-9]{0,18}$' -or
@@ -2075,12 +2075,14 @@ try {
         $transport.vm_id = $vm.Id.ToString()
     }
     else {
+        $connection = @{}
         if ($nativePoll) {
             $reader = Open-NativeTaskPipe $NativePollRead In
             $pollReader = [IO.StreamReader]::new($reader, [Text.Encoding]::ASCII)
             $pollWriter = Open-NativeTaskPipe $NativePollWrite Out
+            $connection.NativePolicy = Invoke-NativeController $pollWriter $pollReader "connect $SshHost $($PSVersionTable.PSVersion)"
         }
-        $session = New-SshControllerSession -HostAlias $SshHost
+        $session = New-SshControllerSession -HostAlias $SshHost @connection
     }
     $endpoint = Invoke-Command -Session $session -ScriptBlock {
         $platform = [Environment]::OSVersion.Platform.ToString()
@@ -2122,6 +2124,13 @@ try {
         $transport.vm_id = $actualGuestId
         $transport.vm_identity_kind = 'hyper-v-guest-parameters-virtual-machine-id-v1'
         $transport.vm_identity_sha256 = Get-LowerTextSha256 $actualGuestId
+    }
+    if ($nativePoll) {
+        $guestId = if ($transport['vm_id']) { $transport['vm_id'] } else { '-' }
+        $eventLine = "endpoint $($endpoint.platform) $($endpoint.powershell_version) admin $guestId"
+        if ((Invoke-NativeController $pollWriter $pollReader $eventLine) -cne 'stage') {
+            throw 'Native controller refused guest staging.'
+        }
     }
     $desktop = Invoke-Command -Session $session -ArgumentList $ExpectedDesktopSid -ScriptBlock {
         param($expectedSid)
@@ -2243,6 +2252,20 @@ public static class DarkReNamerVmControllerWorkspace {
 '@
         }
 
+        function global:New-DrVmSecuredDirectory {
+            param(
+                [Parameter(Mandatory)][Security.AccessControl.DirectorySecurity] $Security,
+                [Parameter(Mandatory)][string] $Path
+            )
+            # Both runtimes apply the supplied DACL during creation. Never
+            # create with inherited permissions and tighten them afterwards.
+            if ($PSVersionTable.PSEdition -ceq 'Desktop') {
+                [IO.DirectoryInfo]::new($Path).Create($Security)
+            } else {
+                [void][System.IO.FileSystemAclExtensions]::CreateDirectory($Security, $Path)
+            }
+        }
+
         function New-WorkspaceDirectorySecurity {
             param([switch] $ForGuestRoot, [switch] $ForBase)
             $security = [Security.AccessControl.DirectorySecurity]::new()
@@ -2315,7 +2338,7 @@ public static class DarkReNamerVmControllerWorkspace {
             Set-Acl -LiteralPath $base -AclObject $baseSecurity
         }
         else {
-            [void][System.IO.FileSystemAclExtensions]::CreateDirectory($baseSecurity, $base)
+            New-DrVmSecuredDirectory -Security $baseSecurity -Path $base
         }
         function global:Get-DrVmTrustedPowerShellPath {
             $programFiles = [Environment]::GetFolderPath(
@@ -2510,7 +2533,7 @@ public static class DarkReNamerVmControllerWorkspace {
                 }
             }
             if (-not (Test-Path -LiteralPath $trustedTaskRoot)) {
-                [void][System.IO.FileSystemAclExtensions]::CreateDirectory($trustedTaskSecurity, $trustedTaskRoot)
+                New-DrVmSecuredDirectory -Security $trustedTaskSecurity -Path $trustedTaskRoot
             }
             Assert-ProtectedTaskDirectory -Path $trustedTaskRoot
             if ($null -eq $global:DrVmOwnedRootRecords.trusted) {
@@ -2535,7 +2558,7 @@ public static class DarkReNamerVmControllerWorkspace {
             }
             foreach ($directoryPath in @($trustedObserverRoot, $trustedBundleRoot)) {
                 if (-not (Test-Path -LiteralPath $directoryPath)) {
-                    [void][System.IO.FileSystemAclExtensions]::CreateDirectory($trustedTaskSecurity, $directoryPath)
+                    New-DrVmSecuredDirectory -Security $trustedTaskSecurity -Path $directoryPath
                 }
                 $directoryItem = Get-Item -LiteralPath $directoryPath -Force -ErrorAction Stop
                 if (-not $directoryItem.PSIsContainer -or
@@ -2546,7 +2569,7 @@ public static class DarkReNamerVmControllerWorkspace {
             }
             $trustedOutputRoot = Join-Path $trustedTaskRoot 'out'
             if (-not (Test-Path -LiteralPath $trustedOutputRoot)) {
-                [void][System.IO.FileSystemAclExtensions]::CreateDirectory($trustedTaskSecurity, $trustedOutputRoot)
+                New-DrVmSecuredDirectory -Security $trustedTaskSecurity -Path $trustedOutputRoot
             }
             Assert-ProtectedTaskDirectory -Path $trustedOutputRoot
             $guestPrivateRoot = Join-Path $GuestRoot 'private'
@@ -2558,7 +2581,7 @@ public static class DarkReNamerVmControllerWorkspace {
             ) -ge 0
             if ($requiresPrivateRoot) {
                 if (-not (Test-Path -LiteralPath $trustedPrivateRoot)) {
-                    [void][System.IO.FileSystemAclExtensions]::CreateDirectory($trustedTaskSecurity, $trustedPrivateRoot)
+                    New-DrVmSecuredDirectory -Security $trustedTaskSecurity -Path $trustedPrivateRoot
                 }
                 Assert-ProtectedTaskDirectory -Path $trustedPrivateRoot
             }
@@ -2571,7 +2594,7 @@ public static class DarkReNamerVmControllerWorkspace {
                 }
                 $outputDirectory = Join-Path $trustedOutputRoot $outputLeaf
                 if (-not (Test-Path -LiteralPath $outputDirectory)) {
-                    [void][System.IO.FileSystemAclExtensions]::CreateDirectory($trustedTaskSecurity, $outputDirectory)
+                    New-DrVmSecuredDirectory -Security $trustedTaskSecurity -Path $outputDirectory
                 }
                 Assert-ProtectedTaskDirectory -Path $outputDirectory
             }
@@ -3095,7 +3118,7 @@ public static class DarkReNamerVmControllerWorkspace {
                     [Security.AccessControl.AccessControlType]::Allow
                 )
             )
-            [void][System.IO.FileSystemAclExtensions]::CreateDirectory($security, $path)
+            New-DrVmSecuredDirectory -Security $security -Path $path
             $path
         }
         function global:Get-DrVmRunnerTasks {
@@ -4813,7 +4836,7 @@ public static class DrVmCommandLineNative {
             throw 'The unique VM workspace or task identity already exists.'
         }
         $rootSecurity = New-WorkspaceDirectorySecurity -ForGuestRoot
-        [void][System.IO.FileSystemAclExtensions]::CreateDirectory($rootSecurity, $path)
+        New-DrVmSecuredDirectory -Security $rootSecurity -Path $path
         $rootCreatedUtc = (Get-Item -LiteralPath $path -Force -ErrorAction Stop).CreationTimeUtc.ToString('o')
         $global:DrVmOwnedRootRecords = @{
             guest = Get-DrVmOwnedRootRecord -Path $path
@@ -5728,9 +5751,18 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
         }
     }
     $runnerArtifact = if ($candidateLane) { $manifest.harness.runner } else { $manifest.runner }
+    $nativePlan = $null
+    if ($nativePoll) {
+        $lane = if ($ownedV2) { 'v2' } else { 'v1' }
+        $eventLine = "schedule $taskName $($desktop.session_id) $TestTimeoutSeconds $SuiteTimeoutSeconds $lane"
+        $nativePlan = Invoke-NativeController $pollWriter $pollReader $eventLine
+        if (-not $nativePlan.StartsWith('schedule ', [StringComparison]::Ordinal)) {
+            throw 'Native controller refused task registration.'
+        }
+    }
     $candidateTaskMayHaveStarted = $true
-    $runnerEngine = Invoke-Command -Session $session -ArgumentList $guestRoot,$desktop.sid,$desktop.session_id,$taskName,$TestTimeoutSeconds,$SuiteTimeoutSeconds,$runnerArtifact.sha256,$trustedBundleRecords,$guestRuntimeRoot,$ownedV2,$v2Engine,$RefreshProfileOrder,([bool]$ProfileRuntimeModel),([bool]$FocusedIconTests),$FocusedIconCase,([bool]$FocusedRefreshTests),$FocusedRefreshCase,$VirtualExecutionCount,$VirtualExecutionIteration -ScriptBlock {
-        param($root,$sid,$desktopSession,$name,$testTimeout,$suiteTimeout,$runnerHash,$bundleRecords,$runtimeRoot,$v2,$preflightEngine,$refreshOrder,$runtimeModelSelector,$focusedIcon,$focusedIconCase,$focusedRefresh,$focusedRefreshCase,$virtualCount,$virtualIteration)
+    $runnerEngine = Invoke-Command -Session $session -ArgumentList $guestRoot,$desktop.sid,$desktop.session_id,$taskName,$TestTimeoutSeconds,$SuiteTimeoutSeconds,$runnerArtifact.sha256,$trustedBundleRecords,$guestRuntimeRoot,$ownedV2,$v2Engine,$RefreshProfileOrder,([bool]$ProfileRuntimeModel),([bool]$FocusedIconTests),$FocusedIconCase,([bool]$FocusedRefreshTests),$FocusedRefreshCase,$VirtualExecutionCount,$VirtualExecutionIteration,$nativePlan -ScriptBlock {
+        param($root,$sid,$desktopSession,$name,$testTimeout,$suiteTimeout,$runnerHash,$bundleRecords,$runtimeRoot,$v2,$preflightEngine,$refreshOrder,$runtimeModelSelector,$focusedIcon,$focusedIconCase,$focusedRefresh,$focusedRefreshCase,$virtualCount,$virtualIteration,$plan)
         $runner = Join-Path $root 'windows-vm-guest.ps1'
         if ((Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash -ine $runnerHash) { throw 'Transferred guest runner hash mismatch.' }
         $powerShell = Get-DrVmTrustedPowerShellPath
@@ -5767,6 +5799,24 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
             $arguments += ' -VirtualExecutionCount ' + $virtualCount +
                 ' -VirtualExecutionIteration ' + $virtualIteration
         }
+        $limit = $suiteTimeout + 60
+        if ($plan) {
+            # Never interpret an unchecked pipe response as a command. The
+            # guest independently verifies the complete plan before registration.
+            $parts = $plan.Split(' ', 3)
+            if ($parts.Count -ne 3 -or $parts[0] -cne 'schedule' -or $parts[1] -cne [string]$limit) {
+                throw 'Native task execution limit differs.'
+            }
+            if (($parts[2] -creplace '\{[0-3]\}', '') -cmatch '[{}]') {
+                throw 'Invalid native task path placeholders.'
+            }
+            $plannedArguments = $parts[2] -f $runner,$root,$out,$runtimeRoot
+            if (-not [string]::Equals($arguments, $plannedArguments, [StringComparison]::Ordinal)) {
+                throw 'Native task arguments differ from the verified guest action.'
+            }
+            $arguments = $plannedArguments
+            $limit = [int]$parts[1]
+        }
         $registeredTask = Register-DrVmTask `
             -TaskName $name `
             -UserSid $sid `
@@ -5781,7 +5831,7 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
             -Arguments $arguments `
             -WorkingDirectory $root `
             -TrustedResultLeaf 'core-result.json' `
-            -ExecutionTimeLimitSeconds ($suiteTimeout + 60)
+            -ExecutionTimeLimitSeconds $limit
         $actualAction = if ($v2) { $registeredTask.Definition.Actions.Item(1) } else { $null }
         $registered = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
         $registeredLastRunTimeTicks = [long]$registered.LastRunTime.Ticks
@@ -5806,6 +5856,10 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
     $deadline = (Get-Date).AddSeconds($SuiteTimeoutSeconds)
     $lastProgress = ''
     $registeredLastRunTimeTicks = [long]$runnerEngine.registered_last_run_time_ticks
+    if ($nativePoll -and
+        (Invoke-NativeController $pollWriter $pollReader "running $taskName $registeredLastRunTimeTicks") -cne 'poll') {
+        throw 'Native controller refused task polling.'
+    }
     do {
         Start-Sleep -Seconds 5
         $polledState = Invoke-Command -Session $session -ArgumentList $trustedTaskRoot,$taskName,$coreResultMaximumBytes,$registeredLastRunTimeTicks -ErrorAction Stop -ScriptBlock {
@@ -5840,7 +5894,7 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                     throw 'Guest result exceeds its polling size bound.'
                 }
                 try {
-                    $data = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+                    $data = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
                     $resultStatus = [string]$data.status
                     $resultCount = @($data.tests).Count
                 } catch {}
@@ -5908,7 +5962,7 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
     if ((Get-Item -LiteralPath (Join-Path $BundleRoot 'result.json')).Length -ne $guestResultBytes) {
         throw 'Collected guest result size mismatch.'
     }
-    $result = Get-Content -LiteralPath (Join-Path $BundleRoot 'result.json') -Raw | ConvertFrom-Json
+    $result = Get-Content -LiteralPath (Join-Path $BundleRoot 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($ownedV2 -and $pollState.terminal) {
         $taskExecution = Complete-DrControllerV2TaskExecution `
             -Session $session -TaskName $taskName -RunnerSid $desktop.sid `
@@ -6126,11 +6180,6 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
     $transport.error = 'VM transport failed; inspect transport-error.txt.'
     $_ | Out-String | Set-Content -LiteralPath (Join-Path $transportOutputRoot 'transport-error.txt') -Encoding UTF8
 } finally {
-    foreach ($pipe in @($pollReader, $pollWriter)) {
-        if ($null -ne $pipe) {
-            try { $pipe.Dispose() } catch { $transport.status = 'failed' }
-        }
-    }
     $toolingCleanupError = Remove-ControllerToolingTransferStage -Transfer $toolingTransfer
     if ($null -ne $toolingCleanupError) {
         $transport.status = 'failed'
@@ -7220,6 +7269,22 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
         if ($controllerCleanupErrors.Count -gt 0) {
             $transport.status = 'failed'
             $transport['controller_cleanup_errors'] = $controllerCleanupErrors
+        }
+        if ($nativePoll -and $transport.status -ceq 'collected' -and $transport.guest_cleanup) {
+            try {
+                if ((Invoke-NativeController $pollWriter $pollReader "closed $taskName") -cne 'done') {
+                    throw 'Invalid native closure receipt.'
+                }
+                Write-Host 'Native controller confirmed SSH session and scheduled task closure.'
+            } catch {
+                $transport.status = 'failed'
+                $transport['controller_cleanup_errors'] = @($_.Exception.Message)
+            }
+        }
+        foreach ($pipe in @($pollReader, $pollWriter)) {
+            if ($null -ne $pipe) {
+                try { $pipe.Dispose() } catch { $transport.status = 'failed' }
+            }
         }
         $transport | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath (Join-Path $transportOutputRoot 'transport.json') -Encoding UTF8
         if (-not $originalTransportFrozen -and $result -and $taskSelection.kind -ceq 'core') {
