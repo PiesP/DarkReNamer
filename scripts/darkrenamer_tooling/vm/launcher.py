@@ -1112,7 +1112,7 @@ def ordinary_snapshot(path, limit, label, *, expected=None):
 
 
 WINDOWS_HOST_SOURCES = {
-    'windows_host.rs': '700358ddaabb73afa19be6f0cc17094e3914c3988a90237baf1caca31a4cb204',
+    'windows_host.rs': '5cca23a7f925a036ea8ccdfde6004468ac0902bd58d742ab812d2f3f5c2dbe29',
 }
 
 

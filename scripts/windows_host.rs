@@ -155,6 +155,27 @@ mod tests {
     }
 
     #[test]
+    fn host_values_preserve_ordinary_and_typographic_quotes() {
+        let helper = r"C:\도구\O'Brien’s.ps1";
+        let quoted = r"('C:\도구\O''Brien' + [char]8217 + 's.ps1')";
+        let start = plan(&["start", helper, "vm", "‘VM’", "125"]).expect("valid start");
+        assert_eq!(
+            start,
+            format!(
+                "{PRELUDE}& {quoted} -Action Start -ExpectedVmName ('' + [char]8216 + 'VM' + [char]8217 + '') -ScalePercent 125"
+            )
+        );
+        let id = "0123456789abcdef0123456789abcdef";
+        let stop = plan(&["stop", helper, r"C:\임시\a‚b‛", id]).expect("valid stop");
+        assert_eq!(
+            stop,
+            format!(
+                r"{PRELUDE}& {quoted} -Action Stop -LeasePath ('C:\임시\a' + [char]8218 + 'b' + [char]8219 + '') -LeaseId '{id}'"
+            )
+        );
+    }
+
+    #[test]
     fn fixed_host_and_policy() {
         let args = ["start", "", "ssh", "test-vm", "200"].map(String::from);
         let cmd = command(&args).expect("valid host invocation");

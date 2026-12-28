@@ -180,7 +180,7 @@
       "bundle": "tooling-vm-launcher.py",
       "kind": "python",
       "module": "darkrenamer_tooling.vm.launcher",
-      "sha256": "c70cb02b16a98146666de0383c7e81f6d72d6803f2cc82d6fd518945069de7ad",
+      "sha256": "42672d594dec6591ad7d4eb8d4310bc194e5cdee184e94a78c68a8c9540debe1",
       "dependencies": [
         "tooling-loader",
         "package-root",
