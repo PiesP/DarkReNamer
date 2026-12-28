@@ -896,6 +896,7 @@ struct AppState {
     pending_menu: Option<OwnedMenu>,
     pending_popup_menu_requests: PendingPopupMenuRequests,
     font: OwnedFont,
+    menu_bar_font: OwnedFont,
     status_font: OwnedFont,
     left_rail: Option<CommandRail>,
     right_rail: Option<CommandRail>,
@@ -1060,6 +1061,7 @@ impl AppState {
             pending_menu: None,
             pending_popup_menu_requests: PendingPopupMenuRequests::default(),
             font: OwnedFont::default(),
+            menu_bar_font: OwnedFont::default(),
             status_font: OwnedFont::default(),
             left_rail: None,
             right_rail: None,
@@ -5111,6 +5113,7 @@ mod tests {
         assert!(draw_owner_menu(
             None,
             null_mut(),
+            null_mut(),
             BASE_DPI,
             (&raw mut draw) as LPARAM,
         ));
@@ -6262,6 +6265,7 @@ mod tests {
             assert!(measure_owner_menu(
                 owner,
                 font.as_raw(),
+                null_mut(),
                 DPI,
                 (&raw mut measure) as LPARAM,
             ));

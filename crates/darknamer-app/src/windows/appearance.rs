@@ -955,9 +955,18 @@ fn paint_button(
     true
 }
 
+fn menu_item_font(kind: OwnerMenuKind, message: HFONT, bar: HFONT) -> HFONT {
+    if !bar.is_null() && kind == OwnerMenuKind::Bar {
+        bar
+    } else {
+        message
+    }
+}
+
 pub(super) fn draw_owner_menu(
     resources: Option<&AppearanceResources>,
     font: HFONT,
+    bar_font: HFONT,
     dpi: u32,
     lparam: LPARAM,
 ) -> bool {
@@ -1035,6 +1044,8 @@ pub(super) fn draw_owner_menu(
         SetBkMode(draw.hDC, TRANSPARENT as i32);
         SetTextColor(draw.hDC, text);
     }
+    let kind = owner_menu_kind(draw.itemData);
+    let font = menu_item_font(kind, font, bar_font);
     let previous = if font.is_null() {
         null_mut()
     } else {
@@ -1042,8 +1053,12 @@ pub(super) fn draw_owner_menu(
         unsafe { SelectObject(draw.hDC, font) }
     };
     let item_height = (draw.rcItem.bottom - draw.rcItem.top).max(1);
-    let kind = owner_menu_kind(draw.itemData);
-    let insets = owner_menu_horizontal_insets(draw.itemData, item_height, dpi);
+    let insets = owner_menu_horizontal_insets(
+        kind,
+        owner_menu_has_submenu(draw.itemData),
+        item_height,
+        dpi,
+    );
     let mut content = draw.rcItem;
     content.left = content.left.saturating_add(insets.leading);
     content.right = content.right.saturating_sub(insets.trailing);
@@ -1139,12 +1154,13 @@ struct OwnerMenuHorizontalInsets {
 }
 
 fn owner_menu_horizontal_insets(
-    data: usize,
+    kind: OwnerMenuKind,
+    has_submenu: bool,
     item_height: i32,
     dpi: u32,
 ) -> OwnerMenuHorizontalInsets {
     let item_height = item_height.max(1);
-    match owner_menu_kind(data) {
+    match kind {
         OwnerMenuKind::Bar => {
             let padding = scale_dip(8, dpi.max(BASE_DPI));
             OwnerMenuHorizontalInsets {
@@ -1156,7 +1172,7 @@ fn owner_menu_horizontal_insets(
             let padding = item_height / 3;
             OwnerMenuHorizontalInsets {
                 leading: item_height.saturating_add(padding),
-                trailing: if owner_menu_has_submenu(data) {
+                trailing: if has_submenu {
                     item_height.saturating_add(padding)
                 } else {
                     padding
@@ -1166,7 +1182,13 @@ fn owner_menu_horizontal_insets(
     }
 }
 
-pub(super) fn measure_owner_menu(window: HWND, font: HFONT, dpi: u32, lparam: LPARAM) -> bool {
+pub(super) fn measure_owner_menu(
+    window: HWND,
+    font: HFONT,
+    bar_font: HFONT,
+    dpi: u32,
+    lparam: LPARAM,
+) -> bool {
     let measure = lparam as *mut MEASUREITEMSTRUCT;
     if measure.is_null() {
         return false;
@@ -1187,6 +1209,8 @@ pub(super) fn measure_owner_menu(window: HWND, font: HFONT, dpi: u32, lparam: LP
     let (primary, shortcut) = label
         .split_once('\t')
         .map_or((label.as_str(), None), |parts| (parts.0, Some(parts.1)));
+    let kind = owner_menu_kind(measure.itemData);
+    let font = menu_item_font(kind, font, bar_font);
     let (primary_width, primary_height) = measure_owner_menu_text(window, font, primary, false);
     let shortcut_width = shortcut.map_or(0, |shortcut| {
         measure_owner_menu_text(window, font, shortcut, true).0
@@ -1194,7 +1218,12 @@ pub(super) fn measure_owner_menu(window: HWND, font: HFONT, dpi: u32, lparam: LP
     let item_height = primary_height
         .max(scale_dip(16, dpi))
         .saturating_add(scale_dip(8, dpi));
-    let insets = owner_menu_horizontal_insets(measure.itemData, item_height, dpi);
+    let insets = owner_menu_horizontal_insets(
+        kind,
+        owner_menu_has_submenu(measure.itemData),
+        item_height,
+        dpi,
+    );
     measure.itemWidth = u32::try_from(
         primary_width
             .saturating_add(if shortcut_width > 0 {
@@ -1546,7 +1575,13 @@ pub(super) fn apply_native_appearance_nonblocking(window: HWND, state: &mut AppS
 }
 
 fn apply_dwm_title_frame(window: HWND, state: &mut AppState, theme: ResolvedTheme) {
-    let DwmFrameAction::SetDark(dark) = dwm_frame_action(theme, state.dwm_dark_frame_requested)
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
+    // Remote Desktop can keep black minimize/maximize glyphs on an immersive
+    // dark caption. Leave the client palette and local desktop frame independent.
+    // SAFETY: this process-local session query takes only a scalar metric index.
+    let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
+    let DwmFrameAction::SetDark(dark) =
+        dwm_frame_action(theme, state.dwm_dark_frame_requested, remote)
     else {
         // NativeSystem performs no initial or repeated override. A successful
         // prior dark request is explicitly cleared by the SetDark(false) case.
@@ -1586,6 +1621,21 @@ pub(super) fn apply_auxiliary_dwm_title_frame(window: HWND, theme: ResolvedTheme
 #[cfg(test)]
 mod native_control_theme_tests {
     use super::*;
+
+    #[test]
+    fn constrained_menu_font_applies_only_to_the_menu_bar() {
+        // Distinct local addresses are compared as opaque tokens, never passed to GDI.
+        let mut message_token = 0u8;
+        let mut bar_token = 0u8;
+        let message = (&raw mut message_token).cast();
+        let bar = (&raw mut bar_token).cast();
+        assert_eq!(menu_item_font(OwnerMenuKind::Bar, message, bar), bar);
+        assert_eq!(menu_item_font(OwnerMenuKind::Popup, message, bar), message);
+        assert_eq!(
+            menu_item_font(OwnerMenuKind::Bar, message, null_mut()),
+            message
+        );
+    }
 
     #[test]
     fn custom_draw_default_cue_follows_live_button_style() -> io::Result<()> {

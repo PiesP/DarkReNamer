@@ -30,14 +30,14 @@ pub const fn scale_dip(value: i32, dpi: u32) -> i32 {
     }
 }
 
-/// Scales a GDI font height for the Windows system text-size preference.
+/// Scales a signed font height or text extent for the Windows text-size preference.
 #[cfg(any(windows, test))]
 #[must_use]
-pub(crate) fn scale_system_font_height(height: i32, text_scale_factor: f64) -> i32 {
+pub(crate) fn scale_for_system_text(extent: i32, text_scale_factor: f64) -> i32 {
     if !(1.0..=2.25).contains(&text_scale_factor) {
-        return height;
+        return extent;
     }
-    let scaled = f64::from(height) * text_scale_factor;
+    let scaled = f64::from(extent) * text_scale_factor;
     if scaled >= f64::from(i32::MAX) {
         i32::MAX
     } else if scaled <= f64::from(i32::MIN) {
@@ -45,6 +45,15 @@ pub(crate) fn scale_system_font_height(height: i32, text_scale_factor: f64) -> i
     } else {
         scaled.round() as i32
     }
+}
+
+/// Allow the two name columns and destination folder to grow with text.
+/// Keep the original resize minimum and let the monitor bound the startup size.
+#[cfg(any(windows, test))]
+#[must_use]
+pub(crate) fn preferred_window_width(dpi: u32, text_scale: f64) -> i32 {
+    let primary = scale_dip(520, dpi);
+    scale_dip(960, dpi).saturating_add(scale_for_system_text(primary, text_scale) - primary)
 }
 
 /// Supported command-rail density.
@@ -1136,7 +1145,14 @@ pub(crate) fn calculate_prompt_layout(
     let desired_field_width = desired_edit_width
         .saturating_add(desired_gap)
         .saturating_add(desired_label_width);
+    // Leave enough room for the measured label before the one-third cap
+    // below is applied, even when the edit would otherwise need less space.
     let desired_content_width = minimum_content_width
+        .max(
+            desired_label_width
+                .saturating_mul(3)
+                .saturating_add(desired_gap),
+        )
         .max(measured.title_width.max(0))
         .max(desired_field_width);
     let client_width = desired_content_width
@@ -1563,17 +1579,12 @@ pub(crate) fn calculate_main_layout_with_safety(
         // Select density before spending spare pixels on spacing. Keep the measured
         // label, empty state and default list columns intact at the resize floor.
         let mut metrics = metrics;
-        let mut inset = 0;
+        let minimum =
+            minimum_main_client_width(dpi, measured, preference, measured.status_column_minimum);
+        let spare = width.saturating_sub(minimum).max(0) / 2;
+        let target_inset = scale_dip(8, dpi);
+        let inset = target_inset.min(spare / 2);
         if density == RailDensity::Comfortable {
-            let minimum = minimum_main_client_width(
-                dpi,
-                measured,
-                preference,
-                measured.status_column_minimum,
-            );
-            let spare = width.saturating_sub(minimum).max(0) / 2;
-            let target_inset = scale_dip(8, dpi);
-            inset = target_inset.min(spare / 2);
             // Keep odd spare pixels in the list until both insets fit.
             let growth = (spare - 2 * target_inset).max(0);
             metrics.rail_width = metrics

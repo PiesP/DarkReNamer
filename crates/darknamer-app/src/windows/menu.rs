@@ -63,7 +63,7 @@ use crate::owner_draw_menu_for_theme;
 
 use crate::rail_tool_specs;
 use crate::scale_dip;
-use crate::scale_system_font_height;
+use crate::scale_for_system_text;
 use crate::theme_command_for_mode;
 
 use darknamer_core::LegacyListItem;
@@ -276,7 +276,7 @@ fn create_message_font_at_scale(dpi: u32, text_scale_factor: f64) -> HFONT {
     let mut descriptor = metrics.lfMessageFont;
     // SystemParametersInfoForDpi already accounts for DPI. UISettings text
     // scaling is an independent accessibility preference applied exactly once.
-    descriptor.lfHeight = scale_system_font_height(descriptor.lfHeight, text_scale_factor);
+    descriptor.lfHeight = scale_for_system_text(descriptor.lfHeight, text_scale_factor);
     // SAFETY: descriptor is fully initialized by SystemParametersInfoForDpi
     // and the native call copies the descriptor synchronously.
     unsafe { CreateFontIndirectW(&raw const descriptor) }
@@ -292,10 +292,26 @@ fn create_status_font_at_scale(dpi: u32, text_scale_factor: f64) -> HFONT {
         return null_mut();
     };
     let mut descriptor = metrics.lfStatusFont;
-    descriptor.lfHeight = scale_system_font_height(descriptor.lfHeight, text_scale_factor);
+    descriptor.lfHeight = scale_for_system_text(descriptor.lfHeight, text_scale_factor);
     // SAFETY: descriptor is fully initialized by SystemParametersInfoForDpi
     // and the native call copies the descriptor synchronously.
     unsafe { CreateFontIndirectW(&raw const descriptor) }
+}
+
+// Windows limits the nonclient menu bar independently of the size requested
+// by WM_MEASUREITEM. Use its own DPI-specific font if the message line cannot
+// fit. Popup menus keep the full user text size.
+fn menu_bar_fallback(window: HWND, message: HFONT, dpi: u32) -> HFONT {
+    let Some(metrics) = nonclient_metrics(dpi) else {
+        return null_mut();
+    };
+    if measure_text(window, message, Text::MenuFile.get(), true)
+        .is_some_and(|(_, height)| height <= metrics.iMenuHeight)
+    {
+        return null_mut();
+    }
+    // SAFETY: the initialized system descriptor is copied synchronously.
+    unsafe { CreateFontIndirectW(&raw const metrics.lfMenuFont) }
 }
 
 pub(super) fn refresh_system_fonts(state: &mut AppState) {
@@ -326,6 +342,11 @@ pub(super) fn refresh_system_fonts(state: &mut AppState) {
     }
     state.font_metrics =
         measure_font_metrics(state.list_window, message_font, status_font, state.dpi);
+    state.menu_bar_font.replace(menu_bar_fallback(
+        state.list_window,
+        message_font,
+        state.dpi,
+    ));
     state.font.replace(message_font);
     state.status_font.replace(status_font);
 }

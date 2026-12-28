@@ -456,7 +456,11 @@ fn window_rect(window: HWND) -> io::Result<RECT> {
 fn initial_dpi_placement(window: HWND, state: &AppState) -> io::Result<WindowPlacement> {
     let requested = WindowTrackSize {
         // Prefer a readable four-column workspace without raising the resize floor.
-        width: scale_dip(960, state.dpi).max(minimum_track_width(window, state)),
+        width: crate::ui_layout::preferred_window_width(
+            state.dpi,
+            super::query_system_text_scale_factor(),
+        )
+        .max(minimum_track_width(window, state)),
         height: scale_dip(608, state.dpi).max(recommended_track_height(window, state)),
     };
     let current = window_rect(window)?;
@@ -1807,7 +1811,13 @@ unsafe extern "system" fn window_proc(
                     .right_rail
                     .as_ref()
                     .is_some_and(|rail| rail.draw_separator(resources, lparam))
-                || draw_owner_menu(resources, state.font.as_raw(), state.dpi, lparam)
+                || draw_owner_menu(
+                    resources,
+                    state.font.as_raw(),
+                    state.menu_bar_font.as_raw(),
+                    state.dpi,
+                    lparam,
+                )
             {
                 return 1;
             }
@@ -1818,7 +1828,13 @@ unsafe extern "system" fn window_proc(
             // The leased state is live UI-thread state and lparam is the
             // synchronous writable measurement payload.
             let state = state_lease.state();
-            if measure_owner_menu(window, state.font.as_raw(), state.dpi, lparam) {
+            if measure_owner_menu(
+                window,
+                state.font.as_raw(),
+                state.menu_bar_font.as_raw(),
+                state.dpi,
+                lparam,
+            ) {
                 1
             } else {
                 // SAFETY: unrecognized measurement retains system handling.
