@@ -1020,15 +1020,17 @@ def run_managed_controller(root, args, command_for_desktop, *, output, cwd,
 
 
 @contextmanager
-def native_poll_channel(host):
+def native_control_channel(host, args):
     """Lend only the policy pipes to the controller. Never retry a guest task."""
-    with subprocess.Popen([str(host), 'poll-core'], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, env={}) as policy:
+    profile = {V1_PROFILE_ID: 'v1', V2_PROFILE_ID: 'v2'}[args.acceptance_profile_id]
+    channel = [str(host), 'control-core', args.ssh_host, str(args.expected_vm_id or '-'),
+               str(args.test_timeout_seconds), profile]
+    with subprocess.Popen(channel, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={}) as policy:
         try:
             yield policy.stdout.fileno(), policy.stdin.fileno()
             policy.stdin.close()
             if policy.wait(timeout=5) != 0:
-                raise RuntimeError('Native task controller did not authorize collection.')
+                raise RuntimeError('Native controller did not authorize collection and closure.')
         finally:
             if policy.poll() is None:
                 policy.kill()
@@ -1055,7 +1057,7 @@ def run_controller(root, args, defaults=None, pwsh=None, *, desktop_host=None):
                             getattr(args, 'virtual_execution_count', None) is not None)
                      else CONTROLLER_SUITE_TIMEOUT_SECONDS)
     native = desktop_host is not None and args.ssh_host
-    with native_poll_channel(desktop_host) if native else nullcontext(()) as pipes:
+    with native_control_channel(desktop_host, args) if native else nullcontext(()) as pipes:
         def command(lease):
             if native:
                 return ssh_core_invocation(desktop_host, args, pwsh, lease, pipes)
@@ -1147,8 +1149,17 @@ def ordinary_snapshot(path, limit, label, *, expected=None):
 
 
 WINDOWS_HOST_SOURCES = {
-    'windows_host.rs': '0a62daf30337bc7674de41145968f10a4a3bf4e4a149ab43d5809fba0151eac1',
+    'windows_host.rs': '6a0315223bcd22cc0545fa5d2c47c8f76caf623b3d988e4882b2c41aa948e2de',
 }
+
+
+WINDOWS_BUILD_SOURCES = {
+    'windows_build.rs': 'cefe6f1602722340c5f8dd46d9d461a13eb7774ee9e5b9e34c32d36f45b62701',
+}
+
+
+def windows_build_tool(repo):
+    return compiled_host_tool(repo, WINDOWS_BUILD_SOURCES, 'windows_build.rs', 'Windows build runner')
 
 
 def native_evidence_reader(repo):
@@ -2626,54 +2637,90 @@ def build_bundle(repo, root, tooling=None, *, refresh_profile=False, focused_pro
                 virtual_execution[0] not in (100, 1000, 10000) or \
                 type(virtual_execution[1]) is not int or not 0 <= virtual_execution[1] <= 5:
             raise ValueError('Virtual execution requires one fixed count and iteration.')
-    if subprocess.check_output(['git', 'status', '--porcelain'], cwd=repo, text=True).strip():
-        raise RuntimeError('Commit or preserve checkout changes before VM verification; results must bind a clean source SHA.')
-    source_sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
+    selector = 'workspace'
+    expected_test = None
+    diagnostic = None
+    if runtime_model:
+        selector = 'runtime-model'
+        expected_test = 'darknamer_app'
+        diagnostic = {
+            'kind': RUNTIME_MODEL_KIND, 'test_name': RUNTIME_MODEL_TEST,
+            'scope': RUNTIME_MODEL_SCOPE, 'schema_version': 1, 'records': 183,
+        }
+    elif refresh_profile:
+        selector = 'refresh-profile'
+        expected_test = 'darknamer_app'
+        diagnostic = {
+            'kind': 'profile-refresh-stages', 'test_name': REFRESH_PROFILE_TEST,
+            'record_schema_version': REFRESH_PROFILE_RECORD_SCHEMA_VERSION,
+            'orders': list(REFRESH_PROFILE_ORDERS),
+        }
+    elif focused_profile:
+        selector = 'focused-' + focused_profile
+        expected_test = 'darknamer_app'
+        diagnostic = {
+            'kind': 'focused-' + focused_kind + '-tests', 'test_filter': focused_filter,
+        }
+        if focused_case:
+            diagnostic['test_name'] = focused_filter + focused_case
+        else:
+            diagnostic['test_names'] = [focused_filter + case for case in focused_cases]
+    elif virtual_execution:
+        selector = 'virtual-execution'
+        expected_test = 'rename_windows_backend'
+        diagnostic = {
+            'kind': 'virtual-execution', 'test_name': VIRTUAL_EXECUTION_TEST,
+            'count': virtual_execution[0], 'iteration': virtual_execution[1],
+            'media': 'virtual', 'evidence_class': 'virtual-execution', 'scope': 'vm-durable',
+            'variant': 'baseline', 'topology': 'same-parent',
+        }
+    with windows_build_tool(repo) as build_tool:
+        return _build_source_bundle(repo, root, tooling, build_tool, selector, expected_test,
+                                    diagnostic, private_root)
+
+
+def windows_build_source(build_tool, repo, phase, *args):
+    process = subprocess.run([str(build_tool), phase, str(repo), *args],
+                             capture_output=True, text=True)
+    if process.returncode:
+        raise RuntimeError(process.stderr.strip() or 'Windows build source check failed.')
+    return process.stdout
+
+
+def _build_source_bundle(repo, root, tooling, build_tool, selector, expected_test,
+                         diagnostic, private_root):
+    source_sha, test_profile = windows_build_source(build_tool, repo, 'source', selector).splitlines()
     root.mkdir(parents=True)
     print('Building Windows tests for source ' + source_sha, flush=True)
-    env = dict(os.environ)
-    env.setdefault('RC', '/usr/bin/llvm-rc-19')
     script_names = (
         'windows-vm-guest.ps1', 'run-windows-vm-tests.ps1',
         'windows-vm-acceptance.ps1', 'windows-vm-recovery-acceptance.ps1')
-    # Never reuse ignored project `target/` output for exact-source evidence.
-    # tempfile creates a new private directory, and the environment is set
-    # unconditionally so inherited Cargo configuration cannot redirect builds.
+    # Allocate one fresh private target for all Cargo phases and keep it alive
+    # until every admitted input has been frozen and copied.
     with tempfile.TemporaryDirectory(prefix='.cargo-target-', dir=root) as target_directory:
         target_root = Path(target_directory).resolve(strict=True)
-        env['CARGO_TARGET_DIR'] = str(target_root)
-        command = ['cargo', 'xwin', 'test']
-        if refresh_profile or runtime_model or focused_profile or virtual_execution:
-            if refresh_profile or runtime_model or focused_profile == 'release' or virtual_execution:
-                command.append('--release')
-            command += ['-p', 'darknamer-app']
-            command += ['--test', 'rename_windows_backend'] if virtual_execution else ['--lib']
-        else:
-            command += ['--workspace', '--all-targets']
-        command += ['--all-features', '--locked', '--target', TARGET,
-                    '--no-run', '--message-format=json']
+        command = [str(build_tool), 'test', str(repo), str(target_root), selector]
         messages_path = root / 'cargo-build.jsonl'
         with messages_path.open('w') as stream:
-            subprocess.run(command, cwd=repo, env=env, stdout=stream, check=True)
+            subprocess.run(command, stdout=stream, check=True)
         with messages_path.open() as stream:
             artifacts = test_artifacts(stream)
-        if (refresh_profile or runtime_model or focused_profile or virtual_execution) and (len(artifacts) != 1 or artifacts[0]['name'] !=
-                ('rename_windows_backend' if virtual_execution else 'darknamer_app')):
+        if expected_test is not None and (len(artifacts) != 1 or artifacts[0]['name'] != expected_test):
             raise RuntimeError('Selected native diagnostic must produce one expected test binary.')
         for row in artifacts:
             row['path'] = str(build_output_file(
                 target_root, row['path'], 'Windows test executable ' + row['file']))
 
-        subprocess.run(['cargo', 'xwin', 'build', '--release', '--locked', '--target', TARGET, '--package', 'darknamer-app', '--bin', 'DarkReNamer'], cwd=repo, env=env, check=True)
-        metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--no-deps', '--format-version=1', '--locked'], cwd=repo, env=env, text=True))
+        subprocess.run([str(build_tool), 'application', str(repo), str(target_root)], check=True)
+        metadata = json.loads(subprocess.check_output(
+            [str(build_tool), 'metadata', str(repo), str(target_root)], text=True))
         metadata_target = Path(metadata['target_directory']).resolve(strict=True)
         if metadata_target != target_root:
             raise RuntimeError('Cargo metadata target directory differs from the fresh private build directory.')
         application = build_output_file(
             target_root, metadata_target / TARGET / 'release' / 'DarkReNamer.exe',
             'Windows application')
-        if subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip() != source_sha or subprocess.check_output(['git', 'status', '--porcelain'], cwd=repo, text=True).strip():
-            raise RuntimeError('Checkout changed during the build; refusing to label the bundle with a stale source SHA.')
+        windows_build_source(build_tool, repo, 'check-build', source_sha)
 
         sources = {
             'cargo_lock': repo / 'Cargo.lock',
@@ -2720,11 +2767,7 @@ def build_bundle(repo, root, tooling=None, *, refresh_profile=False, focused_pro
         verify_frozen_files(bundle_files, frozen, 'Source-built bundle copies')
 
     verify_frozen_files(bundle_files, frozen, 'Source-built bundle copies')
-    final_sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
-    final_status = subprocess.check_output(
-        ['git', 'status', '--porcelain'], cwd=repo, text=True).strip()
-    if final_sha != source_sha or final_status:
-        raise RuntimeError('Checkout changed during source-built bundle creation; refusing a stale source SHA.')
+    windows_build_source(build_tool, repo, 'check-bundle', source_sha)
     manifest = {
         'schema_version': 1, 'source_sha': source_sha, 'source_state': 'clean', 'target': TARGET,
         'cargo_lock_sha256': frozen['cargo_lock'], 'test_binaries': artifacts,
@@ -2734,37 +2777,9 @@ def build_bundle(repo, root, tooling=None, *, refresh_profile=False, focused_pro
             'sha256': frozen['script:windows-vm-guest.ps1'],
         },
     }
-    if runtime_model:
-        manifest['diagnostic'] = {
-            'kind': RUNTIME_MODEL_KIND, 'test_profile': 'release',
-            'test_name': RUNTIME_MODEL_TEST, 'scope': RUNTIME_MODEL_SCOPE,
-            'schema_version': 1, 'records': 183,
-        }
-    elif refresh_profile:
-        manifest['diagnostic'] = {
-            'kind': 'profile-refresh-stages', 'test_profile': 'release',
-            'test_name': REFRESH_PROFILE_TEST,
-            'record_schema_version': REFRESH_PROFILE_RECORD_SCHEMA_VERSION,
-            'orders': list(REFRESH_PROFILE_ORDERS),
-        }
-    elif focused_profile:
-        manifest['diagnostic'] = {
-            'kind': 'focused-' + focused_kind + '-tests', 'test_profile': focused_profile,
-            'test_filter': focused_filter,
-        }
-        if focused_case:
-            manifest['diagnostic']['test_name'] = focused_filter + focused_case
-        else:
-            manifest['diagnostic']['test_names'] = [
-                focused_filter + case for case in focused_cases]
-    elif virtual_execution:
-        manifest['diagnostic'] = {
-            'kind': 'virtual-execution', 'test_profile': 'release',
-            'test_name': VIRTUAL_EXECUTION_TEST, 'count': virtual_execution[0],
-            'iteration': virtual_execution[1], 'media': 'virtual',
-            'evidence_class': 'virtual-execution', 'scope': 'vm-durable',
-            'variant': 'baseline', 'topology': 'same-parent',
-        }
+    if diagnostic is not None:
+        manifest['diagnostic'] = {'kind': diagnostic['kind'], 'test_profile': test_profile,
+                                  **diagnostic}
     (root / 'bundle.json').write_text(json.dumps(manifest, indent=2))
     if private_root is not None:
         measurements = []
@@ -2786,16 +2801,15 @@ def build_bundle(repo, root, tooling=None, *, refresh_profile=False, focused_pro
                                  'pdb_sha256': measurement['debug_symbols']['pdb_sha256'],
                                  'codeview_guid': measurement['debug_symbols']['guid'],
                                  'codeview_age': measurement['debug_symbols']['age']})
-        if (sha256(measure_script) != measure_digest or
-                subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip() != source_sha or
-                subprocess.check_output(['git', 'status', '--porcelain'], cwd=repo, text=True).strip()):
+        if sha256(measure_script) != measure_digest:
             raise RuntimeError('Checkout or measurement script changed during private symbol measurement.')
+        windows_build_source(build_tool, repo, 'check-symbols', source_sha)
         verify_private_symbol_root(private_root)
         receipt = {
             'schema_version': 1, 'source_sha': source_sha, 'source_state': 'clean',
             'build_kind': 'cargo-xwin-source-built',
             'target': TARGET, 'application_profile': 'release',
-            'test_profile': ('release' if refresh_profile or runtime_model or focused_profile == 'release' else 'debug'),
+            'test_profile': test_profile,
             'cargo_lock_sha256': frozen['cargo_lock'],
             'rust_toolchain_sha256': sha256(repo / 'rust-toolchain.toml'),
             'measurement_script_sha256': measure_digest,
@@ -3940,6 +3954,59 @@ def verify_recovery_inventory(root, manifest, expected_transport_kind, expected_
     return result
 
 
+def run_single_diagnostic(repo, args, tooling):
+    """Keep one build, handoff and result read for single-run native diagnostics."""
+    if args.profile_runtime_model:
+        selection = {'runtime_model': True}
+        label = 'fixed Windows model baseline'
+        missing = 'Runtime model baseline returned no result; inspect retained evidence.'
+    elif args.virtual_execution_count is not None:
+        selection = {'virtual_execution': (args.virtual_execution_count, args.virtual_execution_iteration)}
+        label = 'durable VM benchmark'
+        missing = 'The virtual execution returned no test result; inspect retained transport evidence.'
+    else:
+        kind = 'icon' if args.focused_icon_tests else 'refresh'
+        case = args.focused_icon_case if args.focused_icon_tests else args.focused_refresh_case
+        selection = {'focused_kind': kind, 'focused_case': case, 'focused_profile': args.native_test_profile}
+        label = 'fixed ' + args.native_test_profile + ' ' + kind + ' ' + (case or 'suite') + ' in the VM'
+        missing = 'The focused VM run returned no test result; inspect its private transport evidence.'
+
+    root, defaults, pwsh = prepare_transport(repo, args)
+    manifest = build_bundle(repo, root, tooling, private_symbol_output=args.private_symbol_output, **selection)
+    args.expected_bundle_manifest_sha256 = sha256(root / 'bundle.json')
+    print('Executing ' + label + '; evidence=' + str(root), flush=True)
+    transport_ok = True
+    try:
+        run_controller(root, args, defaults, pwsh)
+    except subprocess.CalledProcessError:
+        transport_ok = False
+    result_path = root / 'result.json'
+    if not result_path.is_file():
+        raise RuntimeError(missing)
+    result = read_json_strict(result_path, maximum_bytes=CORE_RESULT_MAXIMUM_BYTES)
+    inputs = (root, manifest, result, 'ssh' if args.ssh_host else 'powershell_direct',
+              args.expected_vm_id, args.acceptance_profile_sha256)
+    if args.profile_runtime_model:
+        observed = verify_runtime_model_result(*inputs)
+        if not transport_ok:
+            raise RuntimeError('Runtime model controller failed after collection; inspect retained transport evidence.')
+        (root / 'validation-result.json').write_text(json.dumps(observed, indent=2) + '\n')
+        print('PASS: runtime model baseline; ' +
+              str(observed['records']) + ' verified records', flush=True)
+        return 0
+    if args.virtual_execution_count is not None:
+        observed = verify_virtual_execution_result(*inputs)
+        print(('PASS' if transport_ok else 'FAIL') + ': durable virtual execution; ' +
+              str(args.virtual_execution_count) + ' verified files', flush=True)
+    else:
+        observed = verify_focused_native_result(*inputs, kind=kind)
+        print(('PASS' if transport_ok and observed['status'] == 'passed' else 'FAIL') +
+              ': focused ' + observed['test_profile'] + ' native tests: ' +
+              str(observed['passed']) + ' passed; ' + str(observed['failed']) + ' failed',
+              flush=True)
+    return 0 if transport_ok and observed['status'] == 'passed' else 1
+
+
 def main(repo, argv=None, tooling=None):
     repo = Path(repo)
     args = parse_arguments(argv)
@@ -3969,83 +4036,11 @@ def main(repo, argv=None, tooling=None):
         return 0
     if args.profile_refresh_stages:
         return run_refresh_profile(repo, args, tooling)
-    if args.profile_runtime_model:
-        if args.baseline_repetitions == 6:
-            return run_runtime_model_repetitions(repo, args, tooling)
-        root, defaults, pwsh = prepare_transport(repo, args)
-        manifest = build_bundle(repo, root, tooling, runtime_model=True,
-                                private_symbol_output=args.private_symbol_output)
-        args.expected_bundle_manifest_sha256 = sha256(root / 'bundle.json')
-        print('Executing fixed Windows model baseline; evidence=' + str(root), flush=True)
-        transport_ok = True
-        try:
-            run_controller(root, args, defaults, pwsh)
-        except subprocess.CalledProcessError:
-            transport_ok = False
-        result_path = root / 'result.json'
-        if not result_path.is_file():
-            raise RuntimeError('Runtime model baseline returned no result; inspect retained evidence.')
-        result = read_json_strict(result_path, maximum_bytes=CORE_RESULT_MAXIMUM_BYTES)
-        observed = verify_runtime_model_result(
-            root, manifest, result, 'ssh' if args.ssh_host else 'powershell_direct',
-            args.expected_vm_id, args.acceptance_profile_sha256)
-        if not transport_ok:
-            raise RuntimeError('Runtime model controller failed after collection; inspect retained transport evidence.')
-        (root / 'validation-result.json').write_text(json.dumps(observed, indent=2) + '\n')
-        print('PASS: runtime model baseline; ' +
-              str(observed['records']) + ' verified records', flush=True)
-        return 0
-    if args.virtual_execution_count is not None:
-        root, defaults, pwsh = prepare_transport(repo, args)
-        manifest = build_bundle(
-            repo, root, tooling,
-            virtual_execution=(args.virtual_execution_count, args.virtual_execution_iteration))
-        args.expected_bundle_manifest_sha256 = sha256(root / 'bundle.json')
-        print('Executing durable VM benchmark; evidence=' + str(root), flush=True)
-        transport_ok = True
-        try:
-            run_controller(root, args, defaults, pwsh)
-        except subprocess.CalledProcessError:
-            transport_ok = False
-        result_path = root / 'result.json'
-        if not result_path.is_file():
-            raise RuntimeError('The virtual execution returned no test result; inspect retained transport evidence.')
-        result = read_json_strict(result_path, maximum_bytes=CORE_RESULT_MAXIMUM_BYTES)
-        observed = verify_virtual_execution_result(
-            root, manifest, result, 'ssh' if args.ssh_host else 'powershell_direct',
-            args.expected_vm_id, args.acceptance_profile_sha256)
-        print(('PASS' if transport_ok else 'FAIL') + ': durable virtual execution; ' +
-              str(args.virtual_execution_count) + ' verified files', flush=True)
-        return 0 if transport_ok and observed['status'] == 'passed' else 1
-    if args.focused_icon_tests or args.focused_refresh_tests:
-        focused_kind = 'icon' if args.focused_icon_tests else 'refresh'
-        focused_case = args.focused_icon_case if args.focused_icon_tests else args.focused_refresh_case
-        root, defaults, pwsh = prepare_transport(repo, args)
-        manifest = build_bundle(repo, root, tooling,
-                                focused_profile=args.native_test_profile,
-                                focused_case=focused_case, focused_kind=focused_kind,
-                                private_symbol_output=args.private_symbol_output)
-        args.expected_bundle_manifest_sha256 = sha256(root / 'bundle.json')
-        print('Executing fixed ' + args.native_test_profile + ' ' + focused_kind + ' ' +
-              (focused_case or 'suite') +
-              ' in the VM; evidence=' + str(root), flush=True)
-        transport_ok = True
-        try:
-            run_controller(root, args, defaults, pwsh)
-        except subprocess.CalledProcessError:
-            transport_ok = False
-        result_path = root / 'result.json'
-        if not result_path.is_file():
-            raise RuntimeError('The focused VM run returned no test result; inspect its private transport evidence.')
-        result = read_json_strict(result_path, maximum_bytes=CORE_RESULT_MAXIMUM_BYTES)
-        observed = verify_focused_native_result(
-            root, manifest, result, 'ssh' if args.ssh_host else 'powershell_direct',
-            args.expected_vm_id, args.acceptance_profile_sha256, kind=focused_kind)
-        print(('PASS' if transport_ok and observed['status'] == 'passed' else 'FAIL') +
-              ': focused ' + observed['test_profile'] + ' native tests: ' +
-              str(observed['passed']) + ' passed; ' + str(observed['failed']) + ' failed',
-              flush=True)
-        return 0 if transport_ok and observed['status'] == 'passed' else 1
+    if args.profile_runtime_model and args.baseline_repetitions == 6:
+        return run_runtime_model_repetitions(repo, args, tooling)
+    if (args.profile_runtime_model or args.virtual_execution_count is not None or
+            args.focused_icon_tests or args.focused_refresh_tests):
+        return run_single_diagnostic(repo, args, tooling)
     native = args.task_kind == 'core' and not args.candidate_mode
     if native and (tooling is None or tooling.mode != 'checkout'):
         raise ValueError('Native VM evidence requires the verified source checkout.')

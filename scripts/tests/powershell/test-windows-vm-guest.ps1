@@ -3736,6 +3736,20 @@ if ($waitProbeResult.natural_status -cne 'natural-exit' -or
     }
     try {
         $null = New-SshControllerSession -HostAlias 'darkrenamer-vm'
+        $originalOptions = $script:capturedSshSession.options
+        $script:capturedSshSession = $null
+        foreach ($policy in @('', 'connect other yes yes no', 'connect darkrenamer-vm yes no no',
+                'connect darkrenamer-vm no yes no', 'connect darkrenamer-vm yes yes yes')) {
+            Assert-Fails {
+                New-SshControllerSession -HostAlias 'darkrenamer-vm' -NativePolicy $policy
+            } 'Invalid native SSH policy'
+        }
+        if ($null -ne $script:capturedSshSession) { throw 'A rejected policy opened a session.' }
+        $null = New-SshControllerSession -HostAlias 'darkrenamer-vm' -NativePolicy 'connect darkrenamer-vm yes yes no'
+        if ($originalOptions.Count -ne 3 -or $originalOptions.BatchMode -cne 'yes' -or
+            $originalOptions.StrictHostKeyChecking -cne 'yes' -or $originalOptions.ForwardAgent -cne 'no') {
+            throw 'Compatibility SSH policy changed.'
+        }
     }
     finally {
         Remove-Item Function:\New-PSSession

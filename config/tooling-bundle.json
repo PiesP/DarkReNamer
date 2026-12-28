@@ -180,7 +180,7 @@
       "bundle": "tooling-vm-launcher.py",
       "kind": "python",
       "module": "darkrenamer_tooling.vm.launcher",
-      "sha256": "4ffc25fd230a3961f126ac438ae6c7585792e7ae7e1a170618f5ba3fce964c91",
+      "sha256": "4362e61d1babe8aa91093af1f6191483bd3086ed2ab56f3d4070c7ce235345f2",
       "dependencies": [
         "tooling-loader",
         "package-root",
@@ -801,7 +801,7 @@
       "bundle": "controller-transport.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "e192a96aef3cbbba640162eca77824c30d00f1ed7f47a20cad96b0afe37d2f57",
+      "sha256": "4f36eb9eecbdb78e9776650c09fca6627b672a9ade324b3e98a49c1c19baa6a0",
       "dependencies": []
     },
     {
@@ -810,7 +810,7 @@
       "bundle": "controller-poll.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "1f634906fc76b7adb3b8f8c9ebd976cde0e050c6c051caddf0fff607dfeda9f6",
+      "sha256": "d4b1c2a3257412a87518f1b2b3cb5d102e01749886b6ff53c63f74fab6d5210c",
       "dependencies": []
     },
     {
@@ -846,7 +846,7 @@
       "bundle": "controller-entry.psm1",
       "kind": "powershell",
       "module": null,
-      "sha256": "ad198dcd018e93f6485a1e1e3e3d28433fac319268e4b787c7e63dbeb7ca947e",
+      "sha256": "7b0921103abd43add7d1bfac8a236289e5b71bee4b4533967e4a4c3c62f3fe1e",
       "dependencies": [
         "powershell-loader",
         "powershell-controller-contracts",
