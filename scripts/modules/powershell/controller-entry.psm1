@@ -2737,6 +2737,24 @@ public static class DarkReNamerVmControllerWorkspace {
                 )) {
                 throw 'The VM runtime root must be the controller-created guest runtime directory.'
             }
+            # A failed observer can remove its runtime before the restore-only
+            # task is registered. Pin the original parent throughout creation.
+            if ($TrustedResultLeaf -cin @('text-scale-rescue-result.json', 'high-contrast-rescue-result.json') -and
+                -not (Test-Path -LiteralPath $expectedRuntimeRoot -ErrorAction Stop)) {
+                $record = $global:DrVmOwnedRootRecords.guest
+                if ($record.path -cne $guestRootFull -or $guestRootFull -cne (Join-Path $base $TaskName)) {
+                    throw 'Rescue runtime parent differs from the original guest root.'
+                }
+                $parentGuard = [DarkReNamerVmOwnedRootGuard]::new($guestRootFull, $false)
+                try {
+                    $parentGuard.Assert($record.base_file_id, $record.file_id)
+                    $security = $parentGuard.Security()
+                    if ($security[0] -cne $record.owner_sid -or $security[1] -cne $record.acl_sddl) {
+                        throw 'Rescue runtime parent security changed.'
+                    }
+                    [void](New-DrVmGuestDirectory -ParentPath $guestRootFull -Leaf 'runtime' -UserSid $UserSid)
+                } finally { $parentGuard.Dispose() }
+            }
             Assert-TaskInputPath -Path $runtimeRootFull
             function Assert-ProtectedRuntimeDirectory {
                 param([Parameter(Mandatory)][string] $Path)

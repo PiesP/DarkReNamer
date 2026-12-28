@@ -15,7 +15,7 @@ from pathlib import Path
 import stat
 import types
 
-TOOLING_MANIFEST_SHA256 = "d95bd30f8e1a2fef7f167a90fb548408cdc092de67de00ba747461dcb3d03a61"
+TOOLING_MANIFEST_SHA256 = "b11d8bce46c4be6ef05c2f2a0306ce9a92745e86686326b01d133a2ec44dfac4"
 TOOLING_LOADER_SHA256 = "a9de1cc31446687dd10c5e7fae31edf0b0146dd2f3b5d84f96289eeff3b5dc9a"
 IMPLEMENTATION_ROLE = "contracts-retained-disposition"
 

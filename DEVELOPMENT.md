@@ -1284,6 +1284,12 @@ Windows-backed WSL path. A failed binary, timeout, missing output, or incomplete
 guest cleanup fails the command. Inspect retained evidence before retrying a
 failure. The guest runner holds a session-local, cross-process desktop lock for
 the suite and fails when another controller is using that interactive desktop.
+When a failed observer has already removed its runtime, only a text-scale
+or High Contrast restore-only task may recreate that directory. Registration
+holds the original guest root, verifies its identity, owner and ACL, then
+uses the ordinary protected creation and runtime checks. A successful rescue
+does not change the failed observation into a pass.
+
 For the suite's lifetime, its runner also requests that Windows keep the system
 and display awake, then restores the thread's previous execution-state flags.
 The controller verifies that the desktop is active and unlocked; a disconnected
