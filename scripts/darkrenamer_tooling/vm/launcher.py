@@ -1138,7 +1138,7 @@ def checked_artifact(root, record):
 # These sources execute only on the trusted build host. The authenticated
 # launcher binds their exact bytes independently of the guest bundle.
 NATIVE_READER_SOURCES = {
-    'native_evidence.rs': '2a194ddc90be47fd863b3dee26dbadd63687485a6baaf2c60c218f64e0ea7a7b',
+    'native_evidence.rs': '78c8368a986f01832d27b97b5990036b1e2bc03321a919fe8485f0c24e148e75',
     'crc32.rs': '6240a8febcaab935dc9126ef0b27ae0256c344f93cea4cc109b064d99a520c27',
 }
 

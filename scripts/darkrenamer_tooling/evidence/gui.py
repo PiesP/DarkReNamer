@@ -15,6 +15,11 @@ import subprocess
 import sys
 import uuid
 
+from darkrenamer_tooling.contracts.gui import (
+    MODE_SEMANTICS, full_context_semantics, nested, paired_blocking,
+    standard_semantics, tooltip_scope, tooltip_semantics,
+    FULL_CONTEXT_SEMANTICS, int_equals,
+)
 from darkrenamer_tooling.evidence.errors import EvidenceError
 from darkrenamer_tooling.evidence.import_trace import (
     summarize_four_addition_completion, validate_import_trace,
@@ -449,75 +454,6 @@ def pair_capture_specs(high_contrast: bool = False) -> dict[str, str]:
         **{f"appearance-default-columns-{phase}.png": "main-workbench" for phase in PAIR_PHASES},
     }
 
-FULL_CONTEXT_SEMANTICS = {
-    "repeated_scope_exact",
-    "repeated_default_cancel",
-    "repeated_full_details_exact_document",
-    "repeated_full_details_end_visible",
-    "repeated_return_default_cancel",
-    "repeated_cancel_disk_unchanged",
-    "movement_cancelled",
-    "movement_applied",
-    "movement_destination_reached",
-    "movement_content_preserved",
-    "movement_identity_preserved",
-    "movement_journal_clean",
-    "mixed_scope_exact",
-    "mixed_examples_exclude_third_move",
-    "mixed_third_details_exact_document",
-    "mixed_third_details_end_visible",
-    "mixed_third_details_closed",
-    "mixed_reentry_full_details_exact_document",
-    "mixed_reentry_full_details_end_visible",
-    "mixed_reentry_default_cancel",
-    "mixed_expanded_bottom_reached_or_fits",
-    "mixed_default_enter_cancelled",
-    "mixed_disk_unchanged",
-    "mixed_plan_identity_stable",
-    "journal_clean",
-    "normal_exit",
-}
-STANDARD_SEMANTICS = {
-    "scope_exact",
-    "total_3_selected_1_changed_2",
-    "application_confirmed",
-    "destination_reached",
-    "content_preserved",
-    "identity_preserved",
-    "journal_clean",
-    "input_text_observed",
-    "full_details_text_observed",
-    "normal_exit",
-}
-TEXT_SCALE_SEMANTICS = STANDARD_SEMANTICS | {
-    "text_scale_requested_150",
-    "text_scale_observed_150",
-    "input_text_enlarged",
-    "full_details_text_enlarged",
-    "required_controls_reachable",
-    "taskdialog_limit_recorded",
-    "settings_restored",
-}
-TOOLTIP_SEMANTICS = {
-    "long_row_tooltip_visible_before_apply",
-    "tooltip_hidden_on_entry",
-    "tooltip_hidden_settled",
-    "tooltip_hidden_after_details_return",
-    "tooltip_hidden_after_expansion",
-    "tooltip_restored_after_cancel",
-    "tooltip_hidden_after_neutral",
-    "public_apply_entered",
-    "destination_context_visible",
-    "cancelled_disk_unchanged",
-    "cancelled_fixture_identity_unchanged",
-    "full_details_exact_document",
-    "full_details_end_visible",
-    "full_details_return_default_cancel",
-    "expanded_bottom_reached",
-    "cancellation_returned_to_preview",
-    "journal_clean",
-    "normal_exit",
-}
 FIXED_REQUESTS = {
     "full-context": ("light", 800, 600, 96, 100),
     "standard": ("light", 800, 600, 96, 100),
@@ -531,14 +467,6 @@ FIXED_RUN_IDS = {
     "tooltip": "04-tooltip-dark-1366x768-144-text100",
 }
 FIXED_V2_RUN_IDS = {mode: f"{run_id}-owned-v2" for mode, run_id in FIXED_RUN_IDS.items()}
-MODE_SEMANTICS = {
-    "full-context": FULL_CONTEXT_SEMANTICS,
-    "standard": STANDARD_SEMANTICS,
-    "text-scale": TEXT_SCALE_SEMANTICS,
-    "tooltip": TOOLTIP_SEMANTICS,
-}
-
-
 def require(condition: bool, message: str) -> None:
     if not condition:
         raise EvidenceError(message)
@@ -572,10 +500,6 @@ def typed_equal(left: object, right: object) -> bool:
     if isinstance(left, list):
         return len(left) == len(right) and all(typed_equal(a, b) for a, b in zip(left, right))
     return left == right
-
-
-def int_equals(value: object, expected: int) -> bool:
-    return type(value) is int and value == expected
 
 
 def validate_rectangle(value: object, label: str) -> dict:
@@ -1348,115 +1272,6 @@ def validate_platform_preflight(run_root: Path, manifest: dict, input_hash: str,
     return preflight, post
 
 
-def nested(value: object, *path: str) -> object:
-    current = value
-    for part in path:
-        if not isinstance(current, dict) or part not in current:
-            return None
-        current = current[part]
-    return current
-
-
-def expanded_confirmation_ending(value: object) -> bool:
-    detail = nested(value, "technical_details")
-    visible = nested(value, "bottom_scroll", "visible_text")
-    return (isinstance(detail, str) and "계획 지문" in detail and "목록 버전" in detail and
-            bool(detail.splitlines()[-1].strip()) and isinstance(visible, str) and
-            nested(value, "bottom_scroll", "input") == "native-edit-ctrl-end" and
-            nested(value, "bottom_scroll", "ending_visible") is True and
-            visible.endswith(detail.splitlines()[-1]))
-
-
-def default_cancel(value: object) -> bool:
-    return isinstance(value, dict) and value.get("is_default_cancel") is True
-
-
-def returned_to_preview(value: object, expected_input: str | None = None) -> bool:
-    if not isinstance(value, dict):
-        return False
-    return (expected_input is None or value.get("input") == expected_input) and \
-        value.get("returned_to_preview") is True and value.get("default_cancel_preserved") is True
-
-
-def menu_element_valid(value: object, expected_name: str, *, contains: bool = False) -> bool:
-    if not isinstance(value, dict) or set(value) != {
-        "automation_id", "name", "control_type", "enabled", "keyboard_focusable",
-        "offscreen", "native_handle", "bounds",
-    }:
-        return False
-    name = value.get("name")
-    if not isinstance(value.get("automation_id"), str) or not isinstance(name, str) or \
-            (expected_name not in name if contains else name != expected_name) or \
-            value.get("control_type") != "ControlType.MenuItem" or \
-            value.get("enabled") is not True or type(value.get("keyboard_focusable")) is not bool or \
-            value.get("offscreen") is not False or type(value.get("native_handle")) is not int:
-        return False
-    bounds = value.get("bounds")
-    return isinstance(bounds, dict) and set(bounds) == {"x", "y", "width", "height"} and \
-        all(type(bounds.get(field)) in (int, float) and math.isfinite(bounds[field])
-            for field in ("x", "y", "width", "height")) and \
-        bounds["width"] > 0 and bounds["height"] > 0
-
-
-def physical_target_valid(value: object, bounds: object) -> bool:
-    if not isinstance(value, dict) or set(value) != {"x", "y", "hit_window", "root_window"} or \
-            not isinstance(bounds, dict) or \
-            not all(type(value.get(field)) is int for field in ("x", "y", "hit_window", "root_window")):
-        return False
-    return value["hit_window"] != 0 and value["root_window"] != 0 and \
-        bounds["x"] <= value["x"] < bounds["x"] + bounds["width"] and \
-        bounds["y"] <= value["y"] < bounds["y"] + bounds["height"]
-
-
-def valid_apply_entry(value: object) -> bool:
-    if not isinstance(value, dict) or set(value) != {"input", "menu_entry"}:
-        return False
-    if value["input"] == "visible-command-rail":
-        return value["menu_entry"] is None
-    if value["input"] != "physical-mouse-file-menu-public-apply":
-        return False
-    menu = value["menu_entry"]
-    if not isinstance(menu, dict) or set(menu) != {"file", "file_target", "apply", "apply_target"} or \
-            not menu_element_valid(menu["file"], "파일(F)") or \
-            not menu_element_valid(menu["apply"], "변경 적용", contains=True):
-        return False
-    return physical_target_valid(menu["file_target"], menu["file"]["bounds"]) and \
-        physical_target_valid(menu["apply_target"], menu["apply"]["bounds"])
-
-
-def valid_tooltip_apply_entry(value: object) -> bool:
-    return isinstance(value, dict) and set(value) == {"input", "menu_entry"} and \
-        value["input"] == "keyboard-ctrl-s-with-visible-listview-infotip" and value["menu_entry"] is None
-
-
-def reachability_valid(value: object) -> bool:
-    return isinstance(value, dict) and value.get("status") == "reachable" and \
-        value.get("inside_work_area") is True and \
-        type(nested(value, "physical_mouse_target", "hit_window")) is int and \
-        nested(value, "physical_mouse_target", "hit_window") != 0
-
-
-def control_visible(value: object, work_area: dict) -> bool:
-    if not isinstance(value, dict) or value.get("enabled") is not True or value.get("offscreen") is not False:
-        return False
-    bounds = value.get("bounds")
-    return isinstance(bounds, dict) and all(
-        type(bounds.get(name)) in (int, float) and math.isfinite(bounds[name])
-        for name in ("x", "y", "width", "height")
-    ) and \
-        bounds["width"] > 0 and bounds["height"] > 0 and \
-        work_area["left"] <= bounds["x"] and work_area["top"] <= bounds["y"] and \
-        bounds["x"] + bounds["width"] <= work_area["right"] and \
-        bounds["y"] + bounds["height"] <= work_area["bottom"]
-
-
-def tree_has_visible_control(tree: object, automation_id: str, work_area: dict) -> bool:
-    return isinstance(tree, list) and any(
-        isinstance(item, dict) and item.get("automation_id") == automation_id and control_visible(item, work_area)
-        for item in tree
-    )
-
-
 def validate_raw_environment(scenario: dict, manifest: dict, result: dict) -> None:
     request = manifest["request"]
     actual = result["actual"]
@@ -1488,147 +1303,19 @@ def derive_raw_semantics(raw: dict, mode: str, cleanup: dict, result: dict) -> d
     require(isinstance(scenario, dict), "Raw observer scenario evidence is missing.")
 
     if mode == "full-context":
-        repeated = nested(scenario, "repeated")
-        movement = nested(scenario, "movement")
-        mixed = nested(scenario, "mixed")
-        require(all(isinstance(value, dict) for value in (repeated, movement, mixed)),
+        require(all(isinstance(scenario.get(key), dict) for key in ("repeated", "movement", "mixed")),
                 "Raw full-context scenario records are missing.")
-        confirmations = [
-            nested(repeated, "zero_deletion_and_a_insertion_confirmation"),
-            nested(repeated, "korean_insertion_confirmation"),
-        ]
-        third = nested(mixed, "third_destination_diagnostic")
-        reentry = nested(mixed, "reentry_confirmation")
-        default_enter = nested(mixed, "default_enter_cancellation")
-        actual_apply = nested(movement, "actual_apply")
-        zero = confirmations[0]
-        required_controls = ("cancel", "apply", "full_details", "expander")
-        require(nested(repeated, "inputs_in_admission_order") ==
-                ["0 x101 -> 0 x100", "a x100 -> a x101", "가 x100 -> 가 x101"],
-                "Raw repeated admission order differs from the fixed scenario.")
-        derived = {
-            "repeated_scope_exact": all(nested(value, "scope_exact") is True for value in confirmations) and
-                                    all(reachability_valid(nested(zero, "reachability", name)) for name in required_controls),
-            "repeated_default_cancel": default_cancel(nested(zero, "default_focus")),
-            "repeated_full_details_exact_document": nested(zero, "full_details", "canonical_text", "exact_document") is True,
-            "repeated_full_details_end_visible": nested(zero, "full_details", "native_end_scroll", "ending_visible") is True,
-            "repeated_return_default_cancel": default_cancel(nested(zero, "full_details", "return_default_cancel")),
-            "repeated_cancel_disk_unchanged": nested(repeated, "cancellation_disk_unchanged") is True,
-            "movement_cancelled": returned_to_preview(nested(movement, "cancellation_confirmation", "cancellation")) and nested(movement, "cancellation_disk_unchanged") is True,
-            "movement_applied": isinstance(actual_apply, dict) and actual_apply.get("input") in {"physical-mouse", "keyboard-enter"} and
-                                reachability_valid(nested(actual_apply, "reachability")),
-            "movement_destination_reached": nested(actual_apply, "destination_reached") is True,
-            "movement_content_preserved": nested(actual_apply, "content_preserved") is True,
-            "movement_identity_preserved": nested(actual_apply, "identity_preserved") is True,
-            "movement_journal_clean": int_equals(nested(actual_apply, "journal_residue_count"), 0),
-            "mixed_scope_exact": nested(reentry, "scope_exact") is True and
-                                 all(reachability_valid(nested(reentry, "reachability", name)) for name in required_controls),
-            "mixed_examples_exclude_third_move": nested(mixed, "two_of_three_examples_exclude_third_move") is True,
-            "mixed_third_details_exact_document": nested(third, "presentation") == "read-only-multiline-edit" and nested(third, "canonical_text", "exact_document") is True,
-            "mixed_third_details_end_visible": nested(third, "native_end_scroll", "ending_visible") is True,
-            "mixed_third_details_closed": nested(third, "close", "closed") is True,
-            "mixed_reentry_full_details_exact_document": nested(reentry, "full_details", "canonical_text", "exact_document") is True,
-            "mixed_reentry_full_details_end_visible": nested(reentry, "full_details", "native_end_scroll", "ending_visible") is True,
-            "mixed_reentry_default_cancel": default_cancel(nested(reentry, "full_details", "return_default_cancel")),
-            "mixed_expanded_bottom_reached_or_fits": expanded_confirmation_ending(nested(reentry, "expanded")),
-            "mixed_default_enter_cancelled": default_enter.get("input") == "keyboard-enter-on-default-cancel" and default_cancel(nested(default_enter, "default_focus")) and nested(default_enter, "disk_unchanged") is True and int_equals(nested(default_enter, "journal_residue_count"), 0),
-            "mixed_disk_unchanged": returned_to_preview(nested(reentry, "cancellation")) and nested(mixed, "cancellation_disk_unchanged") is True,
-            "mixed_plan_identity_stable": nested(mixed, "expanded_plan_identity_stable") is True,
-            "journal_clean": all(int_equals(nested(value, "journal_residue_count"), 0) for value in (repeated, mixed, actual_apply, default_enter)),
-            "normal_exit": all(int_equals(nested(value, "normal_exit_code"), 0) for value in (repeated, movement, mixed)),
-        }
+        derived = full_context_semantics(scenario, require)
     elif mode in {"standard", "text-scale"}:
-        fixture = nested(scenario, "fixture")
-        confirmation = nested(scenario, "confirmation")
-        apply = nested(scenario, "actual_apply")
-        controls_reachable = all(tree_has_visible_control(nested(confirmation, "tree"), automation_id,
-                                                          result["actual"]["work_area"])
-                                 for automation_id in ("1101", "1102",
-                                                       "1103", "2")) and all(
-            reachability_valid(nested(confirmation, "reachability", name))
-            for name in ("cancel", "apply", "full_details", "expander")
-        )
-        full_details = nested(confirmation, "full_details")
-        cancellation = nested(confirmation, "cancellation")
-        derived = {
-            "scope_exact": nested(confirmation, "scope_3_1_2") is True and default_cancel(nested(confirmation, "default_focus")) and nested(apply, "scope") == "3/1/2",
-            "total_3_selected_1_changed_2": int_equals(nested(fixture, "count"), 3) and int_equals(nested(fixture, "selected"), 1) and int_equals(nested(fixture, "changed"), 2) and int_equals(nested(scenario, "selection", "selected_count"), 1),
-            "application_confirmed": isinstance(apply, dict) and valid_apply_entry(nested(apply, "apply_entry")) and nested(apply, "scope") == "3/1/2" and returned_to_preview(cancellation),
-            "destination_reached": nested(apply, "destinations_reached") is True,
-            "content_preserved": nested(apply, "content_and_identity_preserved") is True and nested(apply, "unchanged_row_preserved") is True,
-            "identity_preserved": nested(apply, "content_and_identity_preserved") is True and nested(apply, "unchanged_row_preserved") is True,
-            "journal_clean": int_equals(nested(apply, "journal_residue_count"), 0) and int_equals(nested(scenario, "journal_residue_count"), 0) and nested(scenario, "cancellation_disk_unchanged") is True,
-            "input_text_observed": None,
-            "full_details_text_observed": None,
-            "normal_exit": int_equals(nested(scenario, "normal_exit_code"), 0),
-        }
-        require(nested(full_details, "canonical_text", "exact_document") is True and
-                nested(full_details, "copy_contention", "details_handle_preserved") is True and
-                nested(full_details, "copy_all_retry", "exact") is True and
-                nested(full_details, "native_end_scroll", "ending_visible") is True and
-                default_cancel(nested(full_details, "escape_return_default_cancel")),
-                "Raw standard full-details evidence is incomplete.")
-        blocking = nested(scenario, "blocking")
-        if mode == "standard":
-            require(isinstance(blocking, dict) and all(nested(blocking, name, "blocked") is True
-                    for name in ("no_change", "collision", "invalid_name")),
-                    "Raw text100 blocking evidence is incomplete.")
-        else:
-            require(isinstance(blocking, dict) and blocking.get("status") == "not-run" and
-                    blocking.get("reason") == "covered-by-paired-text100-standard-run",
-                    "Text150 blocking must be explicitly not-run with the paired-text100 reason.")
+        derived = standard_semantics(scenario, mode, raw, cleanup, result["actual"]["work_area"], require)
         if mode == "text-scale":
-            derived.update({
-                "text_scale_requested_150": int_equals(nested(raw, "text_scale", "requested_percent"), 150) and int_equals(nested(raw, "text_scale", "registry_percent"), 150),
-                "text_scale_observed_150": int_equals(nested(raw, "text_scale", "acceptance_percent"), 150) and int_equals(nested(scenario, "environment", "text_scale_factor_percent"), 150),
-                "input_text_enlarged": None,
-                "full_details_text_enlarged": None,
-                "required_controls_reachable": controls_reachable,
-                "taskdialog_limit_recorded": scenario.get("limitations") == ["native-taskdialog-text-scale-not-observed"],
-                "settings_restored": cleanup.get("text_scale_restore") is True and nested(raw, "text_scale", "restoration") == "verified",
-            })
+            require(paired_blocking(scenario),
+                    "Text150 blocking must be explicitly not-run with the paired-text100 reason.")
     else:
-        surface = nested(scenario, "surface")
-        overlay = nested(surface, "confirmation", "modal_overlay")
-        require(isinstance(surface, dict) and isinstance(overlay, dict),
+        require(isinstance(nested(scenario, "surface", "confirmation", "modal_overlay"), dict),
                 "Raw tooltip lifecycle evidence is missing.")
-        confirmation = nested(surface, "confirmation")
-        after_details = nested(overlay, "after_details_return")
-        after_expansion = nested(overlay, "after_expansion")
-        after_cancel = nested(overlay, "after_cancel")
-        apply_entry = nested(confirmation, "apply_entry")
-        details = nested(confirmation, "full_details")
-        omissions = [
-            "second-repeated-fixture", "movement-actual-apply",
-            "mixed-destination-third-unsampled-reentry", "default-enter-cancel", "alt-tab-roundtrip",
-        ]
-        require(scenario.get("mode") == "context-surface" and
-                nested(scenario, "full_context_coverage", "omitted") == omissions,
-                "Raw tooltip mode or fixed full-context omissions are invalid.")
-        derived = {
-            "long_row_tooltip_visible_before_apply": nested(overlay, "pre_modal", "visible_before_public_apply") is True and nested(overlay, "pre_modal", "window", "visible") is True,
-            "tooltip_hidden_on_entry": overlay.get("owner_disabled") is True and overlay.get("at_entry_bound_tooltip_visible") is False,
-            "tooltip_hidden_settled": overlay.get("persisted_visible_tooltip") is False and overlay.get("persisted_essential_overlap") is False,
-            "tooltip_hidden_after_details_return": isinstance(after_details, dict) and after_details.get("bound_tooltip_visible") is False and after_details.get("essential_overlap") is False,
-            "tooltip_hidden_after_expansion": isinstance(after_expansion, dict) and after_expansion.get("bound_tooltip_visible") is False and after_expansion.get("essential_overlap") is False,
-            "tooltip_restored_after_cancel": isinstance(after_cancel, dict) and after_cancel.get("bound_tooltip_reexposed") is True and nested(after_cancel, "window", "visible") is True,
-            "tooltip_hidden_after_neutral": nested(after_cancel, "neutral_hidden") is True,
-            "public_apply_entered": valid_tooltip_apply_entry(apply_entry) and
-                                    nested(confirmation, "scope_exact") is True and
-                                    default_cancel(nested(confirmation, "default_focus")) and
-                                    all(reachability_valid(nested(confirmation, "reachability", name))
-                                        for name in ("cancel", "apply", "full_details", "expander")),
-            "destination_context_visible": nested(confirmation, "destination_context_visible") is True,
-            "cancelled_disk_unchanged": nested(surface, "cancellation_disk_unchanged") is True,
-            "cancelled_fixture_identity_unchanged": nested(surface, "fixture_identity_unchanged") is True,
-            "full_details_exact_document": nested(details, "canonical_text", "exact_document") is True,
-            "full_details_end_visible": nested(details, "native_end_scroll", "ending_visible") is True,
-            "full_details_return_default_cancel": default_cancel(nested(details, "return_default_cancel")),
-            "expanded_bottom_reached": expanded_confirmation_ending(nested(confirmation, "expanded")),
-            "cancellation_returned_to_preview": returned_to_preview(nested(confirmation, "cancellation")),
-            "journal_clean": int_equals(nested(surface, "journal_residue_count"), 0),
-            "normal_exit": int_equals(nested(surface, "normal_exit_code"), 0),
-        }
+        require(tooltip_scope(scenario), "Raw tooltip mode or fixed full-context omissions are invalid.")
+        derived = tooltip_semantics(scenario)
     require(set(derived) == MODE_SEMANTICS[mode], "Internal raw semantic mapping is incomplete.")
     return derived
 
@@ -4560,6 +4247,52 @@ def validate_first_clear_run(root: Path, run_id: str, source_sha: str, repo: Pat
             "command_status": "success", "performance_acceptance": "not-run"}
 
 
+def diagnostic_result(run_root: Path, manifest: dict, source_sha: str, input_hash: str,
+                      collection_bytes: bytes, cleanup_bytes: bytes, label: str, error: str) -> dict:
+    """Bind the normalized diagnostic to its already validated request and local receipts."""
+    result, _ = read_json(run_root / "output", Path("run-result.json"), label)
+    result = exact_keys(result, {"schema_version", "diagnostic", "run_id", "input_manifest_sha256",
+        "collection_sha256", "cleanup_sha256", "source_sha", "application_sha256",
+        "observer_sha256", "observer_result_sha256", "status", "exit_code"}, label)
+    artifacts = manifest["artifacts"]
+    require(int_equals(result["schema_version"], 1) and
+            result["diagnostic"] == manifest["request"]["mode"] and result["run_id"] == run_root.name and
+            result["input_manifest_sha256"] == input_hash and
+            result["collection_sha256"] == sha256_bytes(collection_bytes) and
+            result["cleanup_sha256"] == sha256_bytes(cleanup_bytes) and
+            result["source_sha"] == source_sha and
+            result["application_sha256"] == artifacts["application"]["sha256"] and
+            result["observer_sha256"] == artifacts["observer"]["sha256"] and
+            result["status"] == "review_required" and int_equals(result["exit_code"], 0), error)
+    return result
+
+
+def diagnostic_observations(run_root: Path, files: dict, result: dict,
+                            observer_label: str, observations_label: str, error: str) -> tuple[dict, dict]:
+    raw, raw_bytes = read_json(run_root / "output", Path("acceptance-result.json"), observer_label)
+    observations, data = read_json(run_root / "output", Path("acceptance-observations.json"),
+                                   observations_label)
+    digest = sha256_bytes(data)
+    require(result["observer_result_sha256"] == sha256_bytes(raw_bytes) ==
+            files["acceptance-result.json"]["sha256"] and
+            digest == files["acceptance-observations.json"]["sha256"] and
+            raw.get("observations") == {"file": "acceptance-observations.json", "sha256": digest} and
+            typed_equal(raw.get("acceptance_observations"), observations) and
+            typed_equal(nested(raw, "assertions", "scenario"), observations.get("scenario")), error)
+    return raw, observations
+
+
+def diagnostic_observer_matches(raw: dict, source_sha: str, artifacts: dict, scope: str) -> bool:
+    return (raw.get("source_sha") == source_sha and
+            nested(raw, "application", "sha256") == artifacts["application"]["sha256"] and
+            raw.get("runner_sha256") == artifacts["runner"]["sha256"] and
+            raw.get("acceptance_script_sha256") == artifacts["observer"]["sha256"] and
+            raw.get("status") == "review_required" and nested(raw, "assertions", "overall") == "passed" and
+            nested(raw, "assertions", "scope") == scope and
+            raw.get("process_cleanup") is True and raw.get("guest_cleanup") is True and
+            nested(raw, "capture", "status") == "passed")
+
+
 def validate_focused_clear_run(root: Path, run_id: str, source_sha: str,
                                tooling_repo: Path) -> dict:
     require(run_id == FOCUSED_CLEAR_RUN_ID, "Focused clear run id is invalid.")
@@ -4589,35 +4322,15 @@ def validate_focused_clear_run(root: Path, run_id: str, source_sha: str,
             {name for name in files if name.endswith(".png")} == {"performance-empty.png"},
             "Focused clear exceeds its 32 MiB/one-PNG output budget.")
     _, postlaunch = validate_platform_preflight(run_root, manifest, input_hash)
-    result, _ = read_json(run_root / "output", Path("run-result.json"), "focused result")
-    result = exact_keys(result, {"schema_version", "diagnostic", "run_id", "input_manifest_sha256",
-        "collection_sha256", "cleanup_sha256", "source_sha", "application_sha256",
-        "observer_sha256", "observer_result_sha256", "status", "exit_code"}, "focused result")
     artifacts = manifest["artifacts"]
-    require(int_equals(result["schema_version"], 1) and
-            result["diagnostic"] == FOCUSED_CLEAR_MODE and result["run_id"] == run_id and
-            result["input_manifest_sha256"] == input_hash and
-            result["collection_sha256"] == sha256_bytes(collection_bytes) and
-            result["cleanup_sha256"] == sha256_bytes(cleanup_bytes) and
-            result["source_sha"] == source_sha and
-            result["application_sha256"] == artifacts["application"]["sha256"] and
-            result["observer_sha256"] == artifacts["observer"]["sha256"] and
-            result["status"] == "review_required" and int_equals(result["exit_code"], 0),
-            "Focused result binding or terminal status differs.")
+    result = diagnostic_result(
+        run_root, manifest, source_sha, input_hash, collection_bytes, cleanup_bytes,
+        "focused result", "Focused result binding or terminal status differs.")
     transport = validate_transport_exit(run_root, files, 0)
     verify_controller_cleanup(transport.get("raw_cleanup"), profile_id=V1_PROFILE_ID)
-    raw, raw_bytes = read_json(run_root / "output", Path("acceptance-result.json"),
-                               "focused observer")
-    observations, observation_bytes = read_json(run_root / "output",
-        Path("acceptance-observations.json"), "focused observations")
-    require(result["observer_result_sha256"] == sha256_bytes(raw_bytes) ==
-            files["acceptance-result.json"]["sha256"] and
-            sha256_bytes(observation_bytes) == files["acceptance-observations.json"]["sha256"] and
-            raw.get("observations") == {"file": "acceptance-observations.json",
-                                        "sha256": sha256_bytes(observation_bytes)} and
-            typed_equal(raw.get("acceptance_observations"), observations) and
-            typed_equal(nested(raw, "assertions", "scenario"), observations.get("scenario")),
-            "Focused observer observations are not bound to protected bytes.")
+    raw, observations = diagnostic_observations(
+        run_root, files, result, "focused observer", "focused observations",
+        "Focused observer observations are not bound to protected bytes.")
     require(int_equals(raw.get("schema_version"), 2) and
             "source_sha" not in raw and
             raw.get("lane") == FOCUSED_PRESERVED_LANE and
@@ -5234,40 +4947,16 @@ def validate_performance_run(root: Path, run_id: str, source_sha: str, *,
             sum(name.endswith(".png") for name in files) == 1,
             "Performance sample exceeds its 32 MiB/one-PNG output budget.")
     preflight, postlaunch = validate_platform_preflight(run_root, manifest, input_hash)
-    result, _ = read_json(run_root / "output", Path("run-result.json"), "performance result")
-    result = exact_keys(result, {"schema_version", "diagnostic", "run_id", "input_manifest_sha256",
-        "collection_sha256", "cleanup_sha256", "source_sha", "application_sha256",
-        "observer_sha256", "observer_result_sha256", "status", "exit_code"}, "performance result")
     artifacts = manifest["artifacts"]
-    require(int_equals(result["schema_version"], 1) and result["diagnostic"] == PERFORMANCE_MODE and
-            result["run_id"] == run_id and result["input_manifest_sha256"] == input_hash and
-            result["collection_sha256"] == sha256_bytes(collection_bytes) and
-            result["cleanup_sha256"] == sha256_bytes(cleanup_bytes) and
-            result["source_sha"] == source_sha and
-            result["application_sha256"] == artifacts["application"]["sha256"] and
-            result["observer_sha256"] == artifacts["observer"]["sha256"] and
-            result["status"] == "review_required" and int_equals(result["exit_code"], 0),
-            "Performance result binding or terminal status differs.")
+    result = diagnostic_result(
+        run_root, manifest, source_sha, input_hash, collection_bytes, cleanup_bytes,
+        "performance result", "Performance result binding or terminal status differs.")
     validate_transport_exit(run_root, files, 0)
-    raw, raw_bytes = read_json(run_root / "output", Path("acceptance-result.json"), "performance observer")
-    observations, observation_bytes = read_json(run_root / "output", Path("acceptance-observations.json"),
-                                                "performance observations")
-    require(result["observer_result_sha256"] == sha256_bytes(raw_bytes) == files["acceptance-result.json"]["sha256"] and
-            sha256_bytes(observation_bytes) == files["acceptance-observations.json"]["sha256"] and
-            raw.get("observations") == {"file": "acceptance-observations.json",
-                                        "sha256": sha256_bytes(observation_bytes)} and
-            typed_equal(raw.get("acceptance_observations"), observations) and
-            typed_equal(nested(raw, "assertions", "scenario"), observations.get("scenario")),
-            "Performance protected observer observations are not source-bound.")
-    require(raw.get("source_sha") == source_sha and
-            nested(raw, "application", "sha256") == artifacts["application"]["sha256"] and
-            raw.get("runner_sha256") == artifacts["runner"]["sha256"] and
-            raw.get("acceptance_script_sha256") == artifacts["observer"]["sha256"] and
-            raw.get("status") == "review_required" and
-            nested(raw, "assertions", "overall") == "passed" and
-            nested(raw, "assertions", "scope") == "performance-sample-p1-p3-v2" and
-            raw.get("process_cleanup") is True and raw.get("guest_cleanup") is True and
-            nested(raw, "capture", "status") == "passed",
+    raw, observations = diagnostic_observations(
+        run_root, files, result, "performance observer", "performance observations",
+        "Performance protected observer observations are not source-bound.")
+    require(diagnostic_observer_matches(raw, source_sha, artifacts,
+                                        "performance-sample-p1-p3-v2"),
             "Performance observer identity, scope, or cleanup differs.")
     scenario = observations.get("scenario")
     require(isinstance(scenario, dict) and scenario.get("mode") == PERFORMANCE_MODE and
@@ -5493,42 +5182,16 @@ def validate_icon_settlement_run(root: Path, run_id: str, source_sha: str) -> di
             sum(name.endswith(".png") for name in files) == 1,
             "Icon settlement exceeds its fixed 32 MiB/one-PNG output budget.")
     _, postlaunch = validate_platform_preflight(run_root, manifest, input_hash)
-    result, _ = read_json(run_root / "output", Path("run-result.json"), "icon settlement result")
-    result = exact_keys(result, {"schema_version", "diagnostic", "run_id", "input_manifest_sha256",
-        "collection_sha256", "cleanup_sha256", "source_sha", "application_sha256",
-        "observer_sha256", "observer_result_sha256", "status", "exit_code"}, "icon settlement result")
     artifacts = manifest["artifacts"]
-    require(int_equals(result["schema_version"], 1) and result["diagnostic"] == ICON_SETTLEMENT_MODE and
-            result["run_id"] == run_id and result["input_manifest_sha256"] == input_hash and
-            result["collection_sha256"] == sha256_bytes(collection_bytes) and
-            result["cleanup_sha256"] == sha256_bytes(cleanup_bytes) and
-            result["source_sha"] == source_sha and
-            result["application_sha256"] == artifacts["application"]["sha256"] and
-            result["observer_sha256"] == artifacts["observer"]["sha256"] and
-            result["status"] == "review_required" and int_equals(result["exit_code"], 0),
-            "Icon settlement normalized identity or terminal status differs.")
+    result = diagnostic_result(
+        run_root, manifest, source_sha, input_hash, collection_bytes, cleanup_bytes,
+        "icon settlement result", "Icon settlement normalized identity or terminal status differs.")
     transport = validate_transport_exit(run_root, files, 0)
-    raw, raw_bytes = read_json(run_root / "output", Path("acceptance-result.json"), "icon settlement observer")
-    observations, observation_bytes = read_json(run_root / "output", Path("acceptance-observations.json"),
-                                                "icon settlement observations")
-    require(result["observer_result_sha256"] == sha256_bytes(raw_bytes) == files["acceptance-result.json"]["sha256"] and
-            sha256_bytes(observation_bytes) == files["acceptance-observations.json"]["sha256"] and
-            raw.get("observations") == {"file": "acceptance-observations.json",
-                                        "sha256": sha256_bytes(observation_bytes)} and
-            typed_equal(raw.get("acceptance_observations"), observations) and
-            typed_equal(nested(raw, "assertions", "scenario"), observations.get("scenario")),
-            "Icon settlement protected observations are not source-bound.")
-    require(raw.get("source_sha") == source_sha and
-            nested(raw, "application", "sha256") == artifacts["application"]["sha256"] and
-            raw.get("runner_sha256") == artifacts["runner"]["sha256"] and
-            raw.get("acceptance_script_sha256") == artifacts["observer"]["sha256"] and
-            raw.get("status") == "review_required" and
-            nested(raw, "assertions", "overall") == "passed" and
-            nested(raw, "assertions", "scope") ==
-                ("icon-settlement-sync-upper-bound-v1" if baseline else
-                 "icon-settlement-async-status-v1") and
-            raw.get("process_cleanup") is True and raw.get("guest_cleanup") is True and
-            nested(raw, "capture", "status") == "passed",
+    raw, observations = diagnostic_observations(
+        run_root, files, result, "icon settlement observer", "icon settlement observations",
+        "Icon settlement protected observations are not source-bound.")
+    require(diagnostic_observer_matches(raw, source_sha, artifacts,
+                                        "icon-settlement-sync-upper-bound-v1" if baseline else "icon-settlement-async-status-v1"),
             "Icon settlement observer identity, scope, or cleanup differs.")
     scenario = observations.get("scenario")
     metrics = (validate_icon_baseline_metrics(scenario) if baseline else
@@ -6234,45 +5897,16 @@ def validate_runtime_baseline_run(root: Path, run_id: str, source_sha: str,
             sum(name.endswith(".png") for name in files) == 1,
             "Runtime baseline exceeds its fixed 32 MiB/one-PNG output budget.")
     _, postlaunch = validate_platform_preflight(run_root, manifest, input_hash)
-    result, _ = read_json(run_root / "output", Path("run-result.json"), "runtime baseline result")
-    result = exact_keys(result, {"schema_version", "diagnostic", "run_id", "input_manifest_sha256",
-        "collection_sha256", "cleanup_sha256", "source_sha", "application_sha256",
-        "observer_sha256", "observer_result_sha256", "status", "exit_code"},
-        "runtime baseline result")
     artifacts = manifest["artifacts"]
-    require(int_equals(result["schema_version"], 1) and
-            result["diagnostic"] == RUNTIME_BASELINE_MODE and result["run_id"] == run_id and
-            result["input_manifest_sha256"] == input_hash and
-            result["collection_sha256"] == sha256_bytes(collection_bytes) and
-            result["cleanup_sha256"] == sha256_bytes(cleanup_bytes) and
-            result["source_sha"] == source_sha and
-            result["application_sha256"] == artifacts["application"]["sha256"] and
-            result["observer_sha256"] == artifacts["observer"]["sha256"] and
-            result["status"] == "review_required" and int_equals(result["exit_code"], 0),
-            "Runtime baseline normalized result or retained hash differs.")
+    result = diagnostic_result(
+        run_root, manifest, source_sha, input_hash, collection_bytes, cleanup_bytes,
+        "runtime baseline result", "Runtime baseline normalized result or retained hash differs.")
     transport = validate_transport_exit(run_root, files, 0)
-    raw, raw_bytes = read_json(run_root / "output", Path("acceptance-result.json"),
-                               "runtime baseline observer")
-    observations, observation_bytes = read_json(run_root / "output",
-                                                Path("acceptance-observations.json"),
-                                                "runtime baseline observations")
-    require(result["observer_result_sha256"] == sha256_bytes(raw_bytes) ==
-            files["acceptance-result.json"]["sha256"] and
-            sha256_bytes(observation_bytes) == files["acceptance-observations.json"]["sha256"] and
-            raw.get("observations") == {"file": "acceptance-observations.json",
-                                        "sha256": sha256_bytes(observation_bytes)} and
-            typed_equal(raw.get("acceptance_observations"), observations) and
-            typed_equal(nested(raw, "assertions", "scenario"), observations.get("scenario")),
-            "Runtime baseline protected observations are not source-bound.")
-    require(raw.get("source_sha") == source_sha and
-            nested(raw, "application", "sha256") == artifacts["application"]["sha256"] and
-            raw.get("runner_sha256") == artifacts["runner"]["sha256"] and
-            raw.get("acceptance_script_sha256") == artifacts["observer"]["sha256"] and
-            raw.get("status") == "review_required" and
-            nested(raw, "assertions", "overall") == "passed" and
-            nested(raw, "assertions", "scope") == "runtime-baseline-production-v2" and
-            raw.get("process_cleanup") is True and raw.get("guest_cleanup") is True and
-            nested(raw, "capture", "status") == "passed" and
+    raw, observations = diagnostic_observations(
+        run_root, files, result, "runtime baseline observer", "runtime baseline observations",
+        "Runtime baseline protected observations are not source-bound.")
+    require(diagnostic_observer_matches(raw, source_sha, artifacts,
+                                        "runtime-baseline-production-v2") and
             nested(raw, "keyboard", "status") == "not_run" and
             nested(raw, "accessibility", "status") == "not_run",
             "Runtime baseline observer identity, scope, or cleanup differs.")
@@ -6915,44 +6549,15 @@ def validate_gui_apply_run(root: Path, run_id: str, source_sha: str,
             sum(name.endswith(".png") for name in files) == 1,
             "GUI Apply run exceeds its fixed 32 MiB/one-PNG output budget.")
     _, postlaunch = validate_platform_preflight(run_root, manifest, input_hash)
-    normalized, _ = read_json(run_root / "output", Path("run-result.json"),
-                              "GUI Apply normalized result")
-    normalized = exact_keys(normalized, {"schema_version", "diagnostic", "run_id",
-        "input_manifest_sha256", "collection_sha256", "cleanup_sha256", "source_sha",
-        "application_sha256", "observer_sha256", "observer_result_sha256", "status",
-        "exit_code"}, "GUI Apply normalized result")
     artifacts = manifest["artifacts"]
-    require(int_equals(normalized["schema_version"], 1) and
-            normalized["diagnostic"] == GUI_APPLY_MODE and normalized["run_id"] == run_id and
-            normalized["input_manifest_sha256"] == input_hash and
-            normalized["collection_sha256"] == sha256_bytes(collection_bytes) and
-            normalized["cleanup_sha256"] == sha256_bytes(cleanup_bytes) and
-            normalized["source_sha"] == source_sha and
-            normalized["application_sha256"] == artifacts["application"]["sha256"] and
-            normalized["observer_sha256"] == artifacts["observer"]["sha256"] and
-            normalized["status"] == "review_required" and int_equals(normalized["exit_code"], 0),
-            "GUI Apply normalized result is missing or differs from raw evidence.")
-    raw, raw_bytes = read_json(run_root / "output", Path("acceptance-result.json"),
-                               "GUI Apply observer result")
-    observations, observation_bytes = read_json(run_root / "output",
-        Path("acceptance-observations.json"), "GUI Apply observations")
-    require(normalized["observer_result_sha256"] == sha256_bytes(raw_bytes) ==
-            files["acceptance-result.json"]["sha256"] and
-            sha256_bytes(observation_bytes) == files["acceptance-observations.json"]["sha256"] and
-            raw.get("observations") == {"file": "acceptance-observations.json",
-                                        "sha256": sha256_bytes(observation_bytes)} and
-            typed_equal(raw.get("acceptance_observations"), observations) and
-            typed_equal(nested(raw, "assertions", "scenario"), observations.get("scenario")),
-            "GUI Apply raw observations are unbound or changed.")
-    require(raw.get("source_sha") == source_sha and
-            nested(raw, "application", "sha256") == artifacts["application"]["sha256"] and
-            raw.get("runner_sha256") == artifacts["runner"]["sha256"] and
-            raw.get("acceptance_script_sha256") == artifacts["observer"]["sha256"] and
-            raw.get("status") == "review_required" and
-            nested(raw, "assertions", "overall") == "passed" and
-            nested(raw, "assertions", "scope") == "gui-apply-feedback-v1" and
-            raw.get("process_cleanup") is True and raw.get("guest_cleanup") is True and
-            nested(raw, "capture", "status") == "passed" and
+    result = diagnostic_result(
+        run_root, manifest, source_sha, input_hash, collection_bytes, cleanup_bytes,
+        "GUI Apply normalized result", "GUI Apply normalized result is missing or differs from raw evidence.")
+    raw, observations = diagnostic_observations(
+        run_root, files, result, "GUI Apply observer result", "GUI Apply observations",
+        "GUI Apply raw observations are unbound or changed.")
+    require(diagnostic_observer_matches(raw, source_sha, artifacts,
+                                        "gui-apply-feedback-v1") and
             nested(raw, "keyboard", "status") == "not_run" and
             nested(raw, "accessibility", "status") == "not_run" and
             int_equals(observations.get("schema_version"), 1) and
@@ -7001,7 +6606,7 @@ def validate_gui_apply_run(root: Path, run_id: str, source_sha: str,
             "input_manifest_sha256": input_hash,
             "collection_sha256": sha256_bytes(collection_bytes),
             "cleanup_sha256": sha256_bytes(cleanup_bytes),
-            "observer_result_sha256": sha256_bytes(raw_bytes),
+            "observer_result_sha256": result["observer_result_sha256"],
             "bundle_mode": "prepared", "metrics": metrics,
             "owned_cleanup": owned["owned_cleanup"],
             "transport_status": transport["status"],

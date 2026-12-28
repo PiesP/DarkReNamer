@@ -1240,6 +1240,8 @@ class GuiRegressionRunnerTests(unittest.TestCase):
         runs_root.mkdir()
         fixture = EvidenceFixture(runs_root)
 
+        reader = self.enterContext(runner.launcher.native_evidence_reader(validator.parents[1]))
+
         def finalize(run_root):
             output = run_root / "output"
             observations = json.loads((output / "acceptance-observations.json").read_text())
@@ -1265,7 +1267,7 @@ class GuiRegressionRunnerTests(unittest.TestCase):
             mode = json.loads((run_root / "input-manifest.json").read_text())["request"]["mode"]
             if mode in {"standard", "text-scale"}:
                 (output / "text-raster-metrics.json").unlink()
-                runner.write_text_raster_metrics(run_root)
+                runner.write_text_raster_metrics(run_root, reader)
             raw_hashes = {
                 name: runner.digest(output / name)
                 for name in ("acceptance-result.json", "acceptance-observations.json")

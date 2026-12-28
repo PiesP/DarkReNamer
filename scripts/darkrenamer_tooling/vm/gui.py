@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import platform
@@ -14,6 +14,11 @@ import shutil
 import subprocess
 import sys
 
+from darkrenamer_tooling.contracts.gui import (
+    MODE_SEMANTICS, full_context_semantics, nested, paired_blocking,
+    standard_semantics, tooltip_scope, tooltip_semantics,
+    tree_has_visible_control as visible_control, valid_apply_entry as valid_apply_entry,
+)
 from darkrenamer_tooling.vm import launcher
 from darkrenamer_tooling.vm import host_tools
 from darkrenamer_tooling.vm.connection import (
@@ -224,47 +229,6 @@ def selected_runs_for(diagnostic: str | None, *, owned: bool = False,
     return V2_RUNS if owned else RUNS
 
 
-FULL_CONTEXT_SEMANTICS = {
-    "repeated_scope_exact", "repeated_default_cancel",
-    "repeated_full_details_exact_document", "repeated_full_details_end_visible",
-    "repeated_return_default_cancel", "repeated_cancel_disk_unchanged",
-    "movement_cancelled", "movement_applied", "movement_destination_reached",
-    "movement_content_preserved", "movement_identity_preserved", "movement_journal_clean",
-    "mixed_scope_exact", "mixed_examples_exclude_third_move",
-    "mixed_third_details_exact_document", "mixed_third_details_end_visible",
-    "mixed_third_details_closed", "mixed_reentry_full_details_exact_document",
-    "mixed_reentry_full_details_end_visible", "mixed_reentry_default_cancel",
-    "mixed_expanded_bottom_reached_or_fits", "mixed_default_enter_cancelled",
-    "mixed_disk_unchanged", "mixed_plan_identity_stable", "journal_clean", "normal_exit",
-}
-STANDARD_SEMANTICS = {
-    "scope_exact", "total_3_selected_1_changed_2", "application_confirmed",
-    "destination_reached", "content_preserved", "identity_preserved", "journal_clean",
-    "input_text_observed", "full_details_text_observed", "normal_exit",
-}
-TEXT_SCALE_SEMANTICS = STANDARD_SEMANTICS | {
-    "text_scale_requested_150", "text_scale_observed_150", "input_text_enlarged",
-    "full_details_text_enlarged", "required_controls_reachable",
-    "taskdialog_limit_recorded", "settings_restored",
-}
-TOOLTIP_SEMANTICS = {
-    "long_row_tooltip_visible_before_apply", "tooltip_hidden_on_entry",
-    "tooltip_hidden_settled", "tooltip_hidden_after_details_return",
-    "tooltip_hidden_after_expansion", "tooltip_restored_after_cancel",
-    "tooltip_hidden_after_neutral", "public_apply_entered", "destination_context_visible",
-    "cancelled_disk_unchanged", "cancelled_fixture_identity_unchanged",
-    "full_details_exact_document", "full_details_end_visible",
-    "full_details_return_default_cancel", "expanded_bottom_reached",
-    "cancellation_returned_to_preview", "journal_clean", "normal_exit",
-}
-MODE_SEMANTICS = {
-    "full-context": FULL_CONTEXT_SEMANTICS,
-    "standard": STANDARD_SEMANTICS,
-    "text-scale": TEXT_SCALE_SEMANTICS,
-    "tooltip": TOOLTIP_SEMANTICS,
-}
-
-
 def write_json(path: Path, value: object, *, exclusive: bool = False) -> None:
     data = (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode()
     if exclusive:
@@ -288,7 +252,7 @@ def decode_png(path: Path) -> tuple[int, int, bytes]:
     return decode_png_bytes(data, policy=GUI_PNG_POLICY)
 
 
-def write_text_raster_metrics(run_root: Path) -> None:
+def write_text_raster_metrics(run_root: Path, reader: Path) -> None:
     output = run_root / "output"
     manifest_path = run_root / "input-manifest.json"
     manifest = read_json(manifest_path)
@@ -318,30 +282,22 @@ def write_text_raster_metrics(run_root: Path) -> None:
         require(crop["x"] >= 0 and crop["y"] >= 0 and crop["width"] > 0 and crop["height"] > 0
                 and crop["x"] + crop["width"] <= width and crop["y"] + crop["height"] <= height,
                 "Native label rectangle lies outside its captured PNG.")
-        rgb = bytearray()
-        ink_x = []
-        ink_y = []
-        for row in range(crop["height"]):
-            start = ((crop["y"] + row) * width + crop["x"]) * 4
-            for column in range(crop["width"]):
-                pixel = rgba[start + column * 4:start + (column + 1) * 4]
-                require(pixel[3] == 255, "Raster proof requires an opaque screenshot.")
-                rgb.extend(pixel[:3])
-                if max(pixel[:3]) < 120:
-                    ink_x.append(column)
-                    ink_y.append(row)
-        require(ink_x, "Native label crop contains no fixed-threshold ink.")
+        pixels = bytearray(crop["width"].to_bytes(4, "little"))
+        for row in range(crop["y"], crop["y"] + crop["height"]):
+            start = (row * width + crop["x"]) * 4
+            pixels.extend(rgba[start:start + crop["width"] * 4])
+        x, y, w, h, count = map(int, launcher.native_response(reader, "ink", pixels).split())
+        require(0 <= x < x + w <= crop["width"] and 0 <= y < y + h <= crop["height"]
+                and 0 < count <= w * h, "Invalid native label measurement.")
+        del pixels[:4]
+        del pixels[3::4]
         samples.append({
             "id": target["id"], "text_sha256": target.get("text_sha256"),
             "image": image_name, "observed_target": target, "crop": crop,
-            "raster_sha256": hashlib.sha256(rgb).hexdigest(),
+            "raster_sha256": hashlib.sha256(pixels).hexdigest(),
             "ink_threshold_max_rgb": 120,
-            "ink_bounds": {
-                "x": min(ink_x), "y": min(ink_y),
-                "width": max(ink_x) - min(ink_x) + 1,
-                "height": max(ink_y) - min(ink_y) + 1,
-            },
-            "ink_pixel_count": len(ink_x),
+            "ink_bounds": {"x": x, "y": y, "width": w, "height": h},
+            "ink_pixel_count": count,
         })
     require({sample["id"] for sample in samples} == {"prefix-input", "full-details"},
             "Raster target ids are missing or duplicated.")
@@ -390,112 +346,6 @@ def semantic_assertions(assertions: dict, mode: str, projection: dict[str, bool]
     return {"overall": "passed", "semantics": {name: projection[name] for name in sorted(expected)}}
 
 
-def nested(value: object, *parts: str) -> object:
-    for part in parts:
-        if not isinstance(value, dict):
-            return None
-        value = value.get(part)
-    return value
-
-
-def int_equals(value: object, expected: int) -> bool:
-    return type(value) is int and value == expected
-
-
-def expanded_confirmation_ending(value: object) -> bool:
-    detail = nested(value, "technical_details")
-    visible = nested(value, "bottom_scroll", "visible_text")
-    return (isinstance(detail, str) and "계획 지문" in detail and "목록 버전" in detail and
-            bool(detail.splitlines()[-1].strip()) and isinstance(visible, str) and
-            nested(value, "bottom_scroll", "input") == "native-edit-ctrl-end" and
-            nested(value, "bottom_scroll", "ending_visible") is True and
-            visible.endswith(detail.splitlines()[-1]))
-
-
-def default_cancel(value: object) -> bool:
-    return isinstance(value, dict) and value.get("is_default_cancel") is True
-
-
-def returned_to_preview(value: object, expected_input: str | None = None) -> bool:
-    return isinstance(value, dict) and (
-        expected_input is None or value.get("input") == expected_input
-    ) and value.get("returned_to_preview") is True and value.get("default_cancel_preserved") is True
-
-
-def valid_apply_entry(value: object) -> bool:
-    if not isinstance(value, dict) or set(value) != {"input", "menu_entry"}:
-        return False
-    if value["input"] == "visible-command-rail":
-        return value["menu_entry"] is None
-    if value["input"] != "physical-mouse-file-menu-public-apply":
-        return False
-    menu = value["menu_entry"]
-    if not isinstance(menu, dict) or set(menu) != {
-        "file", "file_target", "apply", "apply_target",
-    }:
-        return False
-
-    def valid_element(element: object, expected_name: str, contains: bool = False) -> bool:
-        if not isinstance(element, dict) or set(element) != {
-            "automation_id", "name", "control_type", "enabled", "keyboard_focusable",
-            "offscreen", "native_handle", "bounds",
-        }:
-            return False
-        name = element["name"]
-        bounds = element["bounds"]
-        return isinstance(element["automation_id"], str) and isinstance(name, str) and \
-            ((expected_name in name) if contains else (name == expected_name)) and \
-            element["control_type"] == "ControlType.MenuItem" and element["enabled"] is True and \
-            type(element["keyboard_focusable"]) is bool and element["offscreen"] is False and \
-            type(element["native_handle"]) is int and isinstance(bounds, dict) and \
-            set(bounds) == {"x", "y", "width", "height"} and \
-            all(type(bounds[key]) in {int, float} and math.isfinite(bounds[key])
-                for key in bounds) and bounds["width"] > 0 and bounds["height"] > 0
-
-    def valid_target(target: object, element: object) -> bool:
-        if not isinstance(target, dict) or set(target) != {
-            "x", "y", "hit_window", "root_window",
-        } or not all(type(target[key]) is int for key in target):
-            return False
-        bounds = element["bounds"]
-        return target["hit_window"] != 0 and target["root_window"] != 0 and \
-            bounds["x"] <= target["x"] < bounds["x"] + bounds["width"] and \
-            bounds["y"] <= target["y"] < bounds["y"] + bounds["height"]
-
-    file_element = menu["file"]
-    apply_element = menu["apply"]
-    return valid_element(file_element, "파일(F)") and \
-        valid_element(apply_element, "변경 적용", contains=True) and \
-        valid_target(menu["file_target"], file_element) and \
-        valid_target(menu["apply_target"], apply_element)
-
-
-def reachability_valid(value: object) -> bool:
-    return isinstance(value, dict) and value.get("status") == "reachable" and \
-        value.get("inside_work_area") is True and \
-        type(nested(value, "physical_mouse_target", "hit_window")) is int and \
-        nested(value, "physical_mouse_target", "hit_window") != 0
-
-
-def visible_control(tree: object, automation_id: str, work_area: dict) -> bool:
-    if not isinstance(tree, list):
-        return False
-    for value in tree:
-        if not isinstance(value, dict) or value.get("automation_id") != automation_id or \
-                value.get("enabled") is not True or value.get("offscreen") is not False:
-            continue
-        bounds = value.get("bounds")
-        if isinstance(bounds, dict) and all(
-                type(bounds.get(name)) in {int, float} and math.isfinite(bounds[name])
-                for name in ("x", "y", "width", "height")) and \
-                bounds["width"] > 0 and bounds["height"] > 0 and \
-                work_area["left"] <= bounds["x"] and work_area["top"] <= bounds["y"] and \
-                bounds["x"] + bounds["width"] <= work_area["right"] and \
-                bounds["y"] + bounds["height"] <= work_area["bottom"]:
-            return True
-    return False
-
-
 def text_metric_samples(path: Path) -> dict[str, dict]:
     document = read_json(path)
     samples = document.get("samples")
@@ -508,75 +358,16 @@ def text_metric_samples(path: Path) -> dict[str, dict]:
 def project_raw_semantics(observer: dict, cleanup: dict, run_root: Path, mode: str) -> dict[str, bool]:
     scenario = nested(observer, "assertions", "scenario")
     require(isinstance(scenario, dict), "Raw observer scenario evidence is missing.")
-    required_controls = ("cancel", "apply", "full_details", "expander")
     if mode == "full-context":
-        repeated = nested(scenario, "repeated")
-        movement = nested(scenario, "movement")
-        mixed = nested(scenario, "mixed")
-        zero = nested(repeated, "zero_deletion_and_a_insertion_confirmation")
-        korean = nested(repeated, "korean_insertion_confirmation")
-        actual_apply = nested(movement, "actual_apply")
-        third = nested(mixed, "third_destination_diagnostic")
-        reentry = nested(mixed, "reentry_confirmation")
-        default_enter = nested(mixed, "default_enter_cancellation")
-        projection = {
-            "repeated_scope_exact": all(nested(value, "scope_exact") is True for value in (zero, korean)) and all(reachability_valid(nested(zero, "reachability", name)) for name in required_controls),
-            "repeated_default_cancel": default_cancel(nested(zero, "default_focus")),
-            "repeated_full_details_exact_document": nested(zero, "full_details", "canonical_text", "exact_document") is True,
-            "repeated_full_details_end_visible": nested(zero, "full_details", "native_end_scroll", "ending_visible") is True,
-            "repeated_return_default_cancel": default_cancel(nested(zero, "full_details", "return_default_cancel")),
-            "repeated_cancel_disk_unchanged": nested(repeated, "cancellation_disk_unchanged") is True,
-            "movement_cancelled": returned_to_preview(nested(movement, "cancellation_confirmation", "cancellation")) and nested(movement, "cancellation_disk_unchanged") is True,
-            "movement_applied": nested(actual_apply, "input") in {"physical-mouse", "keyboard-enter"} and reachability_valid(nested(actual_apply, "reachability")),
-            "movement_destination_reached": nested(actual_apply, "destination_reached") is True,
-            "movement_content_preserved": nested(actual_apply, "content_preserved") is True,
-            "movement_identity_preserved": nested(actual_apply, "identity_preserved") is True,
-            "movement_journal_clean": int_equals(nested(actual_apply, "journal_residue_count"), 0),
-            "mixed_scope_exact": nested(reentry, "scope_exact") is True and all(reachability_valid(nested(reentry, "reachability", name)) for name in required_controls),
-            "mixed_examples_exclude_third_move": nested(mixed, "two_of_three_examples_exclude_third_move") is True,
-            "mixed_third_details_exact_document": nested(third, "presentation") == "read-only-multiline-edit" and nested(third, "canonical_text", "exact_document") is True,
-            "mixed_third_details_end_visible": nested(third, "native_end_scroll", "ending_visible") is True,
-            "mixed_third_details_closed": nested(third, "close", "closed") is True,
-            "mixed_reentry_full_details_exact_document": nested(reentry, "full_details", "canonical_text", "exact_document") is True,
-            "mixed_reentry_full_details_end_visible": nested(reentry, "full_details", "native_end_scroll", "ending_visible") is True,
-            "mixed_reentry_default_cancel": default_cancel(nested(reentry, "full_details", "return_default_cancel")),
-            "mixed_expanded_bottom_reached_or_fits": expanded_confirmation_ending(nested(reentry, "expanded")),
-            "mixed_default_enter_cancelled": nested(default_enter, "input") == "keyboard-enter-on-default-cancel" and default_cancel(nested(default_enter, "default_focus")) and nested(default_enter, "disk_unchanged") is True and int_equals(nested(default_enter, "journal_residue_count"), 0),
-            "mixed_disk_unchanged": returned_to_preview(nested(reentry, "cancellation")) and nested(mixed, "cancellation_disk_unchanged") is True,
-            "mixed_plan_identity_stable": nested(mixed, "expanded_plan_identity_stable") is True,
-            "journal_clean": all(int_equals(nested(value, "journal_residue_count"), 0) for value in (repeated, mixed, actual_apply, default_enter)),
-            "normal_exit": all(int_equals(nested(value, "normal_exit_code"), 0) for value in (repeated, movement, mixed)),
-        }
-        require(nested(repeated, "inputs_in_admission_order") == [
-            "0 x101 -> 0 x100", "a x100 -> a x101", "가 x100 -> 가 x101"
-        ], "Raw repeated admission order differs from the fixed scenario.")
+        projection = full_context_semantics(scenario, require)
     elif mode in {"standard", "text-scale"}:
-        fixture = nested(scenario, "fixture")
-        confirmation = nested(scenario, "confirmation")
-        actual_apply = nested(scenario, "actual_apply")
-        details = nested(confirmation, "full_details")
         work_area = nested(scenario, "environment", "work_area")
         require(isinstance(work_area, dict), "Raw standard work area is missing.")
         metrics = text_metric_samples(run_root / "output" / "text-raster-metrics.json")
-        projection = {
-            "scope_exact": nested(confirmation, "scope_3_1_2") is True and default_cancel(nested(confirmation, "default_focus")) and nested(actual_apply, "scope") == "3/1/2",
-            "total_3_selected_1_changed_2": int_equals(nested(fixture, "count"), 3) and int_equals(nested(fixture, "selected"), 1) and int_equals(nested(fixture, "changed"), 2) and int_equals(nested(scenario, "selection", "selected_count"), 1),
-            "application_confirmed": valid_apply_entry(nested(actual_apply, "apply_entry")) and nested(actual_apply, "scope") == "3/1/2" and returned_to_preview(nested(confirmation, "cancellation")),
-            "destination_reached": nested(actual_apply, "destinations_reached") is True,
-            "content_preserved": nested(actual_apply, "content_and_identity_preserved") is True and nested(actual_apply, "unchanged_row_preserved") is True,
-            "identity_preserved": nested(actual_apply, "content_and_identity_preserved") is True and nested(actual_apply, "unchanged_row_preserved") is True,
-            "journal_clean": int_equals(nested(actual_apply, "journal_residue_count"), 0) and int_equals(nested(scenario, "journal_residue_count"), 0) and nested(scenario, "cancellation_disk_unchanged") is True,
-            "input_text_observed": "prefix-input" in metrics,
-            "full_details_text_observed": "full-details" in metrics,
-            "normal_exit": int_equals(nested(scenario, "normal_exit_code"), 0),
-        }
-        require(nested(details, "canonical_text", "exact_document") is True and nested(details, "copy_contention", "details_handle_preserved") is True and nested(details, "copy_all_retry", "exact") is True and nested(details, "native_end_scroll", "ending_visible") is True and default_cancel(nested(details, "escape_return_default_cancel")), "Raw standard full-details evidence is incomplete.")
-        reachability = all(reachability_valid(nested(confirmation, "reachability", name)) for name in required_controls)
-        controls = all(visible_control(nested(confirmation, "tree"), automation_id, work_area) for automation_id in ("1101", "1102", "1103", "2"))
-        if mode == "standard":
-            blocking = nested(scenario, "blocking")
-            require(isinstance(blocking, dict) and all(nested(blocking, name, "blocked") is True for name in ("no_change", "collision", "invalid_name")), "Raw text100 blocking evidence is incomplete.")
-        else:
+        projection = standard_semantics(scenario, mode, observer, cleanup, work_area, require)
+        projection["input_text_observed"] = "prefix-input" in metrics
+        projection["full_details_text_observed"] = "full-details" in metrics
+        if mode == "text-scale":
             current_manifest = read_json(run_root / "input-manifest.json")
             selected_profile = current_manifest.get("acceptance_profile_id", V1_PROFILE_ID)
             require(selected_profile in {V1_PROFILE_ID, V2_PROFILE_ID},
@@ -609,42 +400,12 @@ def project_raw_semantics(observer: dict, cleanup: dict, run_root: Path, mode: s
                 nested(metrics[name], "ink_bounds", "height") >= nested(baseline[name], "ink_bounds", "height") * 1.25
                 for name in ("prefix-input", "full-details")
             )
-            projection.update({
-                "text_scale_requested_150": int_equals(nested(observer, "text_scale", "requested_percent"), 150) and int_equals(nested(observer, "text_scale", "registry_percent"), 150),
-                "text_scale_observed_150": int_equals(nested(observer, "text_scale", "acceptance_percent"), 150) and int_equals(nested(scenario, "environment", "text_scale_factor_percent"), 150),
-                "input_text_enlarged": enlarged,
-                "full_details_text_enlarged": enlarged,
-                "required_controls_reachable": reachability and controls,
-                "taskdialog_limit_recorded": scenario.get("limitations") == ["native-taskdialog-text-scale-not-observed"],
-                "settings_restored": cleanup.get("text_scale_restore") is True and nested(observer, "text_scale", "restoration") == "verified",
-            })
-            require(nested(scenario, "blocking", "status") == "not-run" and nested(scenario, "blocking", "reason") == "covered-by-paired-text100-standard-run", "Text150 blocking must bind the paired text100 run.")
+            projection["input_text_enlarged"] = enlarged
+            projection["full_details_text_enlarged"] = enlarged
+            require(paired_blocking(scenario), "Text150 blocking must bind the paired text100 run.")
     else:
-        surface = nested(scenario, "surface")
-        confirmation = nested(surface, "confirmation")
-        overlay = nested(confirmation, "modal_overlay")
-        details = nested(confirmation, "full_details")
-        projection = {
-            "long_row_tooltip_visible_before_apply": nested(overlay, "pre_modal", "visible_before_public_apply") is True and nested(overlay, "pre_modal", "window", "visible") is True,
-            "tooltip_hidden_on_entry": nested(overlay, "owner_disabled") is True and nested(overlay, "at_entry_bound_tooltip_visible") is False,
-            "tooltip_hidden_settled": nested(overlay, "persisted_visible_tooltip") is False and nested(overlay, "persisted_essential_overlap") is False,
-            "tooltip_hidden_after_details_return": nested(overlay, "after_details_return", "bound_tooltip_visible") is False and nested(overlay, "after_details_return", "essential_overlap") is False,
-            "tooltip_hidden_after_expansion": nested(overlay, "after_expansion", "bound_tooltip_visible") is False and nested(overlay, "after_expansion", "essential_overlap") is False,
-            "tooltip_restored_after_cancel": nested(overlay, "after_cancel", "bound_tooltip_reexposed") is True and nested(overlay, "after_cancel", "window", "visible") is True,
-            "tooltip_hidden_after_neutral": nested(overlay, "after_cancel", "neutral_hidden") is True,
-            "public_apply_entered": nested(confirmation, "apply_entry") == {"input": "keyboard-ctrl-s-with-visible-listview-infotip", "menu_entry": None} and nested(confirmation, "scope_exact") is True and default_cancel(nested(confirmation, "default_focus")) and all(reachability_valid(nested(confirmation, "reachability", name)) for name in required_controls),
-            "destination_context_visible": nested(confirmation, "destination_context_visible") is True,
-            "cancelled_disk_unchanged": nested(surface, "cancellation_disk_unchanged") is True,
-            "cancelled_fixture_identity_unchanged": nested(surface, "fixture_identity_unchanged") is True,
-            "full_details_exact_document": nested(details, "canonical_text", "exact_document") is True,
-            "full_details_end_visible": nested(details, "native_end_scroll", "ending_visible") is True,
-            "full_details_return_default_cancel": default_cancel(nested(details, "return_default_cancel")),
-            "expanded_bottom_reached": expanded_confirmation_ending(nested(confirmation, "expanded")),
-            "cancellation_returned_to_preview": returned_to_preview(nested(confirmation, "cancellation")),
-            "journal_clean": int_equals(nested(surface, "journal_residue_count"), 0),
-            "normal_exit": int_equals(nested(surface, "normal_exit_code"), 0),
-        }
-        require(nested(scenario, "mode") == "context-surface" and nested(scenario, "full_context_coverage", "omitted") == ["second-repeated-fixture", "movement-actual-apply", "mixed-destination-third-unsampled-reentry", "default-enter-cancel", "alt-tab-roundtrip"], "Raw tooltip scope record differs from the fixed scenario.")
+        require(tooltip_scope(scenario), "Raw tooltip scope record differs from the fixed scenario.")
+        projection = tooltip_semantics(scenario)
     require(set(projection) == MODE_SEMANTICS[mode], "Semantic projection keys differ from the fixed mode.")
     failed = sorted(name for name, value in projection.items() if value is not True)
     require(not failed, f"Raw evidence does not support semantic assertions: {', '.join(failed)}")
@@ -1217,7 +978,7 @@ def validate_failed_picker(repo: Path, run_root: Path) -> None:
 
 
 def execute_run(repo: Path, bundle: Path, run_root: Path, run: dict, profile: dict,
-                native_runner) -> None:
+                native_runner, reader=None) -> None:
     mode = run["mode"]
     owned_performance = mode in REVIEWED_V2_MODES and run.get("acceptance_profile_id") == V2_PROFILE_ID
     output = run_root / "output"
@@ -1248,7 +1009,7 @@ def execute_run(repo: Path, bundle: Path, run_root: Path, run: dict, profile: di
                     shutil.copyfile(source, output / leaf)
         desktop_restored = True
         if controller_exit == 0 and mode in {"standard", "text-scale"}:
-            write_text_raster_metrics(run_root)
+            write_text_raster_metrics(run_root, reader)
     finally:
         for path in (controller_stdout, controller_stderr):
             if path.is_file():
@@ -1464,23 +1225,25 @@ def main(repo: Path, argv: list[str] | None = None, tooling=None) -> int:
     runs_root.mkdir()
     if prepared_manifest is None:
         launcher.build_bundle(repo, bundle, tooling)
-    reference = None
-    for run in selected_runs:
-        run_root = runs_root / run["run_id"]
-        run_root.mkdir()
-        if run["mode"] == "tooltip":
-            reference = reference_for(runs_root / selected_runs[0]["run_id"])
-        manifest_document = input_manifest(
-            repo, bundle, run_root, run, profile_sha256, host, guest, reference,
-            args.expected_prepared_application_sha256 if prepared_manifest is not None else None)
-        if prepared_manifest is not None:
-            validate_prepared_bundle(repo, bundle, args.expected_prepared_application_sha256)
-            require(manifest_document["artifacts"]["application"]["sha256"] ==
-                    args.expected_prepared_application_sha256 and
-                    manifest_document["bundle_manifest"]["sha256"] == digest(bundle / "bundle.json"),
-                    "Prepared bundle changed while immutable run inputs were staged.")
-        write_json(run_root / "input-manifest.json", manifest_document, exclusive=True)
-        execute_run(repo, run_root / "inputs", run_root, run, profile, launcher)
+    measure = any(run["mode"] in {"standard", "text-scale"} for run in selected_runs)
+    with (launcher.native_evidence_reader(repo) if measure else nullcontext()) as reader:
+        reference = None
+        for run in selected_runs:
+            run_root = runs_root / run["run_id"]
+            run_root.mkdir()
+            if run["mode"] == "tooltip":
+                reference = reference_for(runs_root / selected_runs[0]["run_id"])
+            manifest_document = input_manifest(
+                repo, bundle, run_root, run, profile_sha256, host, guest, reference,
+                args.expected_prepared_application_sha256 if prepared_manifest is not None else None)
+            if prepared_manifest is not None:
+                validate_prepared_bundle(repo, bundle, args.expected_prepared_application_sha256)
+                require(manifest_document["artifacts"]["application"]["sha256"] ==
+                        args.expected_prepared_application_sha256 and
+                        manifest_document["bundle_manifest"]["sha256"] == digest(bundle / "bundle.json"),
+                        "Prepared bundle changed while immutable run inputs were staged.")
+            write_json(run_root / "input-manifest.json", manifest_document, exclusive=True)
+            execute_run(repo, run_root / "inputs", run_root, run, profile, launcher, reader)
     validate_all(repo, runs_root, root, diagnostic, selected_runs, args.configuration_set)
     print(json.dumps({
         "status": "diagnostic-validated" if diagnostic else "validated",

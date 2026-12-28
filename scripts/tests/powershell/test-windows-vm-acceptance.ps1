@@ -1465,15 +1465,22 @@ try {
             $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
                 $node.Name -ceq 'Invoke-GuiRegressionAcceptance'
         }, $true)
-        $appearanceCalls = @($regressionFunction.FindAll({
+        $pairCalls = $acceptanceAst.FindAll({
             param($node)
             $node -is [Management.Automation.Language.CommandAst] -and
                 $node.GetCommandName() -ceq 'Invoke-ObserverAppearancePairScenario'
-        }, $true))
-        if ($appearanceCalls.Count -ne 1) {
-            throw 'Expected one nested appearance-pair scenario dispatch.'
+        }, $true)
+        if ($pairCalls.Count -ne 1) { throw 'Expected one appearance-pair dispatch.' }
+        $dispatch = $regressionFunction.Find({
+            param($node)
+            $node -is [Management.Automation.Language.CommandAst] -and
+                $node.GetCommandName() -ceq 'Invoke-WithIsolatedEnvironment'
+        }, $true)
+        $observe = [scriptblock]::Create($dispatch.Extent.Text)
+        function Invoke-WithIsolatedEnvironment {
+            param($RuntimeRoot, [scriptblock] $Action)
+            & $Action
         }
-        $dispatch = [scriptblock]::Create($appearanceCalls[0].Extent.Text)
         function Invoke-ObserverAppearancePairScenario {
             param(
                 $Verified, $RuntimeRoot, $EvidenceRoot, $SessionId,
@@ -1482,49 +1489,36 @@ try {
             )
             $ObservationSink['source_sha'] = $SourceSha
             if ($dispatchFailure) { throw 'fixture transition failure after original observation' }
-            $SourceSha
+            [ordered]@{ environment = @{}; appearance = 'light'; source_sha = $SourceSha }
         }
-        foreach ($sourceSha in @(('a' * 40), ('b' * 40))) {
-            $observedSourceSha = & {
-                $manifestInput = [pscustomobject]@{ source_sha = $sourceSha }
-                $verified = $null
-                $effectiveRuntimeRoot = 'runtime'
-                $resolved = [pscustomobject]@{ output_root = 'evidence' }
-                $session = 1
-                $TimeoutSeconds = 60
-                $ExpectedScriptSha256 = 'c' * 64
-                $HighContrast = $false
-                $dispatchFailure = $false
-                $scenarioSink = [ordered]@{}
-                $captures = [Collections.Generic.List[object]]::new()
-                $processLifecycleObservations = @()
-                & $dispatch
-            }
-            if ($observedSourceSha -cne $sourceSha) {
-                throw 'Nested appearance-pair dispatch lost its manifest source SHA.'
-            }
-        }
-        # Execute the production dispatch block, including its original sink
-        # assignments, and fail inside the observer after recording evidence.
-        $dispatchBlock = $appearanceCalls[0].Parent
-        while ($dispatchBlock -isnot [Management.Automation.Language.StatementBlockAst]) {
-            $dispatchBlock = $dispatchBlock.Parent
-        }
-        $dispatchBody = [scriptblock]::Create(($dispatchBlock.Statements.Extent.Text -join "`n"))
-        $manifestInput = [pscustomobject]@{ source_sha = 'd' * 40 }
-        $verified = $null
+        $RegressionMode = 'appearance-pair'
+        $verified = @{}
         $effectiveRuntimeRoot = 'runtime'
         $resolved = [pscustomobject]@{ output_root = 'evidence' }
         $session = 1; $TimeoutSeconds = 60; $ExpectedScriptSha256 = 'c' * 64
-        $HighContrast = $false; $dispatchFailure = $true
+        $Appearance = 'light'; $HighContrast = $false; $ownedPerformanceRun = $false
+        $rawRegression = $false
         $captures = [Collections.Generic.List[object]]::new()
-        $processLifecycleObservations = @()
-        $observations = [ordered]@{ scenario = $null }
-        $result = [ordered]@{ assertions = [ordered]@{ scenario = $null } }
-        Assert-Fails { . $dispatchBody } 'fixture transition failure after original observation'
-        if (-not [object]::ReferenceEquals($observations.scenario, $result.assertions.scenario) -or
-            $observations.scenario.source_sha -cne $manifestInput.source_sha) {
-            throw 'A failed pair dispatch must retain its original mutable observations in both output documents.'
+        foreach ($sourceSha in @(('a' * 40), ('b' * 40))) {
+            $manifestInput = [pscustomobject]@{ source_sha = $sourceSha }
+            $observations = [ordered]@{ scenario = $null }
+            $result = [ordered]@{
+                assertions = [ordered]@{ scenario = $null }
+                process_lifecycles = [Collections.Generic.List[object]]::new()
+            }
+            $result['appearance'] = [ordered]@{}
+            $dispatchFailure = $false
+            & $observe
+            if ($result.assertions.scenario.source_sha -cne $sourceSha) {
+                throw 'Nested appearance-pair dispatch lost its manifest source SHA.'
+            }
+            $observations.scenario = $result.assertions.scenario = $null
+            $dispatchFailure = $true
+            Assert-Fails $observe 'fixture transition failure after original observation'
+            if (-not [object]::ReferenceEquals($observations.scenario, $result.assertions.scenario) -or
+                $observations.scenario.source_sha -cne $sourceSha) {
+                throw 'A failed pair dispatch must retain its original mutable observations and manifest source SHA in both output documents.'
+            }
         }
     }
     & {
