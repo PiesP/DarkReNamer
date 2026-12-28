@@ -895,7 +895,7 @@ function Add-AcceptanceScreenshotContext {
             'advanced-appearance',
             'input-prompt',
             'common-dialog',
-            'confirmation-task-dialog'
+            'apply-confirmation-dialog'
         )][string] $Surface
     )
 

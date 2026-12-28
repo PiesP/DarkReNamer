@@ -349,15 +349,15 @@ pub(super) fn select_prepared_task_dialog(
     owner: HWND,
     prepared: &PreparedTaskDialogSpec,
 ) -> io::Result<i32> {
-    let buttons = prepared
-        .buttons
-        .iter()
-        .map(|button| TaskDialogButtonSpec {
-            id: button.id,
-            text: &button.text,
-        })
-        .collect::<Vec<_>>();
-    loop {
+    let Some(details) = prepared.text_details.as_ref() else {
+        let buttons = prepared
+            .buttons
+            .iter()
+            .map(|button| TaskDialogButtonSpec {
+                id: button.id,
+                text: &button.text,
+            })
+            .collect::<Vec<_>>();
         let selected = task_dialog(
             owner,
             TaskDialogSpec {
@@ -369,12 +369,19 @@ pub(super) fn select_prepared_task_dialog(
                 warning: prepared.warning,
             },
         )?;
+        return Ok(if selected == TEXT_DETAILS_BUTTON_ID {
+            IDCANCEL
+        } else {
+            selected
+        });
+    };
+    // Only Apply carries a full, frozen plan preview. The native selector
+    // validates its action IDs before exposing either command.
+    loop {
+        let selected = super::apply_dialog::show(owner, prepared, details.appearance)?;
         if selected != TEXT_DETAILS_BUTTON_ID {
             return Ok(selected);
         }
-        let Some(details) = prepared.text_details.as_ref() else {
-            return Ok(IDCANCEL);
-        };
         text_details(owner, details.appearance, &details.caption, &details.text)?;
         // SAFETY: this value query checks whether the exact owner HWND survived
         // the nested details modal before the confirmation is shown again.
@@ -896,7 +903,7 @@ fn create_prompt_window(
 
 const MAX_TEXT_DETAILS_UTF16_UNITS: usize = MAX_PATH_UNITS * 8;
 
-fn text_details_value(text: &str) -> io::Result<LegacyText> {
+pub(super) fn text_details_value(text: &str) -> io::Result<LegacyText> {
     let mut source = text.encode_utf16().peekable();
     let mut normalized_len = 0_usize;
     while let Some(unit) = source.next() {
@@ -1009,55 +1016,56 @@ fn prompt_controls(state: &PromptState) -> [HWND; 11] {
     ]
 }
 
-fn prompt_native_themed_controls(state: &PromptState) -> impl Iterator<Item = HWND> + '_ {
-    [
-        state.edit_one,
-        state.edit_two,
-        state.combo,
-        state.ok,
-        state.cancel,
-    ]
-    .into_iter()
-    .filter(|control| !control.is_null())
-}
-
-fn set_prompt_control_theme_disabled(state: &PromptState, disabled: bool) -> bool {
+fn set_prompt_control_theme_disabled(controls: &[HWND], disabled: bool) -> bool {
     let empty = [0_u16];
     let theme = if disabled { empty.as_ptr() } else { null() };
-    prompt_native_themed_controls(state).fold(true, |all_applied, control| {
-        // SAFETY: every control is a live prompt child. Empty strings disable
-        // visual styles for palette drawing; null restores native rendering.
-        let applied = unsafe { SetWindowTheme(control, theme, theme) } >= 0;
-        all_applied && applied
-    })
+    controls
+        .iter()
+        .copied()
+        .filter(|control| !control.is_null())
+        .fold(true, |all_applied, control| {
+            // SAFETY: every control is a live prompt child. Empty strings disable
+            // visual styles for palette drawing; null restores native rendering.
+            let applied = unsafe { SetWindowTheme(control, theme, theme) } >= 0;
+            all_applied && applied
+        })
+}
+
+pub(super) fn dialog_palette(
+    window: HWND,
+    appearance: PromptAppearance,
+    controls: &[HWND],
+) -> Option<AppearanceResources> {
+    let resolved = appearance
+        .preference
+        .resolve(appearance.forced_colors, appearance.system_theme);
+    let replacement = semantic_palette(resolved.theme)
+        .and_then(|palette| AppearanceResources::create(palette).ok());
+    let controls_complete =
+        replacement.is_some() && set_prompt_control_theme_disabled(controls, true);
+    if prompt_custom_theme_enabled(resolved, replacement.is_some(), controls_complete) {
+        apply_auxiliary_dwm_title_frame(window, resolved.theme);
+        replacement
+    } else {
+        set_prompt_control_theme_disabled(controls, false);
+        apply_auxiliary_dwm_title_frame(window, ResolvedTheme::NativeSystem);
+        None
+    }
 }
 
 fn apply_prompt_appearance(window: HWND, state: &mut PromptState) {
-    let resolved = state.appearance.preference.resolve(
-        state.appearance.forced_colors,
-        state.appearance.system_theme,
-    );
-    let replacement = semantic_palette(resolved.theme)
-        .and_then(|palette| AppearanceResources::create(palette).ok());
-    let resources_complete = replacement.is_some();
-    let controls_complete = resources_complete && set_prompt_control_theme_disabled(state, true);
-    let custom = prompt_custom_theme_enabled(resolved, resources_complete, controls_complete);
-    if custom {
-        state.appearance_resources = replacement;
-    } else {
-        set_prompt_control_theme_disabled(state, false);
-        state.appearance_resources = None;
-    }
-    apply_auxiliary_dwm_title_frame(
+    state.appearance_resources = dialog_palette(
         window,
-        if custom {
-            resolved.theme
-        } else {
-            ResolvedTheme::NativeSystem
-        },
+        state.appearance,
+        &[
+            state.edit_one,
+            state.edit_two,
+            state.combo,
+            state.ok,
+            state.cancel,
+        ],
     );
-    // SAFETY: window is live and PromptState owns the installed resources before
-    // every child is invalidated synchronously on this UI thread.
+    // SAFETY: all children remain live and use the newly installed palette.
     unsafe {
         RedrawWindow(
             window,
@@ -1075,7 +1083,7 @@ fn requery_prompt_appearance(window: HWND, state: &mut PromptState) {
     apply_prompt_appearance(window, state);
 }
 
-fn prompt_static_color(resources: &AppearanceResources, dc: HDC) -> LRESULT {
+pub(super) fn prompt_static_color(resources: &AppearanceResources, dc: HDC) -> LRESULT {
     let palette = resources.palette();
     // SAFETY: dc is live for the synchronous WM_CTLCOLORSTATIC callback.
     unsafe {
@@ -1104,7 +1112,7 @@ fn prompt_preview_color(
     resources.dialog_brush() as LRESULT
 }
 
-fn prompt_input_color(resources: &AppearanceResources, dc: HDC) -> LRESULT {
+pub(super) fn prompt_input_color(resources: &AppearanceResources, dc: HDC) -> LRESULT {
     let palette = resources.palette();
     // SAFETY: dc is live for the synchronous edit/list-box color callback.
     unsafe {
@@ -1128,7 +1136,12 @@ fn recreate_prompt_font(state: &mut PromptState) {
     state.font.replace(replacement);
 }
 
-fn measured_prompt_text(window: HWND, font: HFONT, text: &str, max_width: i32) -> LayoutRect {
+pub(super) fn measured_prompt_text(
+    window: HWND,
+    font: HFONT,
+    text: &str,
+    max_width: i32,
+) -> LayoutRect {
     // SAFETY: window is live and GetDC returns a display context valid until ReleaseDC below.
     let dc = unsafe { GetDC(window) };
     if dc.is_null() {
@@ -1280,7 +1293,7 @@ fn move_prompt_control(window: HWND, rect: LayoutRect) {
     move_window_dip(window, rect.x, rect.y, rect.width, rect.height, BASE_DPI);
 }
 
-fn prompt_work_area(anchor: HWND) -> Option<RECT> {
+pub(super) fn prompt_work_area(anchor: HWND) -> Option<RECT> {
     // SAFETY: anchor is live and the nearest-monitor fallback returns its nearest monitor.
     let monitor = unsafe { MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST) };
     if monitor.is_null() {
@@ -1848,7 +1861,11 @@ fn create_prompt_edit(parent: HWND, value: &LegacyText, id: u16) -> io::Result<H
     Ok(edit)
 }
 
-fn create_prompt_details_edit(parent: HWND, value: &LegacyText, id: u16) -> io::Result<HWND> {
+pub(super) fn create_prompt_details_edit(
+    parent: HWND,
+    value: &LegacyText,
+    id: u16,
+) -> io::Result<HWND> {
     if value.len() > MAX_TEXT_DETAILS_UTF16_UNITS {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -2012,7 +2029,10 @@ fn prompt_window_text(window: HWND) -> io::Result<LegacyText> {
     prompt_window_text_with_limit(window, MAX_PROMPT_TEXT_UTF16_UNITS)
 }
 
-fn prompt_window_text_with_limit(window: HWND, maximum: usize) -> io::Result<LegacyText> {
+pub(super) fn prompt_window_text_with_limit(
+    window: HWND,
+    maximum: usize,
+) -> io::Result<LegacyText> {
     if window.is_null() {
         return Ok(LegacyText::default());
     }

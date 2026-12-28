@@ -94,6 +94,8 @@ const ALLOWED_BOUNDARIES: &[(&str, bool, bool)] = &[
     ("src/windows/appearance.rs", false, false),
     ("src/windows/appearance_dialog.rs", false, true),
     ("src/windows/application.rs", false, true),
+    // One synchronous modal DLGPROC, scoped to the frozen Apply preview.
+    ("src/windows/apply_dialog.rs", false, true),
     ("src/windows/clipboard.rs", false, false),
     ("src/windows/command_dispatch.rs", false, false),
     // The UI-thread hover subclass retains only scalar refdata and forwards

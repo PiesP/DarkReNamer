@@ -881,3 +881,38 @@ function Save-WindowScreenshot {
         if ($null -ne $bitmap) { $bitmap.Dispose() }
     }
 }
+
+function Get-ApplyConfirmationBody {
+    param(
+        [Parameter(Mandatory)][Windows.Automation.AutomationElement] $Window,
+        [Parameter(Mandatory)][Diagnostics.Process] $Process,
+        [Parameter(Mandatory)][int] $SessionId,
+        [Parameter(Mandatory)][int] $WaitSeconds
+    )
+    $edit = Find-UniqueAutomationElement -Root $Window -Process $Process -ExpectedSession $SessionId `
+        -AutomationId '1104' -ControlType ([Windows.Automation.ControlType]::Edit) `
+        -TimeoutSeconds $WaitSeconds -Label 'Apply confirmation body' -RequireEnabled -RequireWindowHandle
+    if ($edit.Current.ClassName -cne 'Edit' -or $edit.Current.IsOffscreen) {
+        throw 'The Apply confirmation body is not a visible native Edit.'
+    }
+    $textObject = $null
+    if (-not $edit.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$textObject)) {
+        throw 'The Apply confirmation body does not expose TextPattern.'
+    }
+    $text = [Windows.Automation.TextPattern]$textObject
+    if ($text.DocumentRange.GetAttributeValue([Windows.Automation.TextPattern]::IsReadOnlyAttribute) -ne $true) {
+        throw 'The Apply confirmation body is editable.'
+    }
+    $body = $text.DocumentRange.GetText(-1)
+    $valueObject = $null
+    if ($edit.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$valueObject)) {
+        $value = [Windows.Automation.ValuePattern]$valueObject
+        if (-not $value.Current.IsReadOnly -or $value.Current.Value -cne $body) {
+            throw 'Apply confirmation ValuePattern disagrees with its read-only document.'
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($body) -or $body.Length -gt 32768) {
+        throw 'The Apply confirmation body is absent or exceeds its text bound.'
+    }
+    [pscustomobject]@{ edit = $edit; text_pattern = $text; text = $body }
+}

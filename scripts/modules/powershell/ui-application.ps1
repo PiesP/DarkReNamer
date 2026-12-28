@@ -1571,7 +1571,7 @@ function Get-ObserverConfirmationDefaultFocus {
     param([Parameter(Mandatory)][object] $Application, [Parameter(Mandatory)][int] $SessionId)
     $focused = Get-FocusedAcceptanceElement -Process $Application.process -ExpectedSession $SessionId -Label 'confirmation default focus'
     $snapshot = Get-ElementObservation -Element $focused
-    $snapshot['is_default_cancel'] = $snapshot.automation_id -ceq 'CommandButton_2' -or $snapshot.name -ceq '취소'
+    $snapshot['is_default_cancel'] = $snapshot.automation_id -ceq '2' -and $snapshot.control_type -ceq 'ControlType.Button'
     if (-not $snapshot.is_default_cancel) { throw 'Confirmation default focus is not Cancel.' }
     $snapshot
 }
@@ -1600,7 +1600,7 @@ function Wait-ObserverApplyConfirmationReady {
                 -ExpectedSession $SessionId -Label 'actionable Apply confirmation' -RequireWindowHandle
             $button = $window.FindFirst([Windows.Automation.TreeScope]::Descendants,
                 [Windows.Automation.PropertyCondition]::new(
-                    [Windows.Automation.AutomationElement]::AutomationIdProperty, 'CommandLink_1101'))
+                    [Windows.Automation.AutomationElement]::AutomationIdProperty, '1101'))
             if ($null -eq $button) { return $false }
             Assert-AutomationBinding -Element $button -Process $Application.process `
                 -ExpectedSession $SessionId -Label 'actionable Apply confirmation button' -RequireWindowHandle
@@ -1679,154 +1679,35 @@ function Start-ObserverApplyFromPublicUi {
         }
     }
 }
-function Scroll-ObserverTaskDialogToEnd {
+function Get-ObserverConfirmationEnd {
     param(
         [Parameter(Mandatory)][Windows.Automation.AutomationElement] $Confirmation,
         [Parameter(Mandatory)][object] $Application,
         [Parameter(Mandatory)][int] $SessionId,
-        [Parameter(Mandatory)][int] $WaitSeconds,
+        [Parameter(Mandatory)][object] $Body,
+        [Parameter(Mandatory)][string] $ExpectedEnding,
         [Parameter(Mandatory)][string] $OutputRoot,
         [Parameter(Mandatory)][string] $CaptureLeaf,
-        [Parameter(Mandatory)][string] $Label,
         [Parameter(Mandatory)][AllowEmptyCollection()][Collections.Generic.List[object]] $Captures
     )
-    $scrollCondition = [Windows.Automation.AndCondition]::new(
-        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty, 'VerticalScrollBar'),
-        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::ScrollBar))
-    $scrolls = @($Confirmation.FindAll([Windows.Automation.TreeScope]::Descendants, $scrollCondition) |
-        Where-Object { $_.Current.IsEnabled -and -not $_.Current.IsOffscreen })
-    if ($scrolls.Count -eq 0) {
-        [void]$Captures.Add((Save-WindowScreenshot -ForegroundObservations $script:acceptanceForegroundObservations -Window $Confirmation -Process $Application.process -ExpectedSession $SessionId -Root $OutputRoot -Leaf $CaptureLeaf -Label "$Label fully visible"))
-        return [ordered]@{
-            input = 'none'
-            scrollbar = $null
-            physical_targets = @()
-            tree = Get-ObserverWindowTree -Window $Confirmation -Process $Application.process -SessionId $SessionId -Label "$Label fully visible"
-            bottom_capture = $CaptureLeaf
-            visual_review_required_for_content_tail = $true
-            status = 'native-scrollbar-not-present-content-fits'
-        }
+    $label = 'expanded confirmation body'
+    [void](Set-ObserverExactEditFocus -Application $Application -Edit $Body.edit -SessionId $SessionId -Label $label)
+    Send-AcceptanceChord -Process $Application.process -ExpectedSession $SessionId `
+        -Modifier 0x11 -VirtualKey 0x23 -Label "$label Ctrl+End" -ExtendedKey
+    Start-Sleep -Milliseconds 150
+    $visible = Get-ObserverVisibleText -TextPattern $Body.text_pattern
+    if (-not $visible.EndsWith($ExpectedEnding, [StringComparison]::Ordinal)) {
+        throw 'The expanded confirmation did not expose the technical ending after Ctrl+End.'
     }
-    if ($scrolls.Count -ne 1) { throw "$Label vertical scrollbar matched $($scrolls.Count) elements." }
-    $scroll = $scrolls[0]
-    $buttons = @($scroll.FindAll(
-        [Windows.Automation.TreeScope]::Descendants,
-        [Windows.Automation.PropertyCondition]::new(
-            [Windows.Automation.AutomationElement]::ControlTypeProperty,
-            [Windows.Automation.ControlType]::Button)))
-    $down = @($buttons | Where-Object { $_.Current.Name -ceq '아래쪽 스크롤 화살표' -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen })
-    if ($down.Count -ne 1) { throw "$Label down-scroll button matched $($down.Count) elements." }
-    $root = [IntPtr]$Confirmation.Current.NativeWindowHandle
-    $targets = [Collections.Generic.List[object]]::new()
-
-    $rangeObject = $null
-    $range = if ($scroll.TryGetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern, [ref]$rangeObject)) {
-        [Windows.Automation.RangeValuePattern]$rangeObject
-    } else { $null }
-
-    $scrollPattern = $null
-    if ($null -eq $range) {
-        $patternCandidates = [Collections.Generic.List[Windows.Automation.AutomationElement]]::new()
-        $patternCandidates.Add($Confirmation)
-        foreach ($candidate in $Confirmation.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)) {
-            $patternCandidates.Add($candidate)
-        }
-        foreach ($candidate in $patternCandidates) {
-            $candidatePattern = $null
-            if ($candidate.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern, [ref]$candidatePattern)) {
-                $typedPattern = [Windows.Automation.ScrollPattern]$candidatePattern
-                if ($typedPattern.Current.VerticallyScrollable) {
-                    if ($null -ne $scrollPattern) { throw "$Label exposed more than one vertically scrollable UIA container." }
-                    $scrollPattern = $typedPattern
-                }
-            }
-        }
-    }
-
-    $nativeCandidates = [Collections.Generic.List[object]]::new()
-    if ($null -eq $range -and $null -eq $scrollPattern) {
-        $scrollHandle = [IntPtr]$scroll.Current.NativeWindowHandle
-        if ($scrollHandle -ne [IntPtr]::Zero) {
-            $nativeCandidates.Add([ordered]@{ handle = $scrollHandle; bar = 2; origin = 'scrollbar-uia-hwnd'; description = [DarkReNamerVmAcceptanceNative]::DescribeWindow($scrollHandle) })
-        }
-        $scrollRect = $scroll.Current.BoundingRectangle
-        $scrollPoint = [DarkReNamerVmAcceptanceNative+Point]::new()
-        $scrollPoint.X = [int][Math]::Floor($scrollRect.Left + ($scrollRect.Width / 2.0))
-        $scrollPoint.Y = [int][Math]::Floor($scrollRect.Top + ($scrollRect.Height / 2.0))
-        $hitHandle = [DarkReNamerVmAcceptanceNative]::WindowFromPoint($scrollPoint)
-        if ($hitHandle -ne [IntPtr]::Zero -and $hitHandle -ne $scrollHandle) {
-            $nativeCandidates.Add([ordered]@{ handle = $hitHandle; bar = 2; origin = 'scrollbar-center-window-from-point-sb-ctl'; description = [DarkReNamerVmAcceptanceNative]::DescribeWindow($hitHandle) })
-            $nativeCandidates.Add([ordered]@{ handle = $hitHandle; bar = 1; origin = 'scrollbar-center-window-from-point-sb-vert'; description = [DarkReNamerVmAcceptanceNative]::DescribeWindow($hitHandle) })
-        }
-        $nativeCandidates.Add([ordered]@{ handle = $root; bar = 1; origin = 'taskdialog-root-sb-vert'; description = [DarkReNamerVmAcceptanceNative]::DescribeWindow($root) })
-        $nativeCandidates.Add([ordered]@{ handle = $root; bar = 2; origin = 'taskdialog-root-sb-ctl'; description = [DarkReNamerVmAcceptanceNative]::DescribeWindow($root) })
-    }
-    $native = $null
-    foreach ($candidate in $nativeCandidates) {
-        $values = [DarkReNamerVmAcceptanceNative]::TryReadScrollInfo([IntPtr]$candidate.handle, [int]$candidate.bar)
-        if ($null -eq $values -or $values.Count -ne 5) { continue }
-        $bottomPosition = [int]$values[1] - [Math]::Max(([int]$values[2] - 1), 0)
-        if ([int]$values[1] -le [int]$values[0] -or [int]$values[2] -le 0 -or [int]$values[3] -ge $bottomPosition) { continue }
-        $native = [ordered]@{
-            handle = ([IntPtr]$candidate.handle).ToInt64()
-            bar = [int]$candidate.bar
-            origin = $candidate.origin
-            description = $candidate.description
-            initial = [ordered]@{ minimum = [int]$values[0]; maximum = [int]$values[1]; page = [int]$values[2]; position = [int]$values[3]; bottom_position = $bottomPosition }
-        }
-        break
-    }
-    if ($null -eq $range -and $null -eq $scrollPattern -and $null -eq $native) {
-        throw "$Label exposes no verifiable UIA or Win32 scroll position state."
-    }
-
-    $initialValue = if ($null -ne $range) { [double]$range.Current.Value } elseif ($null -ne $scrollPattern) { [double]$scrollPattern.Current.VerticalScrollPercent } else { [int]$native.initial.position }
-    $maximum = if ($null -ne $range) { [double]$range.Current.Maximum } elseif ($null -ne $scrollPattern) { 100.0 } else { [int]$native.initial.bottom_position }
-    $finalValue = $initialValue
-    for ($index = 0; $index -lt 128 -and $finalValue -lt $maximum; $index++) {
-        $targets.Add((Get-GuiRegressionPhysicalTarget -Click -Element $down[0] -Application $Application -SessionId $SessionId -ExpectedRoot $root -Label "$Label down-scroll arrow"))
-        Start-Sleep -Milliseconds 35
-        if ($null -ne $range) {
-            $finalValue = [double]$range.Current.Value
-        } elseif ($null -ne $scrollPattern) {
-            $finalValue = [double]$scrollPattern.Current.VerticalScrollPercent
-        } else {
-            $values = [DarkReNamerVmAcceptanceNative]::TryReadScrollInfo([IntPtr]$native.handle, [int]$native.bar)
-            if ($null -eq $values -or $values.Count -ne 5) { throw "$Label lost Win32 scroll position state during physical scrolling." }
-            $expectedBottom = [int]$values[1] - [Math]::Max(([int]$values[2] - 1), 0)
-            if ($expectedBottom -ne [int]$native.initial.bottom_position) { throw "$Label Win32 scroll range changed during physical scrolling." }
-            $finalValue = [int]$values[3]
-        }
-    }
-    if ($finalValue -lt $maximum) {
-        throw "$Label did not reach the verified scrollbar bottom after 128 physical clicks."
-    }
-    $tree = Get-ObserverWindowTree -Window $Confirmation -Process $Application.process -SessionId $SessionId -Label "$Label bottom"
-    [void]$Captures.Add((Save-WindowScreenshot -ForegroundObservations $script:acceptanceForegroundObservations -Window $Confirmation -Process $Application.process -ExpectedSession $SessionId -Root $OutputRoot -Leaf $CaptureLeaf -Label "$Label bottom"))
-    [ordered]@{
-        input = 'bounded physical mouse clicks on native TaskDialog down-scroll arrow'
-        scrollbar = Get-ElementObservation -Element $scroll
-        physical_targets = $targets.ToArray()
-        range_value = [ordered]@{
-            provider = if ($null -ne $range) { 'UIAutomation.RangeValuePattern' } elseif ($null -ne $scrollPattern) { 'UIAutomation.ScrollPattern.VerticalScrollPercent' } else { 'Win32.GetScrollInfo' }
-            initial = $initialValue
-            final = $finalValue
-            maximum = $maximum
-            reached_maximum = $true
-            win32 = $native
-        }
-        tree = $tree
-        bottom_capture = $CaptureLeaf
-        visual_review_required_for_content_tail = $true
-        status = 'physically-scrolled-to-native-bottom'
-    }
+    [void]$Captures.Add((Save-WindowScreenshot -ForegroundObservations $script:acceptanceForegroundObservations -Window $Confirmation -Process $Application.process -ExpectedSession $SessionId -Root $OutputRoot -Leaf $CaptureLeaf -Label $label))
+    [ordered]@{ input = 'native-edit-ctrl-end'; visible_text = $visible; ending_visible = $true; bottom_capture = $CaptureLeaf }
 }
 function Open-ObserverConfirmationDetails {
     param([Parameter(Mandatory)][Windows.Automation.AutomationElement] $Confirmation, [Parameter(Mandatory)][object] $Application, [Parameter(Mandatory)][int] $SessionId, [Parameter(Mandatory)][int] $WaitSeconds)
-    $button = Find-UniqueAutomationElement -Root $Confirmation -Process $Application.process -ExpectedSession $SessionId -AutomationId 'CommandLink_1102' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'confirmation full-details command link' -RequireEnabled
+    $button = Find-UniqueAutomationElement -Root $Confirmation -Process $Application.process -ExpectedSession $SessionId -AutomationId '1102' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'confirmation full-details command link' -RequireEnabled
     if ($button.Current.Name -cne '예시 전체 정보 · 복사') { throw 'Confirmation full-details command text differs.' }
     $buttonObservation = Get-ElementObservation -Element $button
-    if ($buttonObservation.automation_id -cne 'CommandLink_1102') {
+    if ($buttonObservation.automation_id -cne '1102') {
         throw "Full-details command link has unexpected AutomationId $($buttonObservation.automation_id)."
     }
     $button.SetFocus()
@@ -1940,12 +1821,12 @@ function Invoke-ObserverActualApply {
     $applyTrigger = Start-ObserverApplyFromPublicUi -Application $Application -SessionId $SessionId -Label 'actual 3/1/2 Apply command'
     $applyInvocation = $applyTrigger.invocation
     $confirmation = Wait-ObserverConfirmation -Application $Application -SessionId $SessionId -WaitSeconds $WaitSeconds -Label 'actual 3/1/2 Apply confirmation'
-    $tree = Get-ObserverWindowTree -Window $confirmation -Process $Application.process -SessionId $SessionId -Label 'actual 3/1/2 Apply confirmation'
-    if (([string]::Join("`n", @($tree | ForEach-Object { $_.name } | Where-Object { $_ }))).IndexOf('목록 전체 3개 · 선택 1개 · 실제 변경 2개', [StringComparison]::Ordinal) -lt 0) {
+    $body = Get-ApplyConfirmationBody -Window $confirmation -Process $Application.process -SessionId $SessionId -WaitSeconds $WaitSeconds
+    if ($body.text.IndexOf('목록 전체 3개 · 선택 1개 · 실제 변경 2개', [StringComparison]::Ordinal) -lt 0) {
         throw 'Actual Apply confirmation lost the exact 3/1/2 scope.'
     }
     [void]$Captures.Add((Save-WindowScreenshot -ForegroundObservations $script:acceptanceForegroundObservations -Window $confirmation -Process $Application.process -ExpectedSession $SessionId -Root $OutputRoot -Leaf ($Prefix + '-actual-apply-confirmation.png') -Label 'actual 3/1/2 Apply confirmation'))
-    $confirm = Find-UniqueAutomationElement -Root $confirmation -Process $Application.process -ExpectedSession $SessionId -AutomationId 'CommandLink_1101' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'actual Apply command link' -RequireEnabled -RequireWindowHandle
+    $confirm = Find-UniqueAutomationElement -Root $confirmation -Process $Application.process -ExpectedSession $SessionId -AutomationId '1101' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $WaitSeconds -Label 'actual Apply command link' -RequireEnabled -RequireWindowHandle
     $confirmInvocation = Start-AutomationControlInvoke -OwnedProcess $Application.owned -Element $confirm -Label 'actual Apply command link'
     $deadline = (Get-Date).AddSeconds($WaitSeconds)
     do {

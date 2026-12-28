@@ -262,9 +262,9 @@ def scenario(mode: str) -> dict:
                         "native_end_scroll": {"ending_visible": True},
                         "return_default_cancel": {"is_default_cancel": True},
                     },
-                    "expanded": {"bottom_scroll": {
-                        "status": "physically-scrolled-to-native-bottom",
-                        "range_value": {"reached_maximum": True},
+                    "expanded": {"technical_details": "계획 지문: abcd\n목록 버전: 5", "bottom_scroll": {
+                        "input": "native-edit-ctrl-end", "ending_visible": True,
+                        "visible_text": "계획 지문: abcd\n목록 버전: 5",
                     }},
                     "cancellation": {"input": "keyboard-escape", "returned_to_preview": True,
                                      "default_cancel_preserved": True},
@@ -293,8 +293,8 @@ def scenario(mode: str) -> dict:
                 "default_focus": {"is_default_cancel": True},
                 "tree": [{"automation_id": control_id, "enabled": True, "offscreen": False,
                           "bounds": {"x": 10, "y": 10, "width": 40, "height": 20}}
-                         for control_id in ("CommandLink_1101", "CommandLink_1102",
-                                            "ExpandoButton", "CommandButton_2")],
+                         for control_id in ("1101", "1102",
+                                            "1103", "2")],
                 "full_details": {
                     "canonical_text": {"exact_document": True},
                     "copy_contention": {"details_handle_preserved": True},
@@ -344,9 +344,9 @@ def scenario(mode: str) -> dict:
                     "native_end_scroll": {"ending_visible": True},
                     "return_default_cancel": {"is_default_cancel": True},
                 },
-                "expanded": {"bottom_scroll": {
-                    "status": "physically-scrolled-to-native-bottom",
-                    "range_value": {"reached_maximum": True},
+                "expanded": {"technical_details": "계획 지문: abcd\n목록 버전: 5", "bottom_scroll": {
+                        "input": "native-edit-ctrl-end", "ending_visible": True,
+                        "visible_text": "계획 지문: abcd\n목록 버전: 5",
                 }},
                 "cancellation": {"input": "physical-mouse", "returned_to_preview": True,
                                  "default_cancel_preserved": True},

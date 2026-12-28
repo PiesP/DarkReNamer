@@ -384,7 +384,7 @@ foreach ($case in @(
     function Start-Sleep { param($Milliseconds) }
     function Get-ForegroundObservation { $keyboard.foreground }
     foreach ($action in @('escape','enter')) {
-        $expectedId = if ($action -ceq 'escape') { 'CommandButton_2' } else { 'CommandLink_1101' }
+        $expectedId = if ($action -ceq 'escape') { '2' } else { '1101' }
         foreach ($case in @('normal','target-pid','target-thread','target-class','focused-pid','focused-class','focused-id','focused-type','root','foreground-hwnd','foreground-pid','foreground-session','foreground-class')) {
             $confirmation = New-Element 'confirmation'; $confirmation.Current.NativeWindowHandle = 20
             $button = New-Element $expectedId; $button.Current.NativeWindowHandle = 21

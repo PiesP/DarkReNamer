@@ -159,9 +159,11 @@ over the stored appearance and disables custom colors.
 
 DarkReNamer applies its Light and Dark palettes to the main workbench, command
 buttons and Tooltips, list headers and information tips, status surfaces, the
-menu, app-owned input prompts, and the advanced appearance window. Native
-System and Forced Colors surfaces, file dialogs, and confirmation TaskDialogs
-continue to use Windows rendering.
+menu, input prompts, the final Apply confirmation and the advanced appearance
+window. The confirmation keeps its actions below a scrollable read-only preview.
+Show details expands the plan information. Closing the full examples returns
+to a fresh confirmation with Cancel focused. Native System and Forced Colors
+surfaces, file dialogs and other Windows TaskDialogs use Windows rendering.
 
 App-owned fonts combine the Windows text-size preference with monitor DPI. If
 the preference cannot be queried, DarkReNamer keeps the normal system font
@@ -217,7 +219,7 @@ read [Startup recovery and corrupt evidence](../SAFETY.md#startup-recovery-and-c
 
 ## Known limitations
 
-- Native System, Forced Colors, file dialogs, and confirmation TaskDialogs
+- Native System, Forced Colors, file dialogs, and other Windows TaskDialogs
   follow Windows and may not match the app-owned Light or Dark palette.
   Scrollbars retain native behavior; app-owned Dark repainting is described
   in [Appearance](#appearance).

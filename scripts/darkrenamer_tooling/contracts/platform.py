@@ -1422,7 +1422,7 @@ def verify_keyboard_events(value: object, *, candidate_pid: int, session_id: int
     require(type(value) is list and len(value) == 2,
             "Core keyboard flow needs exactly Escape and explicit Apply Enter observations.")
     for raw, action, focused_id in zip(value, ("escape", "enter"),
-                                      ("CommandButton_2", "CommandLink_1101"), strict=True):
+                                      ("2", "1101"), strict=True):
         event = require_exact_keys(raw, {"action", "input_method", "target", "focused_before",
                                         "foreground_before", "foreground_after"}, "Keyboard event")
         require(event["action"] == action and event["input_method"] == "keyboard",

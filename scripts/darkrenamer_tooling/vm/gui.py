@@ -469,6 +469,16 @@ def int_equals(value: object, expected: int) -> bool:
     return type(value) is int and value == expected
 
 
+def expanded_confirmation_ending(value: object) -> bool:
+    detail = nested(value, "technical_details")
+    visible = nested(value, "bottom_scroll", "visible_text")
+    return (isinstance(detail, str) and "계획 지문" in detail and "목록 버전" in detail and
+            bool(detail.splitlines()[-1].strip()) and isinstance(visible, str) and
+            nested(value, "bottom_scroll", "input") == "native-edit-ctrl-end" and
+            nested(value, "bottom_scroll", "ending_visible") is True and
+            visible.endswith(detail.splitlines()[-1]))
+
+
 def default_cancel(value: object) -> bool:
     return isinstance(value, dict) and value.get("is_default_cancel") is True
 
@@ -575,7 +585,6 @@ def project_raw_semantics(observer: dict, cleanup: dict, run_root: Path, mode: s
         actual_apply = nested(movement, "actual_apply")
         third = nested(mixed, "third_destination_diagnostic")
         reentry = nested(mixed, "reentry_confirmation")
-        bottom = nested(reentry, "expanded", "bottom_scroll")
         default_enter = nested(mixed, "default_enter_cancellation")
         projection = {
             "repeated_scope_exact": all(nested(value, "scope_exact") is True for value in (zero, korean)) and all(reachability_valid(nested(zero, "reachability", name)) for name in required_controls),
@@ -598,7 +607,7 @@ def project_raw_semantics(observer: dict, cleanup: dict, run_root: Path, mode: s
             "mixed_reentry_full_details_exact_document": nested(reentry, "full_details", "canonical_text", "exact_document") is True,
             "mixed_reentry_full_details_end_visible": nested(reentry, "full_details", "native_end_scroll", "ending_visible") is True,
             "mixed_reentry_default_cancel": default_cancel(nested(reentry, "full_details", "return_default_cancel")),
-            "mixed_expanded_bottom_reached_or_fits": nested(bottom, "status") == "physically-scrolled-to-native-bottom" and nested(bottom, "range_value", "reached_maximum") is True,
+            "mixed_expanded_bottom_reached_or_fits": expanded_confirmation_ending(nested(reentry, "expanded")),
             "mixed_default_enter_cancelled": nested(default_enter, "input") == "keyboard-enter-on-default-cancel" and default_cancel(nested(default_enter, "default_focus")) and nested(default_enter, "disk_unchanged") is True and int_equals(nested(default_enter, "journal_residue_count"), 0),
             "mixed_disk_unchanged": returned_to_preview(nested(reentry, "cancellation")) and nested(mixed, "cancellation_disk_unchanged") is True,
             "mixed_plan_identity_stable": nested(mixed, "expanded_plan_identity_stable") is True,
@@ -630,7 +639,7 @@ def project_raw_semantics(observer: dict, cleanup: dict, run_root: Path, mode: s
         }
         require(nested(details, "canonical_text", "exact_document") is True and nested(details, "copy_contention", "details_handle_preserved") is True and nested(details, "copy_all_retry", "exact") is True and nested(details, "native_end_scroll", "ending_visible") is True and default_cancel(nested(details, "escape_return_default_cancel")), "Raw standard full-details evidence is incomplete.")
         reachability = all(reachability_valid(nested(confirmation, "reachability", name)) for name in required_controls)
-        controls = all(visible_control(nested(confirmation, "tree"), automation_id, work_area) for automation_id in ("CommandLink_1101", "CommandLink_1102", "ExpandoButton", "CommandButton_2"))
+        controls = all(visible_control(nested(confirmation, "tree"), automation_id, work_area) for automation_id in ("1101", "1102", "1103", "2"))
         if mode == "standard":
             blocking = nested(scenario, "blocking")
             require(isinstance(blocking, dict) and all(nested(blocking, name, "blocked") is True for name in ("no_change", "collision", "invalid_name")), "Raw text100 blocking evidence is incomplete.")
@@ -682,7 +691,6 @@ def project_raw_semantics(observer: dict, cleanup: dict, run_root: Path, mode: s
         confirmation = nested(surface, "confirmation")
         overlay = nested(confirmation, "modal_overlay")
         details = nested(confirmation, "full_details")
-        expanded = nested(confirmation, "expanded", "bottom_scroll")
         projection = {
             "long_row_tooltip_visible_before_apply": nested(overlay, "pre_modal", "visible_before_public_apply") is True and nested(overlay, "pre_modal", "window", "visible") is True,
             "tooltip_hidden_on_entry": nested(overlay, "owner_disabled") is True and nested(overlay, "at_entry_bound_tooltip_visible") is False,
@@ -698,7 +706,7 @@ def project_raw_semantics(observer: dict, cleanup: dict, run_root: Path, mode: s
             "full_details_exact_document": nested(details, "canonical_text", "exact_document") is True,
             "full_details_end_visible": nested(details, "native_end_scroll", "ending_visible") is True,
             "full_details_return_default_cancel": default_cancel(nested(details, "return_default_cancel")),
-            "expanded_bottom_reached": nested(expanded, "status") == "physically-scrolled-to-native-bottom" and nested(expanded, "range_value", "reached_maximum") is True,
+            "expanded_bottom_reached": expanded_confirmation_ending(nested(confirmation, "expanded")),
             "cancellation_returned_to_preview": returned_to_preview(nested(confirmation, "cancellation")),
             "journal_clean": int_equals(nested(surface, "journal_residue_count"), 0),
             "normal_exit": int_equals(nested(surface, "normal_exit_code"), 0),

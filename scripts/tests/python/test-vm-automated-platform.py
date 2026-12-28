@@ -636,11 +636,11 @@ class PlatformTests(unittest.TestCase):
                                     "automation_id": button, "control_type": "ControlType.Button"},
                  "foreground_before": {"hwnd": 20, "process_id": 1234, "session_id": 2, "window_class": "#32770"},
                  "foreground_after": {"hwnd": 12, "process_id": 1234, "session_id": 2, "window_class": "DarkReNamerWindow"}}
-                for action, button in (("escape", "CommandButton_2"), ("enter", "CommandLink_1101"))]
+                for action, button in (("escape", "2"), ("enter", "1101"))]
 
     def test_keyboard_binds_real_focus_foreground_and_target(self):
         verify_keyboard_events(self.events(), candidate_pid=1234, session_id=2, main_workbench_hwnd=12)
-        mutations = (("focused_before", "automation_id", "CommandLink_1101"),
+        mutations = (("focused_before", "automation_id", "1101"),
                      ("focused_before", "pid", 99), ("focused_before", "root_hwnd", 99),
                      ("foreground_after", "hwnd", 99), ("foreground_before", "hwnd", 77),
                      ("foreground_before", "process_id", 99), ("foreground_after", "session_id", 3))

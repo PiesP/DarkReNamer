@@ -128,7 +128,7 @@ class VmRunnerTests(unittest.TestCase):
             'foreground_observations': [
                 self.foreground_observation('prefix prompt', 123, 789, 2, 'DarkReNamerInputWindow'),
                 self.foreground_observation('production rename preview', 123, 456, 2, 'DarkReNamerWindow'),
-                self.foreground_observation('apply confirmation task dialog', 123, 790, 2, '#32770'),
+                self.foreground_observation('apply confirmation dialog', 123, 790, 2, '#32770'),
             ],
             'screenshots': [preview_screenshot, confirmation_screenshot],
             'diagnostic': None,
@@ -311,7 +311,7 @@ class VmRunnerTests(unittest.TestCase):
                                             800 + selection['pid'], 2, 'DarkReNamerInputWindow'),
                 self.foreground_observation('production rename preview', selection['pid'],
                                             selection['hwnd'], 2, 'DarkReNamerWindow'),
-                self.foreground_observation('apply confirmation task dialog', selection['pid'],
+                self.foreground_observation('apply confirmation dialog', selection['pid'],
                                             900 + selection['pid'], 2, '#32770'),
             ]
             flow['screenshots'] = [
@@ -2052,7 +2052,7 @@ class VmRunnerTests(unittest.TestCase):
         candidate_result['gui']['flow']['foreground_observations'] = []
         for label, hwnd, window_class in (
                 ('production rename preview', 100, 'DarkReNamerWindow'),
-                ('apply confirmation task dialog', 101, '#32770')):
+                ('apply confirmation dialog', 101, '#32770')):
             observed = dict(foreground, hwnd=hwnd, window_class=window_class)
             candidate_result['gui']['flow']['foreground_observations'].append({
                 'label': label, 'target_hwnd': hwnd, 'initial': dict(observed),

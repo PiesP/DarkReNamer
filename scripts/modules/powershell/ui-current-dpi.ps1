@@ -1103,19 +1103,19 @@ try {
         $confirmation = Wait-UniqueAutomationWindow -Process $process -ExpectedSession $ExpectedSessionId `
             -MainWindowHandle $mainHandle -Name 'DarkReNamer - 안전한 적용 확인' `
             -TimeoutSeconds $TimeoutSeconds -Label 'keyboard Apply confirmation'
-        $cancel = Find-UniqueAutomationElement -Root $confirmation -Process $process -ExpectedSession $ExpectedSessionId -AutomationId 'CommandButton_2' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $TimeoutSeconds -Label 'Apply cancellation button' -RequireWindowHandle
-        $confirm = Find-UniqueAutomationElement -Root $confirmation -Process $process -ExpectedSession $ExpectedSessionId -AutomationId 'CommandLink_1101' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $TimeoutSeconds -Label 'Apply command link' -RequireWindowHandle
+        $cancel = Find-UniqueAutomationElement -Root $confirmation -Process $process -ExpectedSession $ExpectedSessionId -AutomationId '2' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $TimeoutSeconds -Label 'Apply cancellation button' -RequireWindowHandle
+        $confirm = Find-UniqueAutomationElement -Root $confirmation -Process $process -ExpectedSession $ExpectedSessionId -AutomationId '1101' -ControlType ([Windows.Automation.ControlType]::Button) -TimeoutSeconds $TimeoutSeconds -Label 'Apply command link' -RequireWindowHandle
         $observations.apply_confirmation = [ordered]@{
             window = Get-ElementObservation -Element $confirmation
             cancel = Get-ElementObservation -Element $cancel
             confirm = Get-ElementObservation -Element $confirm
         }
         $confirmationCapture = Save-WindowScreenshot -ForegroundObservations $script:acceptanceForegroundObservations -Window $confirmation -Process $process -ExpectedSession $ExpectedSessionId -Root $verified.output_root -Leaf ($capturePrefix + '-confirmation.png') -Label 'current-DPI Apply confirmation'
-        $captures.Add((Add-AcceptanceScreenshotContext -Screenshot $confirmationCapture -Appearance $appearanceSpec.evidence_name -Surface 'confirmation-task-dialog'))
+        $captures.Add((Add-AcceptanceScreenshotContext -Screenshot $confirmationCapture -Appearance $appearanceSpec.evidence_name -Surface 'apply-confirmation-dialog'))
         if ($rawCandidate) {
             $cancelEvent = Get-VmAutomatedKeyboardEventStart `
                 -Action escape -Confirmation $confirmation -Process $process `
-                -ExpectedSession $ExpectedSessionId -ExpectedAutomationId 'CommandButton_2' `
+                -ExpectedSession $ExpectedSessionId -ExpectedAutomationId '2' `
                 -TimeoutSeconds $TimeoutSeconds
         }
         Send-AcceptanceTap -Process $process -ExpectedSession $ExpectedSessionId -VirtualKey 0x1B -Label 'Apply confirmation Escape'
@@ -1155,11 +1155,11 @@ try {
         $confirmation = Wait-UniqueAutomationWindow -Process $process -ExpectedSession $ExpectedSessionId `
             -MainWindowHandle $mainHandle -Name 'DarkReNamer - 안전한 적용 확인' `
             -TimeoutSeconds $TimeoutSeconds -Label 'second keyboard Apply confirmation'
-        [void](Move-TabFocusToId -Process $process -ExpectedSession $ExpectedSessionId -AutomationId 'CommandLink_1101')
+        [void](Move-TabFocusToId -Process $process -ExpectedSession $ExpectedSessionId -AutomationId '1101')
         if ($rawCandidate) {
             $applyEvent = Get-VmAutomatedKeyboardEventStart `
                 -Action enter -Confirmation $confirmation -Process $process `
-                -ExpectedSession $ExpectedSessionId -ExpectedAutomationId 'CommandLink_1101' `
+                -ExpectedSession $ExpectedSessionId -ExpectedAutomationId '1101' `
                 -TimeoutSeconds $TimeoutSeconds
         }
         Send-AcceptanceTap -Process $process -ExpectedSession $ExpectedSessionId -VirtualKey 0x0D -Label 'Apply confirmation Enter'
