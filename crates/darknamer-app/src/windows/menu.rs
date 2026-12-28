@@ -377,6 +377,11 @@ pub(super) fn measure_font_metrics(
         (width.max(measured.0), height.max(measured.1))
     });
     MeasuredFontMetrics {
+        status_column_minimum: super::list_view::native_status_column_minimum_px_for(
+            window,
+            message_font,
+            dpi,
+        ),
         list_header_height: native_list_header_height_px(window).max(header_fallback_height),
         button_text_width,
         button_text_height,

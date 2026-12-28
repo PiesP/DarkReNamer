@@ -455,8 +455,9 @@ fn window_rect(window: HWND) -> io::Result<RECT> {
 
 fn initial_dpi_placement(window: HWND, state: &AppState) -> io::Result<WindowPlacement> {
     let requested = WindowTrackSize {
-        width: minimum_track_width(window, state),
-        height: scale_dip(INITIAL_HEIGHT, state.dpi).max(recommended_track_height(window, state)),
+        // Prefer a readable four-column workspace without raising the resize floor.
+        width: scale_dip(960, state.dpi).max(minimum_track_width(window, state)),
+        height: scale_dip(608, state.dpi).max(recommended_track_height(window, state)),
     };
     let current = window_rect(window)?;
     let work = nearest_monitor_work_area(window)?;
