@@ -64,12 +64,16 @@ order before adding sequence numbers or importing proposed names.
 Blue emphasis identifies planned names, amber identifies warnings, and red
 identifies blocked names. Status text carries the same meaning without relying
 on color. Select one row and open **보기 > 선택 항목 진단...** (View > Selected
-item diagnostics), or right-click a row (or press `Shift+F10` / Apps key) to
+item details), or right-click a row (or press `Shift+F10` / Apps key) to
 open the row context menu for manual rename, item diagnostics, move up/down,
 destination folder unification, and list removal. Name-transformation prompts
 also show a live single-row preview for the focused or first selected item
 before you confirm. The diagnostic is a synchronized model preview; it does not
 check live filesystem occupancy or authorize Apply.
+
+In **Selected item details** and the full change examples, use **Tab** and
+**Shift+Tab** to move between the read-only text, **Copy all**, and **Close**.
+**Ctrl+End** goes to the end of the text. **Esc** closes the details.
 
 ## Save names or paths
 
@@ -179,11 +183,12 @@ to system rendering when unavailable. Native focus and selection are retained.
 
 ## Advanced appearance settings
 
-Open **보기 > 모양 설정...** (View > Appearance settings) to configure semantic
-density and emphasis presets, separators, changed-name background highlighting,
-and empty-state safety-copy visibility. Reset, OK, and Cancel remain in a fixed
-footer while the settings body scrolls at narrow work-area sizes, large system
-fonts, and high DPI.
+Open **View > Appearance settings...** to adjust command density, proposed
+name emphasis, group separators, cell tint, and safety guidance in an empty
+list. Changes appear immediately as a preview. **Restore defaults** resets the
+preview. **Save** applies it and requests storage. **Cancel** or **Esc** restores
+the previous appearance. These buttons stay in the footer when the settings
+need to scroll.
 
 Appearance settings affect presentation only. They cannot change proposed
 names, model revisions, Apply authorization, journal capabilities, mutation or
@@ -192,8 +197,10 @@ recovery locks, or recovery data.
 Column and appearance preferences are stored under
 `%LOCALAPPDATA%\DarkReNamer`. The portable executable does not need a
 configuration sidecar, but preferences remain associated with the current
-Windows user when the executable is moved or replaced. A preference load or
-write failure uses safe presentation defaults.
+Windows user when the executable is moved or replaced. If a setting cannot
+be read at startup, the app uses safe defaults and leaves that file untouched
+for the session. If saving fails, your changes still apply to the current
+window. The status bar reports save failures.
 
 ## Recovery after interruption
 

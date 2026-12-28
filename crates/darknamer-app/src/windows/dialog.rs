@@ -100,7 +100,9 @@ use windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_MENU, VK_SHIFT, VK_TAB,
+};
 #[cfg(test)]
 use windows_sys::Win32::UI::Shell::DefSubclassProc;
 #[cfg(test)]
@@ -180,6 +182,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_POPUP;
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_SYSMENU;
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_TABSTOP;
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetNextDlgTabItem, WM_KEYDOWN};
 use windows_sys::core::HRESULT;
 
 use ::windows::Win32::Foundation::PROPERTYKEY;
@@ -776,6 +779,35 @@ fn prompt_input_variant(
     Ok(state.result.take())
 }
 
+// This custom popup has no dialog manager to advance focus from its
+// multiline read-only edit. Use the native tab order for both directions.
+fn move_details_focus(prompt: &PromptWindow, source: HWND, backwards: bool) -> io::Result<bool> {
+    {
+        let lease = prompt.lease()?;
+        let state = lease.state();
+        if !state.read_only
+            || state.done
+            || source.is_null()
+            || ![state.edit_one, state.ok, state.cancel].contains(&source)
+        {
+            return Ok(false);
+        }
+    }
+    // SAFETY: only the published prompt and its currently focused child
+    // participate. No callback state lease spans synchronous focus changes.
+    unsafe {
+        if prompt_state_slot(prompt.window) != prompt.slot || GetFocus() != source {
+            return Ok(false);
+        }
+        let next = GetNextDlgTabItem(prompt.window, source, i32::from(backwards));
+        if next.is_null() || next == source {
+            return Ok(false);
+        }
+        SetFocus(next);
+    }
+    Ok(true)
+}
+
 fn run_prompt_message_loop(prompt: &PromptWindow) -> io::Result<bool> {
     let dialog = prompt.window;
     let mut message = MSG::default();
@@ -796,6 +828,16 @@ fn run_prompt_message_loop(prompt: &PromptWindow) -> io::Result<bool> {
             // SAFETY: repost the original quit code after the prompt is closed.
             unsafe { PostQuitMessage(message.wParam as i32) };
             return Ok(false);
+        }
+        if message.message == WM_KEYDOWN && message.wParam == usize::from(VK_TAB) {
+            // SAFETY: these scalar queries read this thread's keyboard state.
+            let down = |key| unsafe { GetKeyState(i32::from(key)) < 0 };
+            if !down(VK_CONTROL)
+                && !down(VK_MENU)
+                && move_details_focus(prompt, message.hwnd, down(VK_SHIFT))?
+            {
+                continue;
+            }
         }
         // SAFETY: message is initialized and dialog is the modal target. No
         // state reference is retained across this synchronous dialog dispatch.
@@ -3514,6 +3556,51 @@ mod tests {
         assert_eq!(PROMPT_DROPS.with(Cell::get), 0);
         drop(prompt);
         assert_eq!(PROMPT_DROPS.with(Cell::get), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn native_details_tab_order_is_reversible_and_read_only() -> io::Result<()> {
+        let owner = PromptTestOwner::create()?;
+        for read_only in [true, false] {
+            let prompt = create_prompt_window(
+                owner.0,
+                prompt_test_appearance(AppThemeMode::Dark),
+                prompt_test_spec(),
+                read_only,
+            )?;
+            let (edit, copy, close) = {
+                let lease = prompt.lease()?;
+                let state = lease.state();
+                (state.edit_one, state.ok, state.cancel)
+            };
+            // SAFETY: this test owns the live prompt and its edit on this
+            // thread. No state borrow survives showing or focusing the child.
+            unsafe {
+                ShowWindow(prompt.window, SW_SHOW);
+                SetFocus(edit);
+            }
+            assert!(!move_details_focus(&prompt, copy, false)?);
+            if read_only {
+                for (from, to, backwards) in [
+                    (edit, copy, false),
+                    (copy, close, false),
+                    (close, edit, false),
+                    (edit, close, true),
+                    (close, copy, true),
+                    (copy, edit, true),
+                ] {
+                    assert!(move_details_focus(&prompt, from, backwards)?);
+                    // SAFETY: query this test thread's current keyboard focus.
+                    assert_eq!(unsafe { GetFocus() }, to);
+                }
+            } else {
+                assert!(!move_details_focus(&prompt, edit, false)?);
+            }
+            assert_eq!(prompt_window_text(edit)?, LegacyText::from("one"));
+            assert!(!prompt.finished()?);
+            prompt.close()?;
+        }
         Ok(())
     }
 

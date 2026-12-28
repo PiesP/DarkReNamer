@@ -207,8 +207,12 @@ pub(crate) fn calculate_appearance_dialog_layout(
                 .saturating_add(scale_dip(4, dpi)),
         );
     let row_stride = row_height.saturating_add(scale_dip(2, dpi));
-    let density_group_height = scale_dip(22, dpi).saturating_add(row_stride.saturating_mul(4));
-    let emphasis_group_height = scale_dip(22, dpi).saturating_add(row_stride.saturating_mul(3));
+    // The radio buttons are siblings of the group box. Keep their opaque
+    // backgrounds below the full caption when Windows enlarges the font.
+    let caption_band =
+        scale_dip(22, dpi).max(measured.text_height.saturating_add(scale_dip(2, dpi)));
+    let density_group_height = caption_band.saturating_add(row_stride.saturating_mul(4));
+    let emphasis_group_height = caption_band.saturating_add(row_stride.saturating_mul(3));
     let checkbox_height = scale_dip(22, dpi)
         .max(measured.text_height.saturating_add(scale_dip(6, dpi)))
         .max(
@@ -297,7 +301,7 @@ pub(crate) fn calculate_appearance_dialog_layout(
     let option_width = body_bounds.width.saturating_sub(scale_dip(64, dpi));
     let group_option_y = |group_y: i32, index: i32| {
         group_y
-            .saturating_add(scale_dip(22, dpi))
+            .saturating_add(caption_band)
             .saturating_add(row_stride.saturating_mul(index))
     };
     let footer_button_width = if compact_footer {

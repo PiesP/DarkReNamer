@@ -2860,6 +2860,17 @@ mod tests {
         };
         assert!(large.client.width > forced.client.width);
         assert!(large.density_options[0].height >= 42);
+        for (group, options) in [
+            (large.density_group, large.density_options.as_slice()),
+            (large.emphasis_group, large.emphasis_options.as_slice()),
+        ] {
+            assert!(options[0].y - group.y >= 36);
+            assert!(
+                options
+                    .iter()
+                    .all(|option| option.bottom() <= group.bottom())
+            );
+        }
         assert!(large.cancel.height >= 46);
         assert!(large.forced_explanation.height >= 110);
     }
