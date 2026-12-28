@@ -10,11 +10,14 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::{SS_ICON, SS_NOPREFIX};
-use windows_sys::Win32::UI::Controls::{EM_SCROLLCARET, EM_SETSEL};
+use windows_sys::Win32::UI::Controls::{
+    EM_GETLINECOUNT, EM_SCROLLCARET, EM_SETRECTNP, EM_SETSEL, ShowScrollBar,
+};
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use super::appearance::{NativeThemeTarget, apply_native_control_theme};
 use super::dialog::{self, PreparedTaskDialogSpec, PromptAppearance, TEXT_DETAILS_BUTTON_ID};
 use super::{
     AppearanceResources, OwnedFont, child, create_message_font, draw_custom_button, menu,
@@ -186,17 +189,19 @@ impl Controls {
         appearance.forced_colors =
             ForcedColorsState::from_high_contrast_query(query_high_contrast_active());
         appearance.system_theme = query_system_theme();
-        self.resources = dialog::dialog_palette(
-            window,
-            appearance,
-            &[
-                self.body,
-                self.toggle,
-                self.details,
-                self.apply,
-                self.cancel,
-            ],
-        );
+        self.resources = dialog::dialog_palette(window, appearance, &self.buttons());
+        // The edit owns a real scrollbar. Keep its native theming available
+        // even though the buttons use custom drawing.
+        let theme = if self.resources.is_some() {
+            appearance
+                .preference
+                .resolve(appearance.forced_colors, appearance.system_theme)
+                .theme
+        } else {
+            crate::ResolvedTheme::NativeSystem
+        };
+        apply_native_control_theme(self.body, NativeThemeTarget::ApplyPreview, theme);
+        self.format_body();
         // SAFETY: all brushes remain owned until replaced or the dialog exits.
         unsafe {
             RedrawWindow(
@@ -358,6 +363,39 @@ impl Controls {
         Ok(())
     }
 
+    fn format_body(&self) {
+        let inset = scale_dip(8, self.dpi);
+        let Some((_, line)) = menu::measure_text(self.body, self.font.as_raw(), "Mg", true) else {
+            return;
+        };
+        // SAFETY: EM_SETRECTNP copies the local client rectangle immediately.
+        // Start with the scrollbar present to account for its wrapping width.
+        // If all lines fit, reclaim its width and refresh the formatting rect.
+        unsafe {
+            for visible in [true, false] {
+                ShowScrollBar(self.body, SB_VERT, i32::from(visible));
+                let mut area = RECT::default();
+                if GetClientRect(self.body, &mut area) == 0
+                    || area.right <= inset * 2
+                    || area.bottom <= inset * 2 + line
+                {
+                    break;
+                }
+                area.left += inset;
+                area.top += inset;
+                area.right -= inset;
+                area.bottom -= inset;
+                SendMessageW(self.body, EM_SETRECTNP, 0, (&raw const area) as LPARAM);
+                let lines = SendMessageW(self.body, EM_GETLINECOUNT, 0, 0);
+                if lines <= 0
+                    || lines.saturating_mul(line as isize) > (area.bottom - area.top) as isize
+                {
+                    break;
+                }
+            }
+        }
+    }
+
     fn toggle(&mut self, spec: &PreparedTaskDialogSpec) -> io::Result<()> {
         let expanded = !self.expanded;
         let caption = if expanded {
@@ -372,6 +410,7 @@ impl Controls {
             return Err(io::Error::last_os_error());
         }
         self.expanded = expanded;
+        self.format_body();
         let end = if expanded { value.len() } else { 0 };
         // SAFETY: this read-only child owns the normalized text. Selection
         // and scrolling use only offsets in that same UTF-16 buffer.

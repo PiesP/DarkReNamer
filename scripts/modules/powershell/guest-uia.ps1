@@ -889,8 +889,9 @@ function Get-ApplyConfirmationBody {
         [Parameter(Mandatory)][int] $SessionId,
         [Parameter(Mandatory)][int] $WaitSeconds
     )
+    # A native read-only multiline Edit exposes the UIA Document type.
     $edit = Find-UniqueAutomationElement -Root $Window -Process $Process -ExpectedSession $SessionId `
-        -AutomationId '1104' -ControlType ([Windows.Automation.ControlType]::Edit) `
+        -AutomationId '1104' -ControlType ([Windows.Automation.ControlType]::Document) `
         -TimeoutSeconds $WaitSeconds -Label 'Apply confirmation body' -RequireEnabled -RequireWindowHandle
     if ($edit.Current.ClassName -cne 'Edit' -or $edit.Current.IsOffscreen) {
         throw 'The Apply confirmation body is not a visible native Edit.'

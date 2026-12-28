@@ -529,7 +529,7 @@
       "bundle": "guest-uia.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "0b18f68203237612f5500ff6e4749a0e3f1696aac1cc45b4e53a50024a73440b",
+      "sha256": "4d36a99c97e0ed17d66fc1b0d83cbd42ec0dc7b7a404fbbc6deed42cafb14500",
       "dependencies": []
     },
     {
