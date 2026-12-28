@@ -1,6 +1,6 @@
 """Build the current checkout's Windows tests and execute them in a Hyper-V VM."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -1050,10 +1050,116 @@ def checked_artifact(root, record):
     return path
 
 
-def checked_language_capture(root, record, expected_file):
+# These two sources execute only on the trusted build host. The authenticated
+# launcher binds their exact bytes independently of the guest bundle.
+NATIVE_READER_SOURCES = {
+    'native_evidence.rs': '2a194ddc90be47fd863b3dee26dbadd63687485a6baaf2c60c218f64e0ea7a7b',
+    'crc32.rs': '6240a8febcaab935dc9126ef0b27ae0256c344f93cea4cc109b064d99a520c27',
+}
+
+
+def ordinary_snapshot(path, limit, label, *, expected=None):
+    try:
+        before = path.lstat()
+    except FileNotFoundError as error:
+        raise ValueError(label + ' was not collected as an ordinary file.') from error
+    if not stat.S_ISREG(before.st_mode) or getattr(before, 'st_file_attributes', 0) & 0x400:
+        raise ValueError(label + ' was not collected as an ordinary file.')
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    with os.fdopen(os.open(path, flags | getattr(os, 'O_BINARY', 0)), 'rb') as stream:
+        opened = os.fstat(stream.fileno())
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
+            raise ValueError(label + ' changed during admission.')
+        if opened.st_size > limit:
+            raise ValueError(label + ' exceeds its size bound.')
+        if expected is not None and opened.st_size != expected:
+            raise ValueError(label + ' differs from its recorded byte count.')
+        data = stream.read(opened.st_size + 1)
+        if len(data) != opened.st_size or os.fstat(stream.fileno()).st_size != opened.st_size:
+            raise ValueError(label + ' changed during collection.')
+    return data
+
+
+@contextmanager
+def native_evidence_reader(repo):
+    with tempfile.TemporaryDirectory(prefix='darkrenamer-evidence-') as directory:
+        private = Path(directory)
+        for name, digest in NATIVE_READER_SOURCES.items():
+            source = Path(repo) / 'scripts' / name
+            data = ordinary_snapshot(source, 1024 * 1024, 'Native evidence source')
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise ValueError('Native evidence source digest mismatch: ' + name)
+            (private / name).write_bytes(data)
+        binary = private / ('verify.exe' if os.name == 'nt' else 'verify')
+        subprocess.run(['rustc', '--edition=2024', '-Dwarnings',
+                        str(private / 'native_evidence.rs'), '-o', str(binary)],
+                       cwd=repo, check=True, timeout=120)
+        print('Native evidence verifier: ' + sha256(binary), flush=True)
+        yield binary
+
+
+def native_response(binary, mode, data):
+    process = subprocess.run([str(binary), mode], input=data, capture_output=True, timeout=30)
+    if process.returncode != 0:
+        raise ValueError(process.stderr.decode('utf-8', errors='replace').strip()
+                         or 'Native evidence verifier failed.')
+    if process.stderr:
+        raise ValueError('Unexpected native evidence diagnostic.')
+    return process.stdout
+
+
+def evidence_bytes(root, record, limit, *, length_required):
+    # Hash the same bounded snapshot the reader consumes. Do not reopen it
+    # between admission and interpretation.
+    path = Path(root) / leaf(record['file'])
+    if length_required and type(record.get('bytes')) is not int:
+        raise ValueError('VM test output differs from its recorded byte count.')
+    data = ordinary_snapshot(path, limit, 'VM test output',
+                             expected=record['bytes'] if length_required else None)
+    if hashlib.sha256(data).hexdigest() != record['sha256']:
+        raise ValueError('Artifact digest mismatch: ' + record['file'])
+    return data
+
+
+def libtest_summary(stdout, binary, row, reader):
+    # The archive verifier must remain usable without a compiler. Cross-check
+    # the same bytes here as well: the host and guest have different grammars
+    # for Unicode digits and for a carriage return inside a line.
+    text = stdout.decode('utf-8-sig', errors='replace')
+    matches = re.findall(r'^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; '
+                         r'(\d+) ignored; \d+ measured; (\d+) filtered out;', text, re.MULTILINE)
+    reference = matches[-1] if matches else None
+    if reader is None or row.get('status') != 'passed':
+        return reference
+    mode = 'main' if binary['name'] == 'DarkReNamer' else 'suite'
+    response = native_response(reader, mode, stdout)
+    result = re.fullmatch(rb'(ok|FAILED) ([0-9]+) ([0-9]+) ([0-9]+) (0)\n', response)
+    if result is None:
+        raise ValueError('Malformed native evidence verifier response.')
+    summary = tuple(value.decode('ascii') for value in result.groups())
+    if (reference is None or reference[0] != summary[0] or
+            tuple(map(int, reference[1:])) != tuple(map(int, summary[1:]))):
+        raise ValueError('Native and archived libtest summary readers disagree.')
+    return summary
+
+
+def native_capture(reader, root, record, *, language):
+    data = evidence_bytes(root, record, (8 if language else 128) * 1024 * 1024,
+                          length_required=language)
+    result = native_response(reader, 'language' if language else 'png', data)
+    width, height = record.get('width'), record.get('height')
+    if (type(width) is not int or type(height) is not int or
+            result != f'{width} {height}\n'.encode('ascii')):
+        raise ValueError('Language capture PNG dimensions differ from the recorded window.')
+
+
+def checked_language_capture(root, record, expected_file, reader=None):
     """Check a bounded, source-bound native PNG capture and its recorded shape."""
     if not isinstance(record, dict) or record.get('file') != expected_file:
         raise ValueError('Language PNG capture inventory is incomplete.')
+    if reader is not None:
+        native_capture(reader, root, record, language=True)
+        return Path(root) / expected_file
     path = checked_artifact(root, record)
     size = path.stat().st_size
     if (type(record.get('bytes')) is not int or record['bytes'] != size or
@@ -1307,7 +1413,7 @@ def verify_native_messagebox_ok(record):
 
 
 def verify_gui_flow(root, manifest, flow, require_checkpoints=False, gui_binding=None,
-                    screenshot_prefix='', language='ko', require_occupied=False):
+                    screenshot_prefix='', language='ko', require_occupied=False, reader=None):
     if not isinstance(flow, dict):
         raise ValueError('VM production GUI flow is missing or invalid.')
     if 'status' not in flow:
@@ -1400,6 +1506,9 @@ def verify_gui_flow(root, manifest, flow, require_checkpoints=False, gui_binding
     if {row.get('file') for row in screenshots if isinstance(row, dict)} != expected_screenshots:
         raise ValueError('VM production GUI flow screenshots are missing or unexpected.')
     for row in screenshots:
+        if reader is not None:
+            native_capture(reader, root, row, language=bool(screenshot_prefix))
+            continue
         screenshot = checked_artifact(root, row)
         if (type(row.get('width')) is not int or row['width'] <= 0 or
                 type(row.get('height')) is not int or row['height'] <= 0):
@@ -1409,7 +1518,7 @@ def verify_gui_flow(root, manifest, flow, require_checkpoints=False, gui_binding
                 raise ValueError('VM production GUI flow screenshot is not a PNG.')
     if require_occupied:
         checked_language_capture(root, flow.get('prefix_prompt_capture'),
-                                 language + '-prefix-prompt.png')
+                                 language + '-prefix-prompt.png', reader)
         binding = {key: flow.get(key) for key in ('process_id', 'session_id', 'window_handle')}
         if (any(type(binding[key]) is not int or binding[key] <= 0 for key in binding) or
                 not isinstance(flow.get('process_start_time_utc_ticks'), str) or
@@ -1483,7 +1592,7 @@ def verify_journal_read_boundary(before, live, after, minimum_bytes):
         raise ValueError('Live retained journal did not prove exclusive content lock and identity.')
 
 
-def verify_valid_active_recovery(root, manifest, record):
+def verify_valid_active_recovery(root, manifest, record, reader=None):
     if (not isinstance(record, dict) or record.get('schema_version') != 1 or
             record.get('status') != 'passed' or
             record.get('scope') != 'authentic-crash-child-three-language-default-cancel' or
@@ -1607,7 +1716,7 @@ def verify_valid_active_recovery(root, manifest, record):
                 notice_bounds['y'] + notice_bounds['height']):
             raise ValueError('Valid-active default Cancel bounds are clipped or invalid.')
         capture = row.get('notice_capture')
-        checked_language_capture(root, capture, language + '-valid-active-recovery.png')
+        checked_language_capture(root, capture, language + '-valid-active-recovery.png', reader)
         capture_bytes += capture['bytes']
         verify_flow_foreground_observation(
             row.get('notice_capture_foreground'),
@@ -1807,7 +1916,7 @@ def verify_language_process_jobs(checks, process_jobs):
             raise ValueError('Language process is not bound to a clean, closed Job.')
 
 
-def verify_language_checks(root, manifest, checks, baseline_flow, process_jobs):
+def verify_language_checks(root, manifest, checks, baseline_flow, process_jobs, reader=None):
     if (not isinstance(checks, dict) or checks.get('schema_version') != 1 or
             checks.get('status') != 'passed' or
             checks.get('scope') != 'source-built-three-language-native-menu' or
@@ -1842,7 +1951,7 @@ def verify_language_checks(root, manifest, checks, baseline_flow, process_jobs):
     if not isinstance(selections, list) or len(selections) != len(locales):
         raise ValueError('Language startup and menu selection inventory is incomplete.')
     checked_language_capture(root, baseline_flow.get('prefix_prompt_capture'),
-                             'ko-prefix-prompt.png')
+                             'ko-prefix-prompt.png', reader)
     capture_bytes = baseline_flow['prefix_prompt_capture']['bytes']
     for index, (row, (language, before, after, menu_label, system_label, rail_name)) in enumerate(zip(selections, locales)):
         if not isinstance(row, dict) or row.get('language') != language:
@@ -1855,7 +1964,7 @@ def verify_language_checks(root, manifest, checks, baseline_flow, process_jobs):
             raise ValueError('Language startup process start identity is invalid.')
         if index < 3:
             capture = row.get('startup_capture')
-            checked_language_capture(root, capture, language + '-language-main.png')
+            checked_language_capture(root, capture, language + '-language-main.png', reader)
             capture_bytes += capture['bytes']
             verify_flow_foreground_observation(
                 row.get('startup_capture_foreground'),
@@ -1908,7 +2017,7 @@ def verify_language_checks(root, manifest, checks, baseline_flow, process_jobs):
                     blocked['journal_sha256'] != journal_before['sha256']):
                 raise ValueError('Blocked recovery journal differs from its owned corrupt fixture.')
             capture = blocked.get('notice_capture')
-            checked_language_capture(root, capture, language + '-blocked-recovery.png')
+            checked_language_capture(root, capture, language + '-blocked-recovery.png', reader)
             capture_bytes += capture['bytes']
             verify_flow_foreground_observation(
                 blocked.get('notice_capture_foreground'),
@@ -1983,8 +2092,10 @@ def verify_language_checks(root, manifest, checks, baseline_flow, process_jobs):
                      ('process_start_time_utc_ticks', 'process_start_time_utc_ticks')))):
             raise ValueError('Language file flow is not bound to its startup process and window.')
         verify_gui_flow(root, manifest, flow, screenshot_prefix=language + '-',
-                        language=language, require_occupied=True)
+                        language=language, require_occupied=True, reader=reader)
         capture_bytes += flow['prefix_prompt_capture']['bytes']
+        if reader is not None:
+            capture_bytes += sum(shot['bytes'] for shot in flow['screenshots'])
         checkpoints = verify_flow_checkpoints(flow)
         prelaunch = flow.get('prelaunch_checkpoints')
         if (not isinstance(prelaunch, list) or len(prelaunch) != 1 or
@@ -2013,7 +2124,7 @@ def verify_language_checks(root, manifest, checks, baseline_flow, process_jobs):
     if capture_bytes > 48 * 1024 * 1024:
         raise ValueError('Language capture inventory exceeds its total byte bound.')
     capture_bytes += verify_valid_active_recovery(root, manifest,
-                                                  checks.get('valid_active_recovery'))
+                                                  checks.get('valid_active_recovery'), reader)
     if capture_bytes > 48 * 1024 * 1024:
         raise ValueError('Language capture inventory exceeds its total byte bound.')
     verify_language_process_jobs(checks, process_jobs)
@@ -2053,7 +2164,7 @@ def verify_current_anchor_from_bundle(root, manifest, transport):
 
 
 def verify_result(root, manifest, result, expected_transport_kind=None, expected_vm_id=None,
-                  *, profile_id=V1_PROFILE_ID, profile_sha256=None):
+                  *, profile_id=V1_PROFILE_ID, profile_sha256=None, reader=None):
     if type(manifest.get('schema_version')) is not int or manifest['schema_version'] not in (1, 2):
         raise ValueError('VM bundle schema version is invalid.')
     candidate = manifest['schema_version'] == 2
@@ -2095,26 +2206,22 @@ def verify_result(root, manifest, result, expected_transport_kind=None, expected
                     record['bytes'] > TEST_OUTPUT_CHANNEL_MAXIMUM_BYTES or
                     output_bytes > TEST_OUTPUT_AGGREGATE_MAXIMUM_BYTES - record['bytes']):
                 raise ValueError('VM test output exceeds its size bound.')
-            artifact = root / leaf(record['file'])
-            if artifact.is_symlink() or not artifact.is_file():
-                raise ValueError('VM test output was not collected as an ordinary file.')
-            if artifact.stat().st_size != record['bytes']:
-                raise ValueError('VM test output differs from its recorded byte count.')
-            checked_artifact(root, record)
+            data = evidence_bytes(root, record, TEST_OUTPUT_CHANNEL_MAXIMUM_BYTES, length_required=True)
+            if channel == 'stdout':
+                stdout = data
             output_bytes += record['bytes']
-        output = (root / row['stdout']['file']).read_bytes().decode(
-            'utf-8-sig', errors='replace')
-        summaries = re.findall(r'^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; \d+ measured; (\d+) filtered out;', output, re.MULTILINE)
         counts = [row.get(key) for key in ('passed', 'failed', 'ignored')]
-        if summaries:
-            summary = summaries[-1]
+        summary = libtest_summary(stdout, expected[row['file']], row, reader)
+        if summary is not None:
             if summary[0] != 'ok':
                 passed = False
             if counts != [int(n) for n in summary[1:4]] or int(summary[4]) != 0:
                 raise ValueError('VM test counts differ from the actual libtest output, or tests were filtered.')
         elif row.get('status') == 'passed':
             raise ValueError('A passing VM test binary has no libtest summary.')
-        if row.get('status') != 'passed' or row.get('exit_code') != 0 or any(type(n) is not int or n < 0 for n in counts) or row.get('failed') != 0:
+        if (row.get('status') != 'passed' or type(row.get('exit_code')) is not int or
+                row['exit_code'] != 0 or any(type(n) is not int or n < 0 for n in counts) or
+                row.get('failed') != 0):
             passed = False
         if type(row.get('passed')) is int:
             total += row['passed']
@@ -2130,17 +2237,20 @@ def verify_result(root, manifest, result, expected_transport_kind=None, expected
     else:
         if gui.get('scope') != 'launch-window-screenshot-normal-close':
             raise ValueError('VM GUI smoke scope is invalid.')
-        screenshot = checked_artifact(root, gui['screenshot'])
-        with screenshot.open('rb') as stream:
-            if stream.read(8) != b'\x89PNG\r\n\x1a\n':
-                raise ValueError('GUI screenshot is not a PNG.')
+        if reader is not None:
+            native_capture(reader, root, gui['screenshot'], language=False)
+        else:
+            screenshot = checked_artifact(root, gui['screenshot'])
+            with screenshot.open('rb') as stream:
+                if stream.read(8) != b'\x89PNG\r\n\x1a\n':
+                    raise ValueError('GUI screenshot is not a PNG.')
         if not verify_gui_flow(root, manifest, gui.get('flow', {}), candidate, gui,
-                               require_occupied=not candidate):
+                               require_occupied=not candidate, reader=reader):
             passed = False
         if not candidate:
             verify_picker_checks(gui.get('dialog_picker_checks'), gui)
             verify_language_checks(root, manifest, gui.get('language_checks'), gui['flow'],
-                                   result.get('process_job_cleanup'))
+                                   result.get('process_job_cleanup'), reader)
         if candidate:
             if type(gui.get('exit_code')) is not int or gui['exit_code'] != 0:
                 raise ValueError('VM candidate GUI process exit code is invalid.')
@@ -3857,6 +3967,14 @@ def main(repo, argv=None, tooling=None):
               str(observed['passed']) + ' passed; ' + str(observed['failed']) + ' failed',
               flush=True)
         return 0 if transport_ok and observed['status'] == 'passed' else 1
+    native = args.task_kind == 'core' and not args.candidate_mode
+    if native and (tooling is None or tooling.mode != 'checkout'):
+        raise ValueError('Native VM evidence requires the verified source checkout.')
+    with native_evidence_reader(repo) if native else nullcontext() as reader:
+        return run_bundle(repo, args, tooling, reader)
+
+
+def run_bundle(repo, args, tooling, reader):
     root, defaults, pwsh = prepare_transport(repo, args)
     manifest = (build_candidate_bundle(repo, root, args, tooling) if args.candidate_mode
                 else build_bundle(repo, root, tooling,
@@ -3882,7 +4000,7 @@ def main(repo, argv=None, tooling=None):
             raise RuntimeError('The VM did not return a test result. Inspect the external transport result/logs.')
         result = read_json_strict(
             result_path, maximum_bytes=CORE_RESULT_MAXIMUM_BYTES)
-        verified = verify_result(root, manifest, result, transport_kind, args.expected_vm_id,
+        verified = verify_result(root, manifest, result, transport_kind, args.expected_vm_id, reader=reader,
                                  profile_id=args.acceptance_profile_id,
                                  profile_sha256=getattr(args, 'acceptance_profile_sha256', None))
         total = sum(row.get('passed') or 0 for row in result['tests'])
