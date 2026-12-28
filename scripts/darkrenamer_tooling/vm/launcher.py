@@ -901,7 +901,8 @@ def managed_desktop(args, evidence_root=None, *, capture_closure=False, host=Non
 
 def run_managed_controller(root, args, command_for_desktop, *, output, cwd,
                            suite_timeout=CONTROLLER_SUITE_TIMEOUT_SECONDS,
-                           stdout=None, stderr=None, capture_desktop_closure=False, desktop_host=None):
+                           stdout=None, stderr=None, capture_desktop_closure=False, desktop_host=None,
+                           poll_fds=()):
     """Run one exact controller through managed closure and failure preservation."""
     receipt_path = output / 'owned-cleanup-strict-failure-preservation.json'
     command = None
@@ -942,6 +943,8 @@ def run_managed_controller(root, args, command_for_desktop, *, output, cwd,
                 environment['DR_VM_OWNED_CLEANUP_HANDSHAKE'] = json.dumps(handshake, separators=(',', ':'))
             streams = {key: value for key, value in (('stdout', stdout), ('stderr', stderr))
                        if value is not None}
+            if poll_fds:
+                streams['pass_fds'] = poll_fds
             process = subprocess.Popen(command, cwd=cwd, text=True, env=environment, **streams)
             deadline = (time.monotonic() + suite_timeout +
                         CONTROLLER_CLEANUP_ALLOWANCE_SECONDS)
@@ -1016,6 +1019,33 @@ def run_managed_controller(root, args, command_for_desktop, *, output, cwd,
         raise
 
 
+@contextmanager
+def native_poll_channel(host):
+    """Lend only the policy pipes to the controller. Never retry a guest task."""
+    with subprocess.Popen([str(host), 'poll-core'], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, env={}) as policy:
+        try:
+            yield policy.stdout.fileno(), policy.stdin.fileno()
+            policy.stdin.close()
+            if policy.wait(timeout=5) != 0:
+                raise RuntimeError('Native task controller did not authorize collection.')
+        finally:
+            if policy.poll() is None:
+                policy.kill()
+                policy.wait()
+
+
+def ssh_core_invocation(host, args, pwsh, lease, pipes):
+    profile = ''
+    if args.acceptance_profile_id == V2_PROFILE_ID:
+        profile = args.acceptance_profile_sha256
+        if not profile:
+            raise ValueError('V2 controller invocation lacks the frozen profile digest.')
+    return [str(host), 'ssh-core', str(pwsh), args.ssh_host, str(args.test_timeout_seconds),
+            args.expected_bundle_manifest_sha256, profile, lease['expectedGuestSid'],
+            str(args.expected_vm_id or ''), *map(str, pipes)]
+
+
 def run_controller(root, args, defaults=None, pwsh=None, *, desktop_host=None):
     output = root if args.task_kind == 'core' else root / 'observer-output'
     suite_timeout = (args.test_timeout_seconds if (getattr(args, 'profile_refresh_stages', False) or
@@ -1024,15 +1054,20 @@ def run_controller(root, args, defaults=None, pwsh=None, *, desktop_host=None):
                             getattr(args, 'focused_refresh_tests', False) or
                             getattr(args, 'virtual_execution_count', None) is not None)
                      else CONTROLLER_SUITE_TIMEOUT_SECONDS)
-    completed, desktop = run_managed_controller(
-        root, args,
-        lambda lease: controller_invocation(
-            root, args, defaults, pwsh, lease['expectedGuestSid'] if lease else None),
-        output=output, cwd=root if args.ssh_host else Path('/mnt/c'),
-        suite_timeout=suite_timeout, desktop_host=desktop_host,
-    )
-    if completed.returncode:
-        raise subprocess.CalledProcessError(completed.returncode, completed.args)
+    native = desktop_host is not None and args.ssh_host
+    with native_poll_channel(desktop_host) if native else nullcontext(()) as pipes:
+        def command(lease):
+            if native:
+                return ssh_core_invocation(desktop_host, args, pwsh, lease, pipes)
+            return controller_invocation(
+                root, args, defaults, pwsh, lease['expectedGuestSid'] if lease else None)
+
+        completed, desktop = run_managed_controller(
+            root, args, command, output=output, cwd=root if args.ssh_host else Path('/mnt/c'),
+            suite_timeout=suite_timeout, desktop_host=desktop_host, poll_fds=pipes,
+        )
+        if completed.returncode:
+            raise subprocess.CalledProcessError(completed.returncode, completed.args)
     if (desktop and args.task_kind == 'core' and
             not getattr(args, 'profile_refresh_stages', False) and
             not getattr(args, 'profile_runtime_model', False) and
@@ -1112,7 +1147,7 @@ def ordinary_snapshot(path, limit, label, *, expected=None):
 
 
 WINDOWS_HOST_SOURCES = {
-    'windows_host.rs': '5cca23a7f925a036ea8ccdfde6004468ac0902bd58d742ab812d2f3f5c2dbe29',
+    'windows_host.rs': '0a62daf30337bc7674de41145968f10a4a3bf4e4a149ab43d5809fba0151eac1',
 }
 
 

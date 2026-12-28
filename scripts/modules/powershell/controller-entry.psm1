@@ -1615,6 +1615,8 @@ function Invoke-DrWindowsVmController {
     [Parameter(Mandatory = $true, ParameterSetName = 'Ssh')]
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z')]
     [string] $SshHost,
+    [Parameter(ParameterSetName = 'Ssh')][ValidateRange(3, 2147483647)][int] $NativePollRead,
+    [Parameter(ParameterSetName = 'Ssh')][ValidateRange(3, 2147483647)][int] $NativePollWrite,
     [ValidatePattern('^S-1-5-21-(\d+-){2}\d+-\d+$')][string] $ExpectedDesktopSid,
     [ValidateRange(10, 1800)][int] $TestTimeoutSeconds = 300,
     [ValidateRange(60, 14400)][int] $SuiteTimeoutSeconds = 2400,
@@ -1831,11 +1833,20 @@ $transportOutputRoot = if ($acceptance) {
 $mutex = $null
 $mutexHeld = $false
 $toolingTransfer = $null
+$pollReader = $null
+$pollWriter = $null
 $originalTransportFrozen = $false
 $cleanupResult = $null
 
 
 try {
+    $nativePoll = $NativePollRead -or $NativePollWrite
+    if ($nativePoll -and (-not $NativePollRead -or -not $NativePollWrite -or
+        $NativePollRead -eq $NativePollWrite -or $TaskKind -cne 'core' -or
+        $refreshProfile -or $runtimeModel -or $focusedTests -or $virtualExecution -or
+        -not $ExpectedDesktopSid -or [Environment]::OSVersion.Platform -ne 'Unix')) {
+        throw 'Invalid native task channel.'
+    }
     Assert-PathWithoutReparse $BundleRoot
     $bundleManifestPath = Join-Path $BundleRoot 'bundle.json'
     if (-not [string]::IsNullOrEmpty($ExpectedBundleManifestSha256) -and
@@ -1845,6 +1856,7 @@ try {
     }
     $manifest = Get-Content -LiteralPath $bundleManifestPath -Raw | ConvertFrom-Json
     $candidateLane = $manifest.schema_version -eq 2 -and $manifest.lane -ceq 'candidate-gui-only'
+    if ($nativePoll -and $candidateLane) { throw 'Candidate mode cannot use native task control.' }
     if ($candidateLane) {
         if ($virtualExecution) { throw 'Virtual execution does not accept release candidates.' }
         if ($manifest.product.source_sha -cnotmatch '^[0-9a-f]{40}$' -or
@@ -2063,6 +2075,11 @@ try {
         $transport.vm_id = $vm.Id.ToString()
     }
     else {
+        if ($nativePoll) {
+            $reader = Open-NativeTaskPipe $NativePollRead In
+            $pollReader = [IO.StreamReader]::new($reader, [Text.Encoding]::ASCII)
+            $pollWriter = Open-NativeTaskPipe $NativePollWrite Out
+        }
         $session = New-SshControllerSession -HostAlias $SshHost
     }
     $endpoint = Invoke-Command -Session $session -ScriptBlock {
@@ -5850,6 +5867,13 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
         }
         $progress = [string]$state.status + ':' + $state.count
         if ($progress -ne $lastProgress) { Write-Host ('VM tests: ' + $progress); $lastProgress = $progress }
+        if ($nativePoll) {
+            $decision = Get-NativeTaskDecision $pollState $registeredLastRunTimeTicks $pollWriter $pollReader
+            if ($decision -ceq 'wait') { continue }
+            if ($decision -cne 'collect' -or -not $pollState.terminal) { throw 'Invalid native collection decision.' }
+            Write-Host 'Native task controller authorized collection.'
+            break
+        }
         if ($pollState.terminal) {
             if ($pollState.result_status -notin @('passed','failed')) {
                 if ($pollState.task_result -ne 0) {
@@ -5864,7 +5888,8 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
         }
         if ($state.status -eq 'Ready' -and $state.task_result -ne 0) { throw ('Guest test task failed before producing results: ' + $state.task_result) }
     } while ((Get-Date) -lt $deadline)
-    if ($state.status -notin @('passed','failed')) { throw 'VM test suite timed out.' }
+    if (-not $pollState.terminal -or ($nativePoll -and $decision -cne 'collect') -or
+        $state.status -notin @('passed','failed')) { throw 'VM test suite timed out.' }
     $trustedOutputRoot = Join-GuestWindowsPath -Root $trustedTaskRoot -Leaf 'out'
     $guestResultPath = Join-GuestWindowsPath -Root $trustedOutputRoot -Leaf 'core-result.json'
     $guestResultBytes = Invoke-Command -Session $session -ArgumentList $guestResultPath -ScriptBlock {
@@ -6101,6 +6126,11 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
     $transport.error = 'VM transport failed; inspect transport-error.txt.'
     $_ | Out-String | Set-Content -LiteralPath (Join-Path $transportOutputRoot 'transport-error.txt') -Encoding UTF8
 } finally {
+    foreach ($pipe in @($pollReader, $pollWriter)) {
+        if ($null -ne $pipe) {
+            try { $pipe.Dispose() } catch { $transport.status = 'failed' }
+        }
+    }
     $toolingCleanupError = Remove-ControllerToolingTransferStage -Transfer $toolingTransfer
     if ($null -ne $toolingCleanupError) {
         $transport.status = 'failed'

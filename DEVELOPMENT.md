@@ -1074,6 +1074,16 @@ lease, records cleanup and coordinates the failure-preservation handshake.
 There is no second launch on error. The host controller and evidence reader
 are separate programs and neither is copied to the guest.
 
+For managed SSH core runs the same binary builds the fixed PowerShell 7
+argument vector and replaces itself with the verified host executable.
+A second instance reads normalized task samples over private pipes. It
+authorizes collection only after a fresh Ready result. A failed test report
+can be collected for diagnosis. Missing results, contradictory success,
+channel loss and malformed replies fail the run. The launcher checks the
+policy process exit and reaps it even when the session fails. PowerShell
+still owns remoting, task registration and sampling, bounded file transfer,
+and guest cleanup. PowerShell Direct retains its existing task decisions.
+
 The private Windows helper still owns local credentials and the RDP client.
 Existing-desktop runs skip RDP control. Candidate, GUI and focused diagnostic
 paths keep their original host prerequisites and helper interface.

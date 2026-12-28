@@ -1,4 +1,4 @@
-//! WSL entry point for the two operations of the locally provisioned RDP helper.
+//! WSL entry point for RDP, native SSH dispatch and core task decisions.
 //! Never run this on the guest or accept PowerShell code as input.
 #![forbid(unsafe_code)]
 
@@ -39,15 +39,7 @@ fn script(args: &[String]) -> Result<String, &'static str> {
     let options = match (action.as_str(), rest) {
         ("start", [kind, name, scale, geometry @ ..]) => {
             let selector = match kind.as_str() {
-                "ssh"
-                    if (1..=128).contains(&name.len())
-                        && name.as_bytes()[0].is_ascii_alphanumeric()
-                        && name
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) =>
-                {
-                    "-ExpectedSshHost"
-                }
+                "ssh" if ssh_alias(name) => "-ExpectedSshHost",
                 "vm" if !name.is_empty() => "-ExpectedVmName",
                 _ => return Err("Invalid desktop selector."),
             };
@@ -89,7 +81,167 @@ fn script(args: &[String]) -> Result<String, &'static str> {
     Ok(format!("{PRELUDE}& {helper} -Action {options}"))
 }
 
+fn ssh_alias(s: &str) -> bool {
+    (1..=128).contains(&s.len())
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+fn digest(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f'))
+}
+
+// Only the standard source-built SSH core suite uses this entry point.
+// No command text, diagnostic selector or extra pwsh arguments are accepted.
+fn ssh_core(args: &[String]) -> Result<Command, &'static str> {
+    let [
+        pwsh,
+        alias,
+        timeout,
+        manifest,
+        profile,
+        sid,
+        vm,
+        read,
+        write,
+    ] = args
+    else {
+        return Err("Invalid SSH core argument count.");
+    };
+    let timeout = timeout
+        .parse::<u16>()
+        .map_err(|_| "Invalid test timeout.")?;
+    let fd = |s: &str| s.parse::<i32>().ok().filter(|v| *v >= 3);
+    let (Some(read), Some(write)) = (fd(read), fd(write)) else {
+        return Err("Invalid task poll pipes.");
+    };
+    let parts: Vec<_> = sid.split('-').collect();
+    if !std::path::Path::new(pwsh).is_absolute()
+        || !ssh_alias(alias)
+        || !(10..=1800).contains(&timeout)
+        || !digest(manifest)
+        || (!profile.is_empty() && !digest(profile))
+        || read == write
+        || parts.len() != 8
+        || parts[..4] != ["S", "1", "5", "21"]
+        || !parts[4..]
+            .iter()
+            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err("Invalid SSH core binding.");
+    }
+    if !vm.is_empty()
+        && (vm.len() != 36
+            || !vm.bytes().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_hexdigit()
+                }
+            })
+            || vm == "00000000-0000-0000-0000-000000000000")
+    {
+        return Err("Invalid VM identity.");
+    }
+    let root = std::env::current_dir().map_err(|_| "Cannot resolve the native bundle.")?;
+    let mut cmd = Command::new(pwsh);
+    cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"])
+        .arg(root.join("run-windows-vm-tests.ps1"))
+        .arg("-BundleRoot")
+        .arg(&root)
+        .args([
+            "-SshHost",
+            alias,
+            "-TestTimeoutSeconds",
+            &timeout.to_string(),
+            "-ExpectedBundleManifestSha256",
+            manifest,
+            "-TaskKind",
+            "core",
+        ]);
+    if !profile.is_empty() {
+        cmd.args([
+            "-AcceptanceProfileId",
+            "vm-automated-v2-owned-resources",
+            "-AcceptanceProfileSha256",
+            profile,
+        ]);
+    }
+    cmd.args(["-ExpectedDesktopSid", sid]);
+    if !vm.is_empty() {
+        cmd.args(["-ExpectedGuestVmId", vm]);
+    }
+    cmd.args([
+        "-NativePollRead",
+        &read.to_string(),
+        "-NativePollWrite",
+        &write.to_string(),
+    ]);
+    Ok(cmd)
+}
+
+fn decision(line: &str) -> Option<&'static str> {
+    let mut fields = line.split_ascii_whitespace();
+    let state = fields.next()?;
+    let registered = fields.next()?.parse::<i64>().ok()?;
+    let observed = fields.next()?.parse::<i64>().ok()?;
+    let result = fields.next()?.parse::<u32>().ok()?;
+    let status = fields.next()?;
+    if registered < 0
+        || observed < 0
+        || fields.next().is_some()
+        || !matches!(state, "ready" | "ready-insensitive" | "other")
+        || !matches!(status, "passed" | "failed" | "absent")
+    {
+        return None;
+    }
+    Some(if state == "other" {
+        "wait"
+    } else if state != "ready" || observed <= registered {
+        if result == 0 { "wait" } else { "early" }
+    } else {
+        match (status, result) {
+            ("absent", 0) => "missing",
+            ("absent", _) => "early",
+            ("passed", 1..) => "nonzero",
+            _ => "collect",
+        }
+    })
+}
+
+fn poll_core() -> ExitCode {
+    use std::io::{self, BufRead, Read, Write};
+    let mut input = io::stdin().lock();
+    let mut text = String::new();
+    loop {
+        text.clear();
+        if input.by_ref().take(128).read_line(&mut text).is_err() || !text.ends_with('\n') {
+            return ExitCode::FAILURE;
+        }
+        let Some(verdict) = decision(&text) else {
+            return ExitCode::FAILURE;
+        };
+        println!("{verdict}");
+        if io::stdout().flush().is_err() {
+            return ExitCode::FAILURE;
+        }
+        if verdict != "wait" {
+            return if verdict == "collect" {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
+    }
+}
+
 fn command(args: &[String]) -> Result<Command, &'static str> {
+    if let [mode, rest @ ..] = args
+        && mode == "ssh-core"
+    {
+        return ssh_core(rest);
+    }
     let mut cmd = Command::new(POWERSHELL);
     cmd.current_dir("/mnt/c")
         .args([
@@ -107,11 +259,14 @@ fn command(args: &[String]) -> Result<Command, &'static str> {
 
 fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args == ["poll-core"] {
+        return poll_core();
+    }
     match command(&args) {
         Ok(mut cmd) => {
             // Keep the caller's exact PID, pipe and timeout ownership across WSL interop.
             use std::os::unix::process::CommandExt;
-            eprintln!("Could not run Windows desktop helper: {}", cmd.exec());
+            eprintln!("Could not run host controller: {}", cmd.exec());
             ExitCode::FAILURE
         }
         Err(reason) => {
@@ -127,6 +282,101 @@ mod tests {
 
     fn plan(input: &[&str]) -> Result<String, &'static str> {
         script(&input.iter().map(|v| v.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn only_a_fresh_ready_task_can_be_collected() {
+        for (line, verdict) in [
+            ("other 1 2 1 passed", "wait"),
+            ("ready-insensitive 1 2 1 failed", "early"),
+            ("ready 1 0 0 passed", "wait"),
+            ("ready 1 1 0 failed", "wait"),
+            ("ready 1 1 4294967295 absent", "early"),
+            ("ready 1 2 0 absent", "missing"),
+            ("ready 1 2 1 absent", "early"),
+            ("ready 1 2 1 passed", "nonzero"),
+            ("ready 1 2 0 passed", "collect"),
+            ("ready 1 2 4294967295 failed", "collect"),
+        ] {
+            assert_eq!(decision(line), Some(verdict), "{line}");
+        }
+        for line in [
+            "other -1 0 0 passed",
+            "ready 0 -1 0 passed",
+            "ready 0 1 4294967296 failed",
+            "ready 0 1 -1 passed",
+            "ready 0 1 0 passed extra",
+            "other 0 1 0",
+            "forged 1 2 0 passed",
+            "ready 1 2 0 bogus",
+        ] {
+            assert_eq!(decision(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn ssh_dispatch_binds_the_fixed_core_script() {
+        let hash = "b".repeat(64);
+        let args = [
+            "/usr/bin/pwsh",
+            "vm",
+            "300",
+            &hash,
+            &hash,
+            "S-1-5-21-1-2-3-1001",
+            "10000000-0000-0000-0000-000000000000",
+            "3",
+            "4",
+        ]
+        .map(String::from);
+        let cmd = ssh_core(&args).unwrap();
+        let root = std::env::current_dir().unwrap();
+        assert_eq!(cmd.get_program(), "/usr/bin/pwsh");
+        assert!(cmd.get_args().eq([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-File",
+            root.join("run-windows-vm-tests.ps1").to_str().unwrap(),
+            "-BundleRoot",
+            root.to_str().unwrap(),
+            "-SshHost",
+            "vm",
+            "-TestTimeoutSeconds",
+            "300",
+            "-ExpectedBundleManifestSha256",
+            &hash,
+            "-TaskKind",
+            "core",
+            "-AcceptanceProfileId",
+            "vm-automated-v2-owned-resources",
+            "-AcceptanceProfileSha256",
+            &hash,
+            "-ExpectedDesktopSid",
+            &args[5],
+            "-ExpectedGuestVmId",
+            &args[6],
+            "-NativePollRead",
+            "3",
+            "-NativePollWrite",
+            "4"
+        ]));
+        for (index, value) in [
+            (0, "pwsh"),
+            (1, "-File"),
+            (2, "9"),
+            (3, ""),
+            (4, "abc"),
+            (5, "S-1-5"),
+            (6, "00000000-0000-0000-0000-000000000000"),
+            (7, "2"),
+            (8, "3"),
+        ] {
+            let mut bad = args.clone();
+            bad[index] = value.to_owned();
+            assert!(ssh_core(&bad).is_err());
+        }
+        assert!(ssh_core(&args[..8]).is_err());
     }
 
     #[test]
