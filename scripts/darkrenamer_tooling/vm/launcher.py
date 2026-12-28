@@ -218,7 +218,11 @@ def validate_candidate_provenance_json(handoff_path, run_path, artifact_path, ar
 
 
 def psquote(value):
-    return "'" + str(value).replace("'", "''") + "'"
+    text = str(value).replace("'", "''")
+    if re.search(r'[‘’‚‛]', text):
+        text = re.sub(r'[‘’‚‛]', lambda m: "' + [char]" + str(ord(m[0])) + " + '", text)
+        return "('" + text + "')"
+    return "'" + text + "'"
 
 
 def windows_host_command(script, capture=True, timeout=120):
@@ -791,29 +795,49 @@ def write_desktop_helper_response(root, leaf, raw):
         os.fsync(stream.fileno())
 
 
+def desktop_start(args, host, helper):
+    if host is not None:
+        selector = ['ssh', args.ssh_host] if args.ssh_host else ['vm', args.vm_name]
+        geometry = ([] if args.desktop_width is None else
+                    [str(args.desktop_width), str(args.desktop_height)])
+        return run_desktop_host(host, 'start', helper, *selector,
+                                str(args.desktop_scale), *geometry)
+    selector = (' -ExpectedSshHost ' + psquote(args.ssh_host) if args.ssh_host else
+                ' -ExpectedVmName ' + psquote(args.vm_name))
+    geometry = ('' if args.desktop_width is None else
+                ' -DesktopWidth ' + str(args.desktop_width)
+                + ' -DesktopHeight ' + str(args.desktop_height))
+    return windows_host_command(
+        '& ' + desktop_helper_expression(helper) + ' -Action Start' + selector + ' -ScalePercent '
+        + str(args.desktop_scale) + geometry)
+
+
+def desktop_helper_expression(helper):
+    return psquote(helper) if helper else (
+        '(Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) '
+        '"DarkReNamerVmTools\\rdp\\desktop-session.ps1")')
+
+
+def run_desktop_host(host, action, helper, *values):
+    # The WSL executable replaces itself with Windows PowerShell, preserving
+    # the timeout owner and the helper's original output and error channels.
+    return subprocess.run([str(host), action, helper or '', *values], cwd='/mnt/c',
+                          text=True, check=True, stdout=subprocess.PIPE, timeout=120).stdout
+
+
 @contextmanager
-def managed_desktop(args, evidence_root=None, *, capture_closure=False):
+def managed_desktop(args, evidence_root=None, *, capture_closure=False, host=None):
     if args.desktop_mode == 'existing':
         yield None
         return
     if not POWERSHELL.is_file():
         raise RuntimeError('Managed RDP requires WSL Windows interop and a configured desktop helper; use --desktop-mode existing for a separately prepared desktop.')
-    helper = psquote(args.desktop_helper) if args.desktop_helper else (
-        '(Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) '
-        '"DarkReNamerVmTools\\rdp\\desktop-session.ps1")')
-    selector = (' -ExpectedSshHost ' + psquote(args.ssh_host) if args.ssh_host else
-                ' -ExpectedVmName ' + psquote(args.vm_name))
-    # Start owns cleanup until it returns a valid lease; the helper bounds an
-    # abandoned child independently of this Python process.
-    geometry = ('' if args.desktop_width is None else
-                ' -DesktopWidth ' + str(args.desktop_width)
-                + ' -DesktopHeight ' + str(args.desktop_height))
     lease_document_path = None if evidence_root is None else Path(evidence_root) / 'desktop-lease.json'
     if lease_document_path is not None and lease_document_path.exists():
         raise ValueError('Managed desktop lease evidence path already exists.')
-    start_raw = windows_host_command(
-        '& ' + helper + ' -Action Start' + selector + ' -ScalePercent '
-        + str(args.desktop_scale) + geometry)
+    # A failure to start must never retry through a different helper.
+    helper = args.desktop_helper
+    start_raw = desktop_start(args, host, helper)
     lease = json.loads(start_raw)
     if (not isinstance(lease, dict) or lease.get('status') != 'ready' or
             not isinstance(lease.get('leasePath'), str) or
@@ -821,10 +845,11 @@ def managed_desktop(args, evidence_root=None, *, capture_closure=False):
             not isinstance(lease.get('leaseId'), str) or
             not re.fullmatch(r'[a-f0-9]{32}', lease['leaseId'])):
         raise ValueError('Desktop helper returned an invalid lease; inspect its bounded session diagnostics.')
+    lease_path, lease_id = lease['leasePath'], lease['leaseId']
     lease_document = {
         'schema_version': 1,
         'mode': 'managed-rdp',
-        'lease_id': lease['leaseId'],
+        'lease_id': lease_id,
         'requested_scale': args.desktop_scale,
         'requested_width': args.desktop_width,
         'requested_height': args.desktop_height,
@@ -851,9 +876,12 @@ def managed_desktop(args, evidence_root=None, *, capture_closure=False):
         yield lease
     finally:
         try:
-            stop_raw = windows_host_command(
-                '& ' + helper + ' -Action Stop -LeasePath ' + psquote(lease['leasePath'])
-                + ' -LeaseId ' + psquote(lease['leaseId']))
+            if host is not None:
+                stop_raw = run_desktop_host(host, 'stop', helper, lease_path, lease_id)
+            else:
+                stop_raw = windows_host_command(
+                    '& ' + desktop_helper_expression(helper) + ' -Action Stop -LeasePath '
+                    + psquote(lease_path) + ' -LeaseId ' + psquote(lease_id))
             stopped = json.loads(stop_raw)
             if capture_closure:
                 write_desktop_helper_response(evidence_root, 'desktop-stop-response.json', stop_raw)
@@ -862,7 +890,7 @@ def managed_desktop(args, evidence_root=None, *, capture_closure=False):
             raise
         cleanup_observed = (isinstance(stopped, dict) and stopped.get('status') == 'stopped' and
                             (not capture_closure or
-                             (stopped.get('leaseId') == lease['leaseId'] and
+                             (stopped.get('leaseId') == lease_id and
                               stopped.get('lifecycleStatus') == 'closed')))
         lease_document['stop_status'] = 'stopped' if cleanup_observed else 'failed'
         lease_document['cleanup_observed'] = cleanup_observed
@@ -873,7 +901,7 @@ def managed_desktop(args, evidence_root=None, *, capture_closure=False):
 
 def run_managed_controller(root, args, command_for_desktop, *, output, cwd,
                            suite_timeout=CONTROLLER_SUITE_TIMEOUT_SECONDS,
-                           stdout=None, stderr=None, capture_desktop_closure=False):
+                           stdout=None, stderr=None, capture_desktop_closure=False, desktop_host=None):
     """Run one exact controller through managed closure and failure preservation."""
     receipt_path = output / 'owned-cleanup-strict-failure-preservation.json'
     command = None
@@ -895,9 +923,12 @@ def run_managed_controller(root, args, command_for_desktop, *, output, cwd,
             raise RuntimeError('The exact VM controller exceeded its bounded cleanup wait.') from error
 
     try:
-        desktop_scope = (managed_desktop(args, root, capture_closure=True)
-                         if capture_desktop_closure else managed_desktop(args, root))
-        with desktop_scope as desktop:
+        options = {}
+        if capture_desktop_closure:
+            options['capture_closure'] = True
+        if desktop_host is not None:
+            options['host'] = desktop_host
+        with managed_desktop(args, root, **options) as desktop:
             command = command_for_desktop(desktop)
             environment = (host_tools.child_environment() if args.ssh_host
                            else os.environ.copy())
@@ -985,7 +1016,7 @@ def run_managed_controller(root, args, command_for_desktop, *, output, cwd,
         raise
 
 
-def run_controller(root, args, defaults=None, pwsh=None):
+def run_controller(root, args, defaults=None, pwsh=None, *, desktop_host=None):
     output = root if args.task_kind == 'core' else root / 'observer-output'
     suite_timeout = (args.test_timeout_seconds if (getattr(args, 'profile_refresh_stages', False) or
                             getattr(args, 'profile_runtime_model', False) or
@@ -998,7 +1029,7 @@ def run_controller(root, args, defaults=None, pwsh=None):
         lambda lease: controller_invocation(
             root, args, defaults, pwsh, lease['expectedGuestSid'] if lease else None),
         output=output, cwd=root if args.ssh_host else Path('/mnt/c'),
-        suite_timeout=suite_timeout,
+        suite_timeout=suite_timeout, desktop_host=desktop_host,
     )
     if completed.returncode:
         raise subprocess.CalledProcessError(completed.returncode, completed.args)
@@ -1050,7 +1081,7 @@ def checked_artifact(root, record):
     return path
 
 
-# These two sources execute only on the trusted build host. The authenticated
+# These sources execute only on the trusted build host. The authenticated
 # launcher binds their exact bytes independently of the guest bundle.
 NATIVE_READER_SOURCES = {
     'native_evidence.rs': '2a194ddc90be47fd863b3dee26dbadd63687485a6baaf2c60c218f64e0ea7a7b',
@@ -1080,21 +1111,34 @@ def ordinary_snapshot(path, limit, label, *, expected=None):
     return data
 
 
-@contextmanager
+WINDOWS_HOST_SOURCES = {
+    'windows_host.rs': '5cca23a7f925a036ea8ccdfde6004468ac0902bd58d742ab812d2f3f5c2dbe29',
+}
+
+
 def native_evidence_reader(repo):
+    return compiled_host_tool(repo, NATIVE_READER_SOURCES, 'native_evidence.rs', 'Native evidence verifier')
+
+
+def desktop_host_tool(repo):
+    return compiled_host_tool(repo, WINDOWS_HOST_SOURCES, 'windows_host.rs', 'Windows desktop controller')
+
+
+@contextmanager
+def compiled_host_tool(repo, sources, entry, label):
     with tempfile.TemporaryDirectory(prefix='darkrenamer-evidence-') as directory:
         private = Path(directory)
-        for name, digest in NATIVE_READER_SOURCES.items():
+        for name, digest in sources.items():
             source = Path(repo) / 'scripts' / name
-            data = ordinary_snapshot(source, 1024 * 1024, 'Native evidence source')
+            data = ordinary_snapshot(source, 1024 * 1024, label + ' source')
             if hashlib.sha256(data).hexdigest() != digest:
-                raise ValueError('Native evidence source digest mismatch: ' + name)
+                raise ValueError(label + ' source digest mismatch: ' + name)
             (private / name).write_bytes(data)
         binary = private / ('verify.exe' if os.name == 'nt' else 'verify')
         subprocess.run(['rustc', '--edition=2024', '-Dwarnings',
-                        str(private / 'native_evidence.rs'), '-o', str(binary)],
+                        str(private / entry), '-o', str(binary)],
                        cwd=repo, check=True, timeout=120)
-        print('Native evidence verifier: ' + sha256(binary), flush=True)
+        print(label + ': ' + sha256(binary), flush=True)
         yield binary
 
 
@@ -3970,11 +4014,13 @@ def main(repo, argv=None, tooling=None):
     native = args.task_kind == 'core' and not args.candidate_mode
     if native and (tooling is None or tooling.mode != 'checkout'):
         raise ValueError('Native VM evidence requires the verified source checkout.')
-    with native_evidence_reader(repo) if native else nullcontext() as reader:
-        return run_bundle(repo, args, tooling, reader)
+    managed = native and args.desktop_mode == 'rdp'
+    with (native_evidence_reader(repo) if native else nullcontext()) as reader, \
+            (desktop_host_tool(repo) if managed else nullcontext()) as desktop_host:
+        return run_bundle(repo, args, tooling, reader, desktop_host)
 
 
-def run_bundle(repo, args, tooling, reader):
+def run_bundle(repo, args, tooling, reader, desktop_host):
     root, defaults, pwsh = prepare_transport(repo, args)
     manifest = (build_candidate_bundle(repo, root, args, tooling) if args.candidate_mode
                 else build_bundle(repo, root, tooling,
@@ -3990,7 +4036,7 @@ def run_bundle(repo, args, tooling, reader):
     print('Evidence: ' + str(root), flush=True)
     transport_ok = True
     try:
-        run_controller(root, args, defaults, pwsh)
+        run_controller(root, args, defaults, pwsh, desktop_host=desktop_host)
     except subprocess.CalledProcessError:
         transport_ok = False
     transport_kind = 'ssh' if args.ssh_host else 'powershell_direct'

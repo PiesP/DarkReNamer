@@ -1065,6 +1065,23 @@ flow screenshots keep the ordinary 128 MiB collection limit. Structural
 checks do not establish pixel content or readability. Profiles that decode
 raster data retain their own independent decompression and pixel gates.
 
+For an ordinary source-built core run with managed RDP, the WSL launcher
+builds a separate [Rust host controller](scripts/windows_host.rs) from
+SHA-256-verified checkout bytes. The controller accepts typed start and stop
+requests and replaces itself with the fixed Windows PowerShell process.
+The launcher retains the original 120-second timeout, validates the returned
+lease, records cleanup and coordinates the failure-preservation handshake.
+There is no second launch on error. The host controller and evidence reader
+are separate programs and neither is copied to the guest.
+
+The private Windows helper still owns local credentials and the RDP client.
+Existing-desktop runs skip RDP control. Candidate, GUI and focused diagnostic
+paths keep their original host prerequisites and helper interface.
+After reviewing controller changes, update `WINDOWS_HOST_SOURCES` in the VM
+launcher and regenerate and check the tooling bundle. Run the registered
+`windows-vm-runner` suite and verify actual managed start and cleanup on
+the prepared VM.
+
 The default `--desktop-mode rdp` starts a managed RDP desktop before the SSH
 controller runs and disconnects its client after the controller finishes,
 including failures. It requires WSL Windows interop and a separately configured

@@ -3898,6 +3898,72 @@ class VmRunnerTests(unittest.TestCase):
                 'expectedGuestSid': 'S-1-5-21-1-2-3-1001', 'expectedDpi': 192,
                 'expectedDesktopWidth': 3840, 'expectedDesktopHeight': 2160}
 
+    def test_windows_host_compiler_requires_exact_input(self):
+        scripts = self.root / 'scripts'
+        scripts.mkdir(exist_ok=True)
+        (scripts / 'windows_host.rs').write_text('changed', encoding='utf-8')
+        with mock.patch.object(subprocess, 'run') as run:
+            with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+                with vm.desktop_host_tool(self.root):
+                    self.fail('modified desktop launcher ran')
+            run.assert_not_called()
+        tests = self.root / 'host-tests'
+        subprocess.run(['rustc', '--edition=2024', '-Dwarnings', '--test',
+                        str(SCRIPT_ROOT / 'windows_host.rs'), '-o', str(tests)],
+                       cwd=REPOSITORY_ROOT, check=True)
+        subprocess.run([str(tests)], check=True)
+
+    def test_native_rdp_uses_one_host_and_stops_on_controller_failure(self):
+        lease = self.desktop_lease()
+        helper = r"C:\VM Test's\desktop.ps1"
+        args = vm.parse_arguments(['--ssh-host', 'vm', '--desktop-helper', helper])
+        with mock.patch.object(vm.Path, 'is_file', return_value=True), \
+                mock.patch.object(vm, 'windows_host_command', side_effect=AssertionError), \
+                mock.patch.object(subprocess, 'run', side_effect=[
+                    subprocess.CompletedProcess([], 0, json.dumps(lease)),
+                    subprocess.CompletedProcess([], 0, '{"status":"stopped"}')]) as call:
+            with self.assertRaisesRegex(RuntimeError, 'controller failed'):
+                with vm.managed_desktop(args, self.root, host=Path('/private/host')) as active:
+                    args.desktop_helper = 'different'
+                    active.update(leaseId='f' * 32, leasePath=r'C:\other')
+                    raise RuntimeError('controller failed')
+            options = dict(cwd='/mnt/c', text=True, check=True, stdout=subprocess.PIPE, timeout=120)
+            self.assertEqual(call.call_args_list, [
+                mock.call(['/private/host', 'start', helper, 'ssh', 'vm', '200'], **options),
+                mock.call(['/private/host', 'stop', helper, lease['leasePath'], lease['leaseId']], **options),
+            ])
+            self.assertTrue(json.loads((self.root / 'desktop-lease.json').read_text())['cleanup_observed'])
+
+    def test_native_rdp_does_not_retry_failed_start_or_stop(self):
+        args = vm.parse_arguments(['--vm-name', 'VM', '--desktop-width', '800', '--desktop-height', '600'])
+        lease = dict(self.desktop_lease(), expectedDesktopWidth=800, expectedDesktopHeight=600)
+        for stage in ('start', 'stop'):
+            failure = subprocess.TimeoutExpired('helper', 120)
+            events = [failure] if stage == 'start' else [json.dumps(lease), failure]
+            root = self.root / stage
+            root.mkdir()
+            with self.subTest(stage=stage), mock.patch.object(vm.Path, 'is_file', return_value=True), \
+                    mock.patch.object(vm, 'windows_host_command', side_effect=AssertionError), \
+                    mock.patch.object(vm, 'run_desktop_host', side_effect=events) as calls:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    with vm.managed_desktop(args, root, host='host'):
+                        self.assertEqual(stage, 'stop')
+                self.assertEqual(calls.call_count, len(events))
+                self.assertEqual(calls.call_args_list[0].args,
+                                 ('host', 'start', None, 'vm', 'VM', '200', '800', '600'))
+                receipt = root / 'desktop-lease.json'
+                if stage == 'start':
+                    self.assertFalse(receipt.exists())
+                else:
+                    self.assertFalse(json.loads(receipt.read_text())['cleanup_observed'])
+
+    def test_host_literal_round_trip(self):
+        values = ["user's file", "사용자’s ‘VM’", "a‚b‛c", "literal $(text)"]
+        script = '@(' + ','.join(map(vm.psquote, values)) + ') | ConvertTo-Json -Compress'
+        actual = subprocess.check_output(
+            ['pwsh', '-NoProfile', '-NonInteractive', '-Command', script], text=True, timeout=20)
+        self.assertEqual(json.loads(actual), values)
+
     def test_managed_desktop_is_default_and_binds_transport_selector(self):
         for selector in (['--ssh-host', 'vm-alias'], ['--vm-name', 'VM']):
             args = vm.parse_arguments(selector)
