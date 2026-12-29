@@ -415,6 +415,25 @@ function Resolve-HighContrastRestoreDocument {
     }
     [pscustomobject]@{ path = $path; document = $document; expected = $expected }
 }
+function Get-HighContrastProfileFlags {
+    [Microsoft.Win32.Registry]::GetValue(
+        'HKEY_CURRENT_USER\Control Panel\Accessibility\HighContrast', 'Flags', $null)
+}
+function Assert-HighContrastProfileAgreement {
+    param([Parameter(Mandatory)][object] $Expected)
+
+    # A disconnected desktop can report the original palette and flags
+    # while the user's profile still enables High Contrast on reconnect.
+    # Only use an existing value to veto a contradictory native read.
+    $saved = Get-HighContrastProfileFlags
+    if ($null -eq $saved) { return }
+    $flags = [uint32]0
+    if ([string]$saved -cnotmatch '^[0-9]+$' -or
+        -not [uint32]::TryParse([string]$saved, [ref]$flags) -or
+        ($flags -band 1) -ne ($Expected.Flags -band 1)) {
+        throw 'High Contrast in the user profile disagrees with native restoration.'
+    }
+}
 function Invoke-HighContrastRescue {
     param(
         [Parameter(Mandatory)][object] $Verified,
@@ -455,6 +474,7 @@ function Invoke-HighContrastRescue {
             if (-not (Test-HighContrastSnapshotEqual -Expected $restore.expected -Actual $current)) {
                 throw 'High Contrast changed after restoration; the current desktop was preserved.'
             }
+            Assert-HighContrastProfileAgreement -Expected $restore.expected
             $result.status = 'passed'
             $result.action = 'no_op_already_restored'
             $result.restoration_verified = $true
@@ -471,6 +491,7 @@ function Invoke-HighContrastRescue {
                 -Label 'High Contrast rescue restoration' `
                 -DiagnosticPath $errorPath `
                 -AllowPaletteRestore
+            Assert-HighContrastProfileAgreement -Expected $restore.expected
             Write-JsonUtf8Bom -Path $restore.path -Value ([ordered]@{
                 schema_version = 2
                 source_sha = $Verified.source_sha

@@ -1093,6 +1093,8 @@ function Invoke-GuiRegressionAcceptance {
             catch {
                 $result.status = 'failed'
                 $result.failure_reason = 'runtime_cleanup_failed'
+                try { $_ | Out-String -Width 4096 | Add-Content -LiteralPath $diagnosticPath -Encoding UTF8 }
+                catch {}
             }
         }
         if (($RegressionMode -eq 'text-scale' -or

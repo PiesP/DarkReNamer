@@ -469,6 +469,8 @@ try {
         $scriptSha = 'b' * 64
         $captures = [Collections.Generic.List[object]]::new()
         $application = [pscustomobject]@{process=$process;main_handle=101}
+        $profileFlags = '126'
+        function Get-HighContrastProfileFlags { $profileFlags }
         function Set-AcceptanceAppearance {
             param($Process,$ExpectedSession,$MainWindowHandle,$Appearance)
             [DarkReNamerVmAcceptanceNative]::Calls.Add("appearance:$Appearance")
@@ -510,6 +512,15 @@ try {
         Assert-Equal $restoration.restoration_verified $true 'High Contrast exact restoration verified'
         Assert-Equal ($restoration.original | ConvertTo-Json -Depth 8 -Compress) `
             ($restoration.restored | ConvertTo-Json -Depth 8 -Compress) 'Original High Contrast snapshot restored exactly'
+
+        $profileFlags = '127'
+        Assert-Fails {
+            Invoke-ObserverAppearanceSystemProbe -Application $application -Grid @{} -SessionId 1 `
+                -EvidenceRoot $probeRoot -SourceSha $sourceSha -AcceptanceScriptSha256 $scriptSha -Captures $captures
+        } 'user profile disagrees'
+        $pending = [IO.File]::ReadAllText($restorePath) | ConvertFrom-Json
+        Assert-Equal $pending.restoration_required $true 'Contradictory profile keeps restoration pending'
+        Assert-Equal $pending.restoration_verified $false 'Native-only agreement cannot verify restoration'
     }
     & {
         $bindingFailure = $false
@@ -918,6 +929,12 @@ try {
     foreach ($mode in @('current-dpi','regression')) {
         foreach ($ledger in @('clean','open','missing','empty','reparse')) {
             $published=Invoke-ScenarioFinalizerFixture -Mode $mode -Ledger $ledger
+            if ($ledger -ceq 'empty') {
+                if (-not $published.diagnostic.Contains('No candidate process-job cleanup records were captured.')) {
+                    throw 'A prelaunch failure lost the reason for retaining its runtime.'
+                }
+                Assert-Equal $published.result.diagnostic.sha256 (Get-LowerSha256 -Path $published.diagnostic_path) 'Prelaunch diagnostic binding'
+            }
             Assert-Equal $published.runtime_exists ($ledger -cne 'clean') 'Guarded runtime root retention'
             Assert-Equal $published.owned_exists ($ledger -cne 'clean') 'Guarded owned fixture retention'
             Assert-Equal $published.result.guest_cleanup ($ledger -ceq 'clean') 'Guarded cleanup receipt'

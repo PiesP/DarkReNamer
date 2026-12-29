@@ -13,7 +13,7 @@ param(
 )
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
-$ToolingManifestSha256 = '8293824e0204eaad9483f6f814e566965f170a1c98749a0be733f7d6d08fdcef'
+$ToolingManifestSha256 = 'e6d2d07e2d81dfa349541cbe6f189f39c1995a7df1d5a5d8867fdc702879ecf5'
 $ToolingLoaderSha256 = 'c850a4a76751c5c443e66072ee3db02088a97b2e40fcf59307b372ed3e2c9e7d'
 
 function Get-DrBootstrapSha256 {

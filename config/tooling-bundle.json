@@ -607,7 +607,7 @@
       "bundle": "ui-appearance.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "ea68d9d78455597eafc41c6a249e17bbfa874f9eaa6e69b90b321ac29e039152",
+      "sha256": "31cec45958ddb57d85bdb62aa386d1dfca08fee50d120f88c46921b9fa3744ed",
       "dependencies": []
     },
     {
@@ -661,7 +661,7 @@
       "bundle": "ui-context-scenarios.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "8ae736d6f559cb31291f1da29ed4d04603a582521baca3e5d9431397a97ec764",
+      "sha256": "8e591368c9335aff95c782fb15c652ad21d36957f90fb79b763f52aa922521dd",
       "dependencies": []
     },
     {
@@ -670,7 +670,7 @@
       "bundle": "ui-regression.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "7f8bfdb8f6859758a0a5a4bc357aa1b339b72ad6b57a314ffb59ca1a3847a39d",
+      "sha256": "acc4c2b7218637ec7aa0ca8f00906ffc247fe8438f5f3e8d6ffff2fa3a02a74e",
       "dependencies": []
     },
     {
@@ -679,7 +679,7 @@
       "bundle": "ui-current-dpi.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "759ef4f2641c4a68f4d4e5c90d2b0bbfb74aac6821b410e45f190b498a4cda42",
+      "sha256": "38d4093e75047a343068503feca0a7232b1cff2cbe952ce57f622adf4858b10a",
       "dependencies": []
     },
     {
@@ -815,7 +815,7 @@
       "bundle": "controller-transport.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "4f36eb9eecbdb78e9776650c09fca6627b672a9ade324b3e98a49c1c19baa6a0",
+      "sha256": "d612194570ed7e312a7a325ad7548ff0a5459538df202fc1450fbed1d79287eb",
       "dependencies": []
     },
     {
@@ -824,7 +824,7 @@
       "bundle": "controller-poll.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "b10427f100fd92e8485c6a0a4dc1f0a256f1f6a07241f9167a43a91e0808a2ac",
+      "sha256": "65cfe839de133862cb5fbffac8abf7776ce8eab60cacd2ea12e2cf9dab3cdfa5",
       "dependencies": []
     },
     {
@@ -833,7 +833,7 @@
       "bundle": "controller-rescue.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "0fedacd67fd59e9667f660592ecdde903bae5fae517ab7b8be84d5390dbd18b3",
+      "sha256": "900fe370ecd1c1bf793b5867cb538562d83d9b8503e908d823b84dcbafe778cb",
       "dependencies": []
     },
     {
@@ -860,7 +860,7 @@
       "bundle": "controller-entry.psm1",
       "kind": "powershell",
       "module": null,
-      "sha256": "817369fda3c1efe66e684aab710d6f53af65ed1eea045317058a2ae6a0055831",
+      "sha256": "588cc4beb92ab6835b2aba6bd7d41e9a687cb46e4786e682ceff0dbded82b5d2",
       "dependencies": [
         "powershell-loader",
         "powershell-controller-contracts",

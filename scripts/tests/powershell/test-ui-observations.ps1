@@ -305,6 +305,8 @@ try {
         function Exit-DesktopTestLock { param($Lock) }
         function Write-ResultDocument { param($Root, $Path, $Result); $script:rescueReceipt = $Result }
         $verified = [pscustomobject]@{ output_root = $root; root = $root; source_sha = 'a' * 40; script_sha256 = 'b' * 64 }
+        function Get-HighContrastProfileFlags { $profileFlags }
+        $profileFlags = '126'
         [DarkReNamerVmAcceptanceNative]::Snapshot = $expected.PSObject.Copy()
         Invoke-HighContrastRescue -Verified $verified -SessionId 1
         if ($script:rescueReceipt.status -cne 'passed' -or [DarkReNamerVmAcceptanceNative]::SnapshotReads -ne 1) {
@@ -316,6 +318,20 @@ try {
             [DarkReNamerVmAcceptanceNative]::ApplyCalls -ne 0 -or [DarkReNamerVmAcceptanceNative]::Snapshot.Window -ne 99) {
             throw 'Later desktop changes must remain preserved and cannot inherit a historical restoration pass.'
         }
+        [DarkReNamerVmAcceptanceNative]::Snapshot = $expected.PSObject.Copy()
+        foreach ($profileFlags in '127','invalid','4294967296') {
+            Assert-Fails { Invoke-HighContrastRescue -Verified $verified -SessionId 1 } 'High Contrast rescue failed'
+            if ($script:rescueReceipt.status -cne 'failed' -or $script:rescueReceipt.restoration_verified -or
+                [DarkReNamerVmAcceptanceNative]::ApplyCalls -ne 0) {
+                throw 'An unconfirmed High Contrast profile was accepted or modified.'
+            }
+        }
+        $profileFlags = $null
+        Assert-HighContrastProfileAgreement -Expected $expected
+        $profileFlags = '127'
+        Assert-HighContrastProfileAgreement -Expected @{ Flags = 1 }
+        $profileFlags = '126'
+        Assert-Fails { Assert-HighContrastProfileAgreement -Expected @{ Flags = 1 } } 'user profile disagrees'
     }
     & {
         $snapshotPath = Join-Path $root 'text-scale-snapshot.json'

@@ -1316,6 +1316,31 @@ restore-only task cannot prove the original process jobs closed. Preserve the
 failed transport and both guest roots for independent inspection. Never use
 the rescue receipt as a substitute for the missing primary result.
 
+An SSH session can fail after the controller has received a verified task
+registration. During polling of a text-scale or High Contrast observer, a
+broken or closed SSH session permits one restore-only connection to the same
+alias. The controller keeps the original XML, security descriptor and root
+identities in memory. It rechecks the VM GUID, administrator endpoint,
+desktop SID, unlocked session, Explorer lifetime, both held directories,
+registered task and tooling hashes before it can stop the original task.
+The recovery channel cannot start another product run, replace the original
+process anchor or authorize guest-root deletion. The original transport
+failure remains the result. Inspect `observer_reconnect` in `transport.json`
+for the separate session, restoration, task retirement and closure evidence.
+The record retains the original root identities and the SHA-256 hashes of
+the task XML and security descriptor (UTF-8 without a BOM) even if the new
+connection cannot open. These hashes support independent inspection.
+
+PowerShell Direct keeps its original Hyper-V session path. If SSH is still
+unavailable, registration was never acknowledged or identity differs,
+preserve the failed evidence for operator recovery. Check the settings
+again in the active desktop before reuse. A disconnected session's last
+observation alone cannot prove the settings survived reconnection.
+
+The observer also checks the High Contrast enable bit in the user profile
+when present. If it contradicts the native result, the observer leaves
+restoration unverified. It never writes profile values directly.
+
 For the suite's lifetime, its runner also requests that Windows keep the system
 and display awake, then restores the thread's previous execution-state flags.
 The controller verifies that the desktop is active and unlocked; a disconnected

@@ -46,11 +46,13 @@ function Stop-AcceptanceObserverTaskForRescue {
     param(
         [Parameter(Mandatory = $true)][object] $Session,
         [Parameter(Mandatory = $true)][string] $TaskName,
-        [Parameter(Mandatory = $true)][int] $TimeoutSeconds
+        [Parameter(Mandatory = $true)][int] $TimeoutSeconds,
+        [switch] $IfBound
     )
 
-    Invoke-Command -Session $Session -ArgumentList $TaskName,$TimeoutSeconds -ErrorAction Stop -ScriptBlock {
-        param($name,$timeout)
+    Invoke-Command -Session $Session -ArgumentList $TaskName,$TimeoutSeconds,([bool]$IfBound) -ErrorAction Stop -ScriptBlock {
+        param($name,$timeout,$ifBound)
+        if ($ifBound -and $null -eq $global:DrVmTaskBinding) { return $false }
         $trustedRoot = Join-Path (Join-Path $env:ProgramData 'DarkReNamerVmRuns') ($name + '-trusted')
         $task = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
         if ($task.State.ToString() -cne 'Ready') {
@@ -100,6 +102,7 @@ function Stop-AcceptanceObserverTaskForRescue {
             throw 'Acceptance recovery timed out while stopping the original observer task.'
         }
         Remove-DrVmRegisteredTask -Name $name -Required -Quiescent
+        if ($ifBound) { return $true }
     }
 }
 function Test-AcceptanceRestoreSnapshot {
@@ -146,51 +149,64 @@ function Invoke-AcceptancePollFailureRescue {
         [Parameter(Mandatory = $true)][string] $HostOutputRoot,
         [string] $AcceptanceProfileId = 'vm-automated-v1-win11-ntfs',
         [AllowNull()][object] $EngineEvidence,
-        [Parameter(Mandatory = $true)][object] $OriginalFailure
+        [Parameter(Mandatory = $true)][object] $OriginalFailure,
+        [hashtable] $Reconnect
     )
 
+    $replacement = $null
     try {
+        if ($null -ne $Reconnect) {
+            $proof = $Reconnect.Evidence
+            # Preserve the original identities even if SSH stays unavailable.
+            $original = $Reconnect.Binding | ConvertFrom-Json -ErrorAction Stop
+            $proof.root_records = $original.roots
+            $proof.original_task = [ordered]@{
+                name = $original.task.name
+                xml_sha256 = Get-LowerTextSha256 $original.task.xml
+                security_sha256 = Get-LowerTextSha256 $original.task.security
+            }
+            $replacement = New-SshControllerSession -HostAlias $Reconnect.HostAlias -RestoreOnly
+            $proof.replacement_session = $replacement.InstanceId.ToString('D')
+            if ($proof.replacement_session -ceq $proof.original_session) {
+                throw 'SSH rescue did not open a distinct session.'
+            }
+            & $Reconnect.Initialize $replacement $Reconnect
+            $proof.binding_verified = $true
+            $Session = $replacement
+        }
         Stop-AcceptanceObserverTaskForRescue `
             -Session $Session -TaskName $TaskName `
             -TimeoutSeconds $TestTimeoutSeconds
+        if ($null -ne $replacement) { $proof.primary_retired = $true }
+        $restoredKind = $null
+        $inputs = @{
+            Session = $Session; GuestRoot = $GuestRoot; DesktopSid = $DesktopSid
+            DesktopSessionId = $DesktopSessionId; TaskName = $TaskName
+            TestTimeoutSeconds = $TestTimeoutSeconds; SuiteTimeoutSeconds = $SuiteTimeoutSeconds
+            ObserverSha256 = $ObserverSha256; BundleRecords = $BundleRecords
+            InputManifestSha256 = $InputManifestSha256; Appearance = $Appearance
+            HostOutputRoot = $HostOutputRoot
+            AcceptanceProfileId = $AcceptanceProfileId; EngineEvidence = $EngineEvidence
+        }
         if (($AcceptanceMode -ceq 'text-scale' -or
             ($AcceptanceMode -ceq 'appearance-pair' -and $TextScalePercent -eq 150)) -and
             (Test-AcceptanceRestoreSnapshot `
                 -Session $Session -TaskName $TaskName -Leaf 'text-scale-snapshot.json')) {
-            Invoke-AcceptanceTextScaleRescue `
-                -Session $Session `
-                -GuestRoot $GuestRoot `
-                -DesktopSid $DesktopSid `
-                -DesktopSessionId $DesktopSessionId `
-                -TaskName $TaskName `
-                -TestTimeoutSeconds $TestTimeoutSeconds `
-                -SuiteTimeoutSeconds $SuiteTimeoutSeconds `
-                -ObserverSha256 $ObserverSha256 `
-                -BundleRecords $BundleRecords `
-                -InputManifestSha256 $InputManifestSha256 `
-                -Appearance $Appearance `
-                -RegressionMode $AcceptanceMode `
-                -HostOutputRoot $HostOutputRoot `
-                -AcceptanceProfileId $AcceptanceProfileId -EngineEvidence $EngineEvidence
+            Invoke-AcceptanceTextScaleRescue @inputs -RegressionMode $AcceptanceMode
+            $restoredKind = 'text-scale'
         }
         if ($HighContrast -and
             (Test-AcceptanceRestoreSnapshot `
                 -Session $Session -TaskName $TaskName -Leaf 'high-contrast-restore.json')) {
-            Invoke-AcceptanceHighContrastRescue `
-                -Session $Session `
-                -GuestRoot $GuestRoot `
-                -DesktopSid $DesktopSid `
-                -DesktopSessionId $DesktopSessionId `
-                -TaskName $TaskName `
-                -TestTimeoutSeconds $TestTimeoutSeconds `
-                -SuiteTimeoutSeconds $SuiteTimeoutSeconds `
-                -ObserverSha256 $ObserverSha256 `
-                -BundleRecords $BundleRecords `
-                -InputManifestSha256 $InputManifestSha256 `
-                -AcceptanceMode $AcceptanceMode `
-                -Appearance $Appearance `
-                -HostOutputRoot $HostOutputRoot `
-                -AcceptanceProfileId $AcceptanceProfileId -EngineEvidence $EngineEvidence
+            Invoke-AcceptanceHighContrastRescue @inputs -AcceptanceMode $AcceptanceMode
+            $restoredKind = 'high-contrast'
+        }
+        if ($null -ne $replacement -and $restoredKind) {
+            if (-not (Test-DrRestorationEvidence -Kind $restoredKind -OutputRoot $HostOutputRoot `
+                -SourceSha $Reconnect.SourceSha -ObserverSha256 $ObserverSha256)) {
+                throw 'SSH rescue evidence does not match the original request.'
+            }
+            $proof.restore_completed = $true
         }
     }
     catch {
@@ -200,6 +216,37 @@ function Invoke-AcceptancePollFailureRescue {
                 -Encoding UTF8
         }
         catch {}
+    }
+    finally {
+        if ($null -ne $replacement) {
+            $proof.rescue_executions = @($script:DrVmV2RescueExecutions.ToArray())
+            # Never clean a recovery registration until the primary was retired.
+            # This also covers a failure after registration but before collection.
+            if ($proof.primary_retired) {
+                try {
+                    $retired = Stop-AcceptanceObserverTaskForRescue -Session $replacement `
+                        -TaskName $TaskName -TimeoutSeconds $TestTimeoutSeconds -IfBound
+                    # Remoting adds note properties even to Boolean output.
+                    if ($retired -isnot [bool]) { throw 'Invalid rescue retirement response.' }
+                    $proof.rescue_retired = $retired -eq $true
+                }
+                catch { $proof.retirement_error = $_.Exception.Message }
+            }
+            if ($proof.workspace_requested) {
+                try {
+                    Invoke-Command -Session $replacement -ErrorAction Stop -ScriptBlock {
+                        # Initialization may have opened only the first directory.
+                        foreach ($held in $global:DrVmRescueGuards) { $held.Dispose() }
+                    }
+                }
+                catch { $proof.guard_release_error = $_.Exception.Message }
+            }
+            try {
+                Remove-PSSession -Session $replacement -ErrorAction Stop
+                $proof.session_closed = $true
+            }
+            catch { $proof.close_error = $_.Exception.Message }
+        }
     }
     throw $OriginalFailure
 }

@@ -3197,6 +3197,226 @@ while (-not [IO.File]::Exists($ReleasePath)) { Start-Sleep -Milliseconds 50 }
         $sessionTransport.vm_identity_sha256 -cne (Get-LowerTextSha256 $expectedGuestId.ToString())) {
         throw 'The matching controller session identity was not recorded.'
     }
+    & {
+        # Extract the same recovery admission that runs in the replacement
+        # session. Stub the Windows directory handles only.
+        $cases = $controllerEntryAst.FindAll({
+            param($node)
+            $node -is [Management.Automation.Language.IfStatementAst] -and
+                $node.Clauses[0].Item1.Extent.Text -ceq '$null -ne $restoreBinding'
+        }, $true)
+        if ($cases.Count -ne 1) { throw 'Missing SSH root admission.' }
+        $check = [scriptblock]::Create($cases[0].Extent.Text.Replace(
+            '[DarkReNamerVmOwnedRootGuard]::new($record.path, $false)', '(Open-FixtureGuard $record.path)').Replace(
+            '$global:DrVm', '$script:FixtureDrVm'))
+        $base = $valid.root
+        $name = 'DarkReNamerTests-' + 'e' * 32
+        $runnerSid = 'sid'
+        $runnerSession = 5
+        function Open-FixtureGuard {
+            param($Path)
+            $guard = [pscustomobject]@{ Path=$Path }
+            $guard | Add-Member ScriptMethod Assert {
+                param($parent,$leaf)
+                if ($parent -cne 'base' -or $leaf -cne $this.Path) { throw 'Changed file identity.' }
+            }
+            $guard | Add-Member ScriptMethod Security { @('owner','acl') }
+            $guard
+        }
+        function Assert-DrVmRegisteredTask {
+            param($Name)
+            if ($script:FixtureDrVmRescueGuards.Count -ne 2 -or
+                $script:FixtureDrVmTaskBinding.name -cne $Name) { throw 'Wrong held roots or task.' }
+            $events.Add('registered')
+        }
+        $events = [Collections.Generic.List[string]]::new()
+        $roots = @{}
+        foreach ($role in 'guest','trusted') {
+            $path = Join-Path $base $(if ($role -ceq 'guest') { $name } else { $name+'-trusted' })
+            $roots[$role] = @{path=$path; file_id=$path; base_file_id='base'; owner_sid='owner'; acl_sddl='acl'}
+        }
+        $binding = @{task=@{name=$name}; sid=$runnerSid; session=$runnerSession; roots=$roots}
+        foreach ($role in 'guest','trusted') {
+            foreach ($field in 'path','file_id','base_file_id','owner_sid','acl_sddl') {
+                $value = $roots[$role][$field]
+                $roots[$role][$field] = 'changed'
+                $restoreBinding = $binding | ConvertTo-Json -Depth 5
+                Assert-Fails $check $(if ($field -eq 'path') { 'root path changed' }
+                    elseif ($field -in 'owner_sid','acl_sddl') { 'root security changed' } else { 'Changed file identity' })
+                $roots[$role][$field] = $value
+            }
+        }
+        if ($events.Count -ne 0) { throw 'Unbound root reached task admission.' }
+        $restoreBinding = $binding | ConvertTo-Json -Depth 5
+        & $check
+        if ($events.Count -ne 1) { throw 'Matching roots never reached exact task admission.' }
+    }
+    # Use the production reconnect branch. All remote operations and the two
+    # observer tasks are inert, so a rejected identity must perform no stop.
+    & {
+        $selection = $controllerEntryAst.FindAll({
+            param($node)
+            $node -is [Management.Automation.Language.IfStatementAst] -and
+                $node.Clauses[0].Item1.Extent.Text.Contains('$acceptanceEngine.restore_binding')
+        }, $true)
+        if ($selection.Count -ne 1) { throw 'Missing isolated SSH restore-only selection.' }
+        $select = [scriptblock]::Create($selection[0].Extent.Text)
+        $transport = [ordered]@{vm_id=$expectedGuestId.ToString()}
+        $session = [pscustomobject]@{State='Broken';InstanceId=[guid]::NewGuid()}
+        $expectedGuestVmId = $expectedGuestId
+        $acceptanceInput = @{guest_preflight=$sessionTransport}
+        # The reply needs a frozen string before launch. Keep its conditional
+        # pipeline outside the reply hashtable for the Direct 5.1 parser.
+        $capture = @($controllerEntryAst.FindAll({
+            param($node)
+            $node -is [Management.Automation.Language.AssignmentStatementAst] -and
+                $node.Left.Extent.Text -ceq '$observerBinding'
+        }, $true))
+        if ($capture.Count -ne 1) { throw 'Missing original observer binding capture.' }
+        $save = [scriptblock]::Create($capture[0].Extent.Text.Replace(
+            '$global:DrVm', '$fixture') + "`n" + '$observerBinding')
+        $fixtureTaskBinding = @{name='original-task';xml='fixture';security='sddl'}
+        $fixtureOwnedRootRecords = @{guest=@{file_id='original'}}
+        $sid = 'runner'; $desktopSession = 7
+        $ssh = $false; $mode = 'text-scale'; $textScale = 150; $highContrast = $false
+        if ($null -ne (& $save)) { throw 'Direct copied the SSH binding.' }
+        $ssh = $true
+        $bindingJson = & $save
+        $mode = 'appearance-pair'
+        if ((& $save) -cne $bindingJson) { throw 'Text150 appearance pair lost the binding.' }
+        $textScale = 100
+        if ($null -ne (& $save)) { throw 'Ordinary appearance pair copied the binding.' }
+        $highContrast = $true
+        if ((& $save) -cne $bindingJson) { throw 'High Contrast lost the binding.' }
+        $fixtureTaskBinding.xml = 'replaced'
+        $fixtureOwnedRootRecords.guest.file_id = 'replaced'
+        $acceptanceEngine = @{restore_binding=$bindingJson}
+        $expectedAcceptanceSourceSha = '9' * 40
+        $desktop = @{sid='runner';session_id=7;shell_identity='123/456'}
+        $SshHost = 'fixture'
+        $transportKind = 'powershell_direct'
+        $reconnect = $null
+        . $select
+        $transportKind = 'ssh'
+        $session.State = 'Opened'
+        . $select
+        $session.State = 'Broken'
+        $acceptanceEngine.restore_binding = $null
+        . $select
+        if ($null -ne $reconnect) { throw 'Reconnect accepted Direct, a live session or missing registration.' }
+        $acceptanceEngine.restore_binding = $bindingJson
+        $readEndpoint = { 'endpoint' }
+        $readDesktop = { 'desktop' }
+        $initializeWorkspace = { 'workspace' }
+        $verifyTransfer = { 'verify' }
+        $ownedV2 = $true
+        $AcceptanceProfileSha256 = 'a' * 64
+        $anchorSourceSha = 'b' * 40
+        $anchorBundleSha256 = 'c' * 64
+        $toolingTransfer = @{manifest_sha256='f' * 64;records=@('pinned')}
+        $script:DrVmV2RescueExecutions = [Collections.Generic.List[object]]::new()
+        $events = [Collections.Generic.List[string]]::new()
+        $other = [pscustomobject]@{InstanceId=[guid]::NewGuid()}
+        function New-SshControllerSession {
+            param($HostAlias,[switch]$RestoreOnly)
+            if ($HostAlias -cne 'fixture' -or !$RestoreOnly) { throw 'Wrong restore target.' }
+            $events.Add('open')
+            if ($fault -eq 'offline') { throw 'SSH unreachable.' }
+            if ($fault -eq 'reused') { return $session }
+            $other
+        }
+        function Invoke-Command {
+            param($Session, $ArgumentList, $ScriptBlock, $ErrorAction)
+            if ($Session -ne $other) { throw 'Used the lost session.' }
+            if ($ScriptBlock -eq $readEndpoint) {
+                $events.Add('vm')
+                return @{platform='Win32NT';powershell_version='7.4';is_administrator=($fault -ne 'admin')
+                    vm_id=if ($fault -eq 'vm') { [guid]::NewGuid() } else { $expectedGuestId }}
+            }
+            if ($ScriptBlock -eq $readDesktop) {
+                $events.Add('desktop')
+                $seat = $desktop.Clone()
+                if ($fault -in 'sid','session_id','shell_identity') { $seat[$fault] = 'different' }
+                return $seat
+            }
+            if ($ScriptBlock -eq $initializeWorkspace) {
+                $events.Add('workspace')
+                if ($ArgumentList[-1] -cne $bindingJson -or $fault -eq 'workspace') { throw 'Wrong workspace.' }
+            } elseif ($ScriptBlock -eq $verifyTransfer) {
+                $events.Add('verify')
+                if ($fault -eq 'verify') { throw 'Changed tooling.' }
+            } else { $events.Add('release') }
+        }
+        function Stop-AcceptanceObserverTaskForRescue {
+            param($Session, $TaskName, $TimeoutSeconds, [switch]$IfBound)
+            if ($Session -ne $other) { throw 'Lost session used for stop.' }
+            if ($IfBound) {
+                $events.Add('retire')
+                if ($fault -eq 'absent') { return $false }
+                if ($fault -eq 'malformed') { return 'true' }
+                return ([bool]::Parse('true') | Add-Member NoteProperty PSComputerName fixture -PassThru)
+            }
+            $events.Add('stop')
+            if ($fault -eq 'stop') { throw 'Replaced task.' }
+        }
+        function Test-AcceptanceRestoreSnapshot { $events.Add('snapshot'); $fault -ne 'absent' }
+        function Invoke-AcceptanceTextScaleRescue {
+            $events.Add('restore')
+            if ($fault -eq 'restore') { throw 'Failed after registration.' }
+        }
+        function Test-DrRestorationEvidence {
+            param($Kind, $OutputRoot, $SourceSha, $ObserverSha256)
+            $events.Add('receipt')
+            $Kind -ceq 'text-scale' -and $SourceSha -ceq $expectedAcceptanceSourceSha -and $fault -ne 'unbound'
+        }
+        function Remove-PSSession {
+            param($Session,$ErrorAction)
+            $events.Add('close')
+            if ($fault -eq 'close') { throw 'SSH close failed.' }
+        }
+        $params = @{
+            Session=$session; GuestRoot='guest'; DesktopSid='runner'; DesktopSessionId=7
+            TaskName='original-task'; TestTimeoutSeconds=60; SuiteTimeoutSeconds=120
+            ObserverSha256='a' * 64; BundleRecords=@('original'); AcceptanceMode='text-scale'
+            TextScalePercent=150; Appearance='light'; HighContrast=$false; HostOutputRoot=$valid.root
+            OriginalFailure=[InvalidOperationException]::new('primary connection lost')
+        }
+        foreach ($fault in 'offline','reused','vm','admin','sid','session_id','shell_identity',
+            'workspace','verify','stop','absent','restore','unbound','malformed','close','none') {
+            $events.Clear()
+            . $select
+            Assert-Fails { Invoke-AcceptancePollFailureRescue @params -Reconnect $reconnect } 'primary connection lost'
+            $expected = switch ($fault) {
+                'offline' { 'open' }
+                'reused' { 'open,close' }
+                { $_ -in 'vm','admin' } { 'open,vm,close' }
+                { $_ -in 'sid','session_id','shell_identity' } { 'open,vm,desktop,close' }
+                'workspace' { 'open,vm,desktop,workspace,release,close' }
+                'verify' { 'open,vm,desktop,workspace,verify,release,close' }
+                'absent' { 'open,vm,desktop,workspace,verify,stop,snapshot,retire,release,close' }
+                'stop' { 'open,vm,desktop,workspace,verify,stop,release,close' }
+                'restore' { 'open,vm,desktop,workspace,verify,stop,snapshot,restore,retire,release,close' }
+                default { 'open,vm,desktop,workspace,verify,stop,snapshot,restore,receipt,retire,release,close' }
+            }
+            if (($events -join ',') -cne $expected -or
+                $reconnect.Evidence.session_closed -ne ($fault -notin 'offline','close') -or
+                $reconnect.Evidence.restore_completed -ne ($fault -in 'none','malformed','close')) {
+                throw "SSH recovery order or outcome differs for $fault ($($events -join ','))."
+            }
+            $receipt = $reconnect.Evidence | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+            if ($receipt.root_records.guest.file_id -cne 'original' -or
+                $receipt.original_task.name -cne 'original-task' -or
+                $receipt.original_task.xml_sha256 -cne (Get-LowerTextSha256 'fixture') -or
+                $receipt.original_task.security_sha256 -cne (Get-LowerTextSha256 'sddl') -or
+                ($receipt.original_task.PSObject.Properties.Name -join ',') -cne 'name,xml_sha256,security_sha256' -or
+                $receipt.rescue_retired -isnot [bool] -or
+                $receipt.rescue_retired -ne ($fault -in 'none','restore','unbound','close') -or
+                ($fault -eq 'close' -and $receipt.close_error -cne 'SSH close failed.') -or
+                ($fault -eq 'malformed' -and $receipt.retirement_error -notlike '*Invalid rescue retirement*')) {
+                throw "SSH retirement was not a verified Boolean for $fault."
+            }
+        }
+    }
     $unboundTransport = [ordered]@{}
     Assert-DrControllerGuestVmIdentity -ExpectedGuestVmId ([guid]::Empty) `
         -Endpoint ([pscustomobject]@{vm_id='not-a-guid'}) `
@@ -3863,10 +4083,12 @@ if ($waitProbeResult.natural_status -cne 'natural-exit' -or
     function New-PSSession {
         param(
             [string] $HostName,
-            [hashtable] $Options
+            [hashtable] $Options,
+            [int] $ConnectingTimeout
         )
         $script:capturedSshSession = [pscustomobject]@{
             host_name = $HostName
+            timeout = $ConnectingTimeout
             options = $Options
         }
         [pscustomobject]@{ transport = 'fixture' }
@@ -3874,6 +4096,11 @@ if ($waitProbeResult.natural_status -cne 'natural-exit' -or
     try {
         $null = New-SshControllerSession -HostAlias 'darkrenamer-vm'
         $originalOptions = $script:capturedSshSession.options
+        $null = New-SshControllerSession -HostAlias 'darkrenamer-vm' -RestoreOnly
+        $restore = $script:capturedSshSession
+        if ($restore.timeout -ne 15000 -or $restore.host_name -cne 'darkrenamer-vm' -or
+            $restore.options.BatchMode -cne 'yes' -or $restore.options.StrictHostKeyChecking -cne 'yes' -or
+            $restore.options.ForwardAgent -cne 'no') { throw 'SSH restore policy changed.' }
         $script:capturedSshSession = $null
         foreach ($policy in @('', 'connect other yes yes no', 'connect darkrenamer-vm yes no no',
                 'connect darkrenamer-vm no yes no', 'connect darkrenamer-vm yes yes yes')) {
