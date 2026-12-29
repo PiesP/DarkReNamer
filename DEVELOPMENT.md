@@ -2457,7 +2457,7 @@ source-bound Windows or release validation.
 
 `Cargo.lock` and `--locked` define reproducible application resolution. Exact
 manifest pins cover the typed `windows` native-boundary bindings and the
-compiler-aligned `unicode-ident` scanner dependency. The Windows bindings
+`unicode-ident` scanner dependency. The Windows bindings
 require focused Windows validation. Other external dependencies use compatible
 requirements and remain fixed by the lockfile. Review changes with the Windows
 target graph before altering this policy:
@@ -2476,10 +2476,13 @@ resolves `unicode-ident` 1.0.24 (Unicode 17), and
 [`rustc_lexer`](https://github.com/rust-lang/rust/blob/1.101.0/compiler/rustc_lexer/src/lib.rs)
 uses that crate's XID start/continue functions. The standard library's
 [character tables](https://github.com/rust-lang/rust/blob/1.101.0/library/core/src/unicode/unicode_data.rs)
-use Unicode 18 and do not define identifier acceptance. Keep the scanner's
-`unicode-ident` pin aligned with the selected compiler lexer; on each compiler
-change, recheck the tagged compiler lockfile, lexer calls and table versions,
-then run the boundary and full source-inventory regressions.
+use Unicode 18 and do not define identifier acceptance. The scanner uses
+`unicode-ident` 1.0.27 with the Unicode 18 additions excluded in
+`tests/unsafe_policy.rs`. On a compiler or crate update, check the compiler
+lockfile and lexer calls. Compare both scanner predicates for every Rust
+`char` against the compiler's locked XID functions plus underscore. Remove
+the exclusions when the lexer adopts Unicode 18. Run the compiler boundary
+and full source-inventory tests after each change.
 
 Import Names, Import Paths and destination-folder selection use a small typed
 COM adapter in `windows/dialog.rs`. It shares creation, error classification and
