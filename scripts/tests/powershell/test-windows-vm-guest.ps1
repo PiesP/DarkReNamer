@@ -2849,6 +2849,51 @@ while (-not [IO.File]::Exists($ReleasePath)) { Start-Sleep -Milliseconds 50 }
     Remove-Item -LiteralPath (Join-Path $isolatedJournalRoot 'active.drj')
     $hostRunner = Join-Path $toolingScriptsRoot 'run-windows-vm-tests.ps1'
     $hostRunnerText = Get-DrTestCombinedPowerShellSource -Kind controller
+    & {
+        # Exercise the registration branch without creating a Windows task.
+        $start = $hostRunnerText.IndexOf('$expectedRuntimeRoot = ', [StringComparison]::Ordinal)
+        $end = $hostRunnerText.IndexOf('Assert-TaskInputPath -Path $runtimeRootFull', $start)
+        $admit = [scriptblock]::Create($hostRunnerText.Substring($start, $end - $start).Replace(
+            '[DarkReNamerVmOwnedRootGuard]::new($guestRootFull, $false)', '$fixtureGuard').Replace(
+            '$global:DrVmOwnedRootRecords.guest', '$fixtureRecord'))
+        $base = $valid.root
+        $TaskName = 'rescue-fixture'
+        $guestRootFull = Join-Path $base $TaskName
+        $RuntimeRoot = Join-Path $guestRootFull 'runtime'
+        $UserSid = 'fixture'
+        $fixtureRecord = @{path=$guestRootFull; base_file_id='base'; file_id='root'; owner_sid='owner'; acl_sddl='acl'}
+        $fixtureGuard = [pscustomobject]@{ closed=$false }
+        $fixtureGuard | Add-Member ScriptMethod Assert { param($parent,$root)
+            if ($parent -cne 'base' -or $root -cne 'root') { throw 'Changed root' }
+        }
+        $fixtureGuard | Add-Member ScriptMethod Security { @('owner','acl') }
+        $fixtureGuard | Add-Member ScriptMethod Dispose { $this.closed = $true }
+        function New-DrVmGuestDirectory {
+            param($ParentPath,$Leaf,$UserSid)
+            if ($fixtureGuard.closed -or $ParentPath -cne $guestRootFull -or $Leaf -cne 'runtime' -or
+                $UserSid -cne 'fixture') { throw 'Wrong rescue creation scope' }
+            [void](New-Item -ItemType Directory -Path $RuntimeRoot -ErrorAction Stop)
+        }
+        $TrustedResultLeaf = 'acceptance-result.json'
+        & $admit
+        if (Test-Path -LiteralPath $RuntimeRoot) { throw 'Normal task repaired a missing runtime.' }
+        foreach ($TrustedResultLeaf in 'text-scale-rescue-result.json','high-contrast-rescue-result.json') {
+            $fixtureGuard.closed = $false
+            & $admit
+            if (-not $fixtureGuard.closed -or -not (Test-Path -LiteralPath $RuntimeRoot)) { throw 'Missing rescue runtime.' }
+            & $admit
+            Remove-Item -LiteralPath $RuntimeRoot
+        }
+        $fixtureRecord.file_id = 'wrong'
+        Assert-Fails $admit 'Changed root'
+        $fixtureRecord.file_id = 'root'
+        $fixtureRecord.acl_sddl = 'changed'
+        Assert-Fails $admit 'parent security changed'
+        $fixtureRecord.path = 'other'
+        Assert-Fails $admit 'original guest root'
+        $RuntimeRoot = $guestRootFull
+        Assert-Fails $admit 'controller-created guest runtime directory'
+    }
     $taskRegistrationMatches = [regex]::Matches(
         $hostRunnerText,
         '(?m)^\s+(?:\$registeredTask\s+=\s+)?Register-DrVmTask\s+`\s*$'

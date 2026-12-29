@@ -49,6 +49,7 @@ SUPPORTED_ROLES = MappingProxyType({
     "vm-gui": ("python", "darkrenamer_tooling.vm.gui"),
     "package-contracts": ("python-package", "darkrenamer_tooling.contracts"),
     "contracts-binding": ("python", "darkrenamer_tooling.contracts.binding"),
+    "contracts-gui": ("python", "darkrenamer_tooling.contracts.gui"),
     "contracts-menu-layout": ("python", "darkrenamer_tooling.contracts.menu_layout"),
     "contracts-platform": ("python", "darkrenamer_tooling.contracts.platform"),
     "contracts-owned-cleanup": ("python", "darkrenamer_tooling.contracts.owned_cleanup"),
