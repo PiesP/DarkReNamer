@@ -1303,6 +1303,19 @@ verifier confirms the rescue task and its restored snapshot for that run.
 This leaves the original observer, controller and strict cleanup failures
 intact. The separate owned-resource verdict is the record of finalization.
 
+GUI task polling uses elapsed time. A terminal read must complete before
+the deadline, including the second task result read. On timeout or a missing
+terminal document, rescue first stops the original registration and waits
+for a Ready task and absence of its observer process. Windows may omit
+the original path quotes, so the controller checks the actual arguments.
+A timeout limits admission of the result. It does not cancel an in-flight
+remoting call.
+
+If the observer exits before writing a complete result, even a successful
+restore-only task cannot prove the original process jobs closed. Preserve the
+failed transport and both guest roots for independent inspection. Never use
+the rescue receipt as a substitute for the missing primary result.
+
 For the suite's lifetime, its runner also requests that Windows keep the system
 and display awake, then restores the thread's previous execution-state flags.
 The controller verifies that the desktop is active and unlocked; a disconnected

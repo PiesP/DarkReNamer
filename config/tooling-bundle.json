@@ -824,7 +824,7 @@
       "bundle": "controller-poll.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "d9eb109744e54c60bae124100d016ba76d0b947a0c6d13d0fd224dfb5dd3ed0b",
+      "sha256": "b10427f100fd92e8485c6a0a4dc1f0a256f1f6a07241f9167a43a91e0808a2ac",
       "dependencies": []
     },
     {
@@ -833,7 +833,7 @@
       "bundle": "controller-rescue.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "e60281fdd09c6287efdbe77664d4ca52662521c56d4eb270c247c7185834a25c",
+      "sha256": "0fedacd67fd59e9667f660592ecdde903bae5fae517ab7b8be84d5390dbd18b3",
       "dependencies": []
     },
     {
@@ -860,7 +860,7 @@
       "bundle": "controller-entry.psm1",
       "kind": "powershell",
       "module": null,
-      "sha256": "22db4081a18eaae27bf397b581f9ed51680eb615ccf75e67185b007619e79e84",
+      "sha256": "817369fda3c1efe66e684aab710d6f53af65ed1eea045317058a2ae6a0055831",
       "dependencies": [
         "powershell-loader",
         "powershell-controller-contracts",

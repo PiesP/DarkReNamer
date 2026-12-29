@@ -25,6 +25,23 @@
             $LastRunTimeTicks -gt $RegisteredLastRunTimeTicks
     }
 }
+function Get-ObserverPollTick {
+    [long]([Diagnostics.Stopwatch]::GetTimestamp() * 1000.0 / [Diagnostics.Stopwatch]::Frequency)
+}
+function Wait-ObserverTaskTerminal {
+    param([int] $TimeoutSeconds, [int] $IntervalMilliseconds, [string] $Label, [scriptblock] $Poll)
+
+    # A remote read may finish after the deadline even if it returns Ready.
+    $deadline = (Get-ObserverPollTick) + 1000L * $TimeoutSeconds
+    while (($remaining = $deadline - (Get-ObserverPollTick)) -gt 0) {
+        Start-Sleep -Milliseconds ([Math]::Min([long]$IntervalMilliseconds, $remaining))
+        if ((Get-ObserverPollTick) -ge $deadline) { break }
+        $state = & $Poll
+        if ((Get-ObserverPollTick) -ge $deadline) { break }
+        if ($state.terminal) { return $state }
+    }
+    throw [InvalidOperationException]::new("$Label timed out before the scheduled task reached its terminal state.")
+}
 function Stop-AcceptanceObserverTaskForRescue {
     param(
         [Parameter(Mandatory = $true)][object] $Session,
@@ -40,8 +57,10 @@ function Stop-AcceptanceObserverTaskForRescue {
             Assert-DrVmRegisteredTask $name
             Stop-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
         }
-        $deadline = (Get-Date).AddSeconds([Math]::Max(5, [Math]::Min(60, $timeout)))
-        $observerToken = '"' + (Join-Path $trustedRoot 'windows-vm-acceptance.ps1') + '"'
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $limit = [Math]::Max(5, [Math]::Min(60, $timeout)) * 1000
+        $observerPath = Join-Path $trustedRoot 'windows-vm-acceptance.ps1'
+        $observerToken = '"' + $observerPath + '"'
         do {
             $task = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
             $taskState = $task.State.ToString()
@@ -49,7 +68,7 @@ function Stop-AcceptanceObserverTaskForRescue {
                 Assert-DrVmRegisteredTask $name
                 Stop-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
             }
-            $processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+            $processes = @(Get-CimInstance Win32_Process -ErrorAction Stop -OperationTimeoutSec 5)
             if ($processes.Count -eq 0) {
                 throw 'Acceptance recovery received an empty process inventory.'
             }
@@ -63,14 +82,21 @@ function Stop-AcceptanceObserverTaskForRescue {
                 throw 'Acceptance recovery could not read an observer candidate command line.'
             }
             $ownedObserverProcesses = @($observerCandidates | Where-Object {
-                $_.CommandLine.IndexOf($observerToken, [StringComparison]::OrdinalIgnoreCase) -ge 0
+                # pwsh may report an unquoted path even for a quoted task action.
+                $line = $_.CommandLine
+                if ($line.IndexOf($observerToken, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                    $true
+                }
+                elseif ($line.IndexOf($observerPath, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                    (Get-DrVmCommandLineArguments -CommandLine $line) -icontains $observerPath
+                }
             })
             if ($taskState -ceq 'Ready' -and $ownedObserverProcesses.Count -eq 0) {
                 break
             }
             Start-Sleep -Milliseconds 200
-        } while ((Get-Date) -lt $deadline)
-        if ($taskState -cne 'Ready' -or $ownedObserverProcesses.Count -ne 0) {
+        } while ($clock.ElapsedMilliseconds -lt $limit)
+        if ($clock.ElapsedMilliseconds -ge $limit -or $taskState -cne 'Ready' -or $ownedObserverProcesses.Count -ne 0) {
             throw 'Acceptance recovery timed out while stopping the original observer task.'
         }
         Remove-DrVmRegisteredTask -Name $name -Required -Quiescent
