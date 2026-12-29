@@ -9,7 +9,7 @@
         throw "$Context requires PowerShell 7.4 or newer."
     }
 }
-function New-SshControllerSession([string] $HostAlias, [string] $NativePolicy) {
+function New-SshControllerSession([string] $HostAlias, [string] $NativePolicy, [switch] $RestoreOnly) {
     Assert-SshPowerShellVersion -Version $PSVersionTable.PSVersion.ToString() -Context 'SSH transport controller host'
     # Keep the same minimum SSH policy even on an invalid channel response.
     $required = "connect $HostAlias yes yes no"
@@ -26,7 +26,9 @@ function New-SshControllerSession([string] $HostAlias, [string] $NativePolicy) {
         StrictHostKeyChecking = $fields[3]
         ForwardAgent = $fields[4]
     }
-    New-PSSession -HostName $HostAlias -Options $options
+    $limits = @{}
+    if ($RestoreOnly) { $limits.ConnectingTimeout = 15000 }
+    New-PSSession -HostName $HostAlias -Options $options @limits
 }
 function Resolve-DirectControllerVm {
     param([string] $Name, [guid] $ExpectedId = [guid]::Empty)

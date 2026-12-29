@@ -241,3 +241,76 @@ function Invoke-AcceptanceRescueTask {
         })
     }
 }
+
+function Test-DrRestorationEvidence {
+    param(
+        [ValidateSet('high-contrast','text-scale')][string] $Kind,
+        [string] $OutputRoot, [string] $SourceSha, [string] $ObserverSha256,
+        [object] $Result, [object] $Inventory
+    )
+
+    # After a lost channel there is no complete primary inventory. Require
+    # the bounded rescue files themselves, never a primary reference alone.
+    $snapshotLeaf = $kind + '-snapshot.json'
+    if ($kind -ceq 'high-contrast') { $snapshotLeaf = 'high-contrast-restore.json' }
+    $rescueLeaf = $kind + '-rescue-result.json'
+    if ($null -ne $Inventory -and -not $Inventory.Contains($snapshotLeaf)) { return $false }
+    $snapshotPath = Join-Path $OutputRoot $snapshotLeaf
+    if ($null -eq $Inventory) {
+        foreach ($leaf in $snapshotLeaf,$rescueLeaf) {
+            $path = Join-Path $OutputRoot $leaf
+            Assert-PathWithoutReparse $path
+            $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+            if ($item.PSIsContainer -or $item.Length -gt 4MB) { return $false }
+        }
+    }
+    $snapshotHash = (Get-FileHash -LiteralPath $snapshotPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($null -eq $Inventory -or $Inventory.Contains($rescueLeaf)) {
+        $rescue = Get-Content -LiteralPath (Join-Path $OutputRoot $rescueLeaf) -Raw | ConvertFrom-Json
+        if ($rescue.schema_version -isnot [long] -or $rescue.schema_version -ne 1 -or
+            $rescue.status -cne 'passed' -or $rescue.restoration_verified -isnot [bool] -or
+            -not $rescue.restoration_verified -or $rescue.source_sha -cne $sourceSha -or
+            $rescue.acceptance_script_sha256 -cne $ObserverSha256 -or
+            $rescue.snapshot_sha256 -cne $snapshotHash) { return $false }
+    }
+    else {
+        # A failed primary restore may not have published a snapshot reference.
+        $reference = if ($kind -ceq 'high-contrast') {
+            $Result.high_contrast.snapshot
+        } else { $Result.text_scale.snapshot }
+        if ($null -eq $reference -or $reference.file -cne $snapshotLeaf -or
+            $reference.sha256 -cne $snapshotHash) { return $false }
+    }
+    $snapshot = Get-Content -LiteralPath $snapshotPath -Raw | ConvertFrom-Json
+    $expectedSchema = if ($kind -ceq 'high-contrast') { 2 } else { 1 }
+    $required = if ($kind -ceq 'high-contrast') { $false } else { $true }
+    if ($snapshot.schema_version -isnot [long] -or $snapshot.schema_version -ne $expectedSchema -or
+        $snapshot.source_sha -cne $sourceSha -or
+        $snapshot.acceptance_script_sha256 -cne $ObserverSha256 -or
+        $snapshot.restoration_required -isnot [bool] -or
+        $snapshot.restoration_required -ne $required -or
+        $snapshot.restoration_verified -isnot [bool] -or
+        -not $snapshot.restoration_verified -or $null -eq $snapshot.original -or
+        $null -eq $snapshot.restored) { return $false }
+    # Match the observer's established equality rules without modifying
+    # the retained raw document. Null and empty Scheme are equivalent;
+    # UISettings float samples have the observer's existing tolerance.
+    $original = $snapshot.original | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+    $restored = $snapshot.restored | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+    if ($kind -ceq 'high-contrast') {
+        if (-not [string]::Equals([string]$original.scheme, [string]$restored.scheme,
+            [StringComparison]::Ordinal)) { return $false }
+        $restored.scheme = $original.scheme
+    } else {
+        if (($original.ui_settings_raw_factor -isnot [double] -and
+                $original.ui_settings_raw_factor -isnot [long]) -or
+            ($restored.ui_settings_raw_factor -isnot [double] -and
+                $restored.ui_settings_raw_factor -isnot [long]) -or
+            -not ([Math]::Abs([double]$original.ui_settings_raw_factor -
+                [double]$restored.ui_settings_raw_factor) -lt 0.000001)) { return $false }
+        $restored.ui_settings_raw_factor = $original.ui_settings_raw_factor
+    }
+    if (($original | ConvertTo-Json -Depth 20 -Compress) -cne
+        ($restored | ConvertTo-Json -Depth 20 -Compress)) { return $false }
+    return $true
+}

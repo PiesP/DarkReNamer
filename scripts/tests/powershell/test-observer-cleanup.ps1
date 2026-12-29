@@ -1515,6 +1515,12 @@ try {
                 if ((Test-DrControllerPreservedOutputCleanupAuthorization @args) -ne ($hash -ceq $row.sha256)) {
                     throw "Cleanup did not follow the bound $kind rescue when the primary snapshot was unavailable."
                 }
+                $bound = @{Kind=$kind; OutputRoot=$output; SourceSha=$source; ObserverSha256=$observer}
+                if ((Test-DrRestorationEvidence @bound) -ne ($hash -ceq $row.sha256)) {
+                    throw "SSH recovery did not require the exact $kind snapshot digest."
+                }
+                $bound.SourceSha = '0' * 40
+                if (Test-DrRestorationEvidence @bound) { throw "SSH recovery accepted a foreign $kind source." }
             }
         }
         $args.Result = $ui
