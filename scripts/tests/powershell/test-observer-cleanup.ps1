@@ -18,6 +18,35 @@ function Assert-Fails {
     throw "Expected failure: $Expected"
 }
 
+# Exercise the exact deadline boundary without waiting on a real task.
+& {
+    function Get-ObserverPollTick { $probe.now }
+    function Start-Sleep { param($Milliseconds) $probe.now += $Milliseconds }
+    foreach ($delay in 499, 500, 501) {
+        $probe = @{now=0L; reads=0}
+        $wait = {
+            Wait-ObserverTaskTerminal -Label 'GUI acceptance' -TimeoutSeconds 1 -IntervalMilliseconds 500 -Poll {
+                $probe.reads++
+                $probe.now += $delay
+                [pscustomobject]@{terminal=$true}
+            }
+        }
+        if ($delay -lt 500) {
+            if (-not (& $wait).terminal) { throw 'A timely terminal result was lost.' }
+        } else {
+            Assert-Fails $wait 'GUI acceptance timed out'
+        }
+        if ($probe.reads -ne 1) { throw 'A terminal read was retried.' }
+    }
+    $probe = @{now=0L}
+    Assert-Fails {
+        Wait-ObserverTaskTerminal -Label 'GUI acceptance' -TimeoutSeconds 1 -IntervalMilliseconds 5000 -Poll {
+            throw 'An expired poll started a remote read.'
+        }
+    } 'GUI acceptance timed out'
+    if ($probe.now -ne 1000) { throw 'The poll slept beyond the remaining budget.' }
+}
+
 # Execute the producer's initial owned lifetime branch with a native probe stub.
 # The separate Windows acceptance contract exercises the real retained handle.
 & {
@@ -1145,9 +1174,15 @@ Invoke-DrTestPowerShellModuleScope -Kind controller -Action {
                 [pscustomobject]@{ State = 'Ready'; TaskName = $name.ToUpperInvariant() }
             }
         }
+        function Get-DrVmCommandLineArguments {
+            param($CommandLine)
+            if ($CommandLine.EndsWith(' -unreadable')) { throw 'Observer argument parsing failed.' }
+            # Only the arguments used by the inert process inventory below.
+            return ,([string[]]@('pwsh', '-File', $CommandLine.Substring(11).Trim('"')))
+        }
         function Get-CimInstance {
             [CmdletBinding()]
-            param($ClassName)
+            param($ClassName, $OperationTimeoutSec)
             $probe.processReads++
             if ($mode -ceq 'empty-process-inventory') { return }
             [pscustomobject]@{ Name = 'System'; CommandLine = $null }
@@ -1166,6 +1201,12 @@ Invoke-DrTestPowerShellModuleScope -Kind controller -Action {
             }
             if ($mode -ceq 'opaque-cmd') {
                 [pscustomobject]@{ Name = 'cmd.exe'; CommandLine = '  ' }
+            }
+            if ($mode -ceq 'unquoted-exits' -and $probe.processReads -eq 1) {
+                [pscustomobject]@{ Name = 'pwsh.exe'; CommandLine = 'pwsh -File ' + $observer.ToUpperInvariant() }
+            }
+            if ($mode -ceq 'argument-error') {
+                [pscustomobject]@{ Name = 'pwsh.exe'; CommandLine = 'pwsh -File ' + $observer + ' -unreadable' }
             }
             if ($mode -ceq 'observer-exits' -and $probe.processReads -eq 1) {
                 [pscustomobject]@{ Name = 'pwsh.exe'; CommandLine = 'pwsh -File "' + $observer + '"' }
@@ -1187,6 +1228,8 @@ Invoke-DrTestPowerShellModuleScope -Kind controller -Action {
             @{ Mode = 'removal-read-denied'; Error = 'Task inventory access denied.'; Reads = 1; Removed = $true },
             @{ Mode = 'task-remains'; Error = 'could not prove the original observer task was removed'; Reads = 1; Removed = $true },
             @{ Mode = 'no-observer-candidates'; Error = $null; Reads = 1; Removed = $true },
+            @{ Mode = 'unquoted-exits'; Error = $null; Reads = 2; Removed = $true },
+            @{ Mode = 'argument-error'; Error = 'Observer argument parsing failed.'; Reads = 1; Removed = $false },
             @{ Mode = 'observer-exits'; Error = $null; Reads = 2; Removed = $true }
         )
         foreach ($case in $cases) {
@@ -1263,6 +1306,8 @@ try {
                 $polls = @($ast.FindAll({
                     param($node)
                     $node -is [Management.Automation.Language.ScriptBlockExpressionAst] -and
+                        $node.Parent -is [Management.Automation.Language.CommandAst] -and
+                        $node.Parent.GetCommandName() -ceq 'Invoke-Command' -and
                         $node.Extent.Text -match '(?m)^\s+task_result\s*=' -and
                         $node.Extent.Text -match '\bGet-ScheduledTaskInfo\b'
                 }, $true))
@@ -1387,7 +1432,7 @@ try {
         }
         $ui.failure_reason = 'high_contrast_restore_failed'
         $rescue = [ordered]@{
-            status = 'passed'; restoration_verified = $true; source_sha = $source
+            schema_version = 1; status = 'passed'; restoration_verified = $true; source_sha = $source
             acceptance_script_sha256 = $observer; snapshot_sha256 = $snapshotRow.sha256
         }
         $rescueRow = Write-PreservedFixture -Leaf 'high-contrast-rescue-result.json' -Value $rescue
@@ -1446,6 +1491,41 @@ try {
         if (-not (Test-DrControllerPreservedOutputCleanupAuthorization @args)) {
             throw 'Verified text-scale restoration did not authorize failed evidence cleanup.'
         }
+        # A failed restore can leave the primary setting null or absent. The
+        # rescue must still bind the exact restored snapshot in that case.
+        foreach ($kind in 'text-scale', 'high-contrast') {
+            $args.HighContrastRequested = $kind -ceq 'high-contrast'
+            $args.AcceptanceMode = if ($args.HighContrastRequested) { 'appearance-pair' } else { 'text-scale' }
+            $row = if ($args.HighContrastRequested) { $snapshotRow } else { $scaleRow }
+            $failed = [pscustomobject]@{
+                schema_version = 1; source_sha = $source; status = 'failed'
+                failure_reason = 'gui_regression_observer_failed'; text_scale = $null
+            }
+            $args.Result = $failed
+            $summary = Write-PreservedFixture -Leaf 'acceptance-result.json' -Value $failed
+            $args.Inventory = @($row, $summary)
+            if (Test-DrControllerPreservedOutputCleanupAuthorization @args) {
+                throw "Missing $kind rescue authorized cleanup."
+            }
+            $rescue.restoration_verified = $true
+            foreach ($hash in @($row.sha256, ('0' * 64))) {
+                $rescue.snapshot_sha256 = $hash
+                $args.Inventory = @($row, $summary,
+                    (Write-PreservedFixture -Leaf "$kind-rescue-result.json" -Value $rescue))
+                if ((Test-DrControllerPreservedOutputCleanupAuthorization @args) -ne ($hash -ceq $row.sha256)) {
+                    throw "Cleanup did not follow the bound $kind rescue when the primary snapshot was unavailable."
+                }
+                $bound = @{Kind=$kind; OutputRoot=$output; SourceSha=$source; ObserverSha256=$observer}
+                if ((Test-DrRestorationEvidence @bound) -ne ($hash -ceq $row.sha256)) {
+                    throw "SSH recovery did not require the exact $kind snapshot digest."
+                }
+                $bound.SourceSha = '0' * 40
+                if (Test-DrRestorationEvidence @bound) { throw "SSH recovery accepted a foreign $kind source." }
+            }
+        }
+        $args.Result = $ui
+        $args.HighContrastRequested = $false
+        $args.AcceptanceMode = 'text-scale'
         $scale.restored.ui_settings_raw_factor = 1.000002
         $args.Inventory = @((Write-PreservedFixture -Leaf 'text-scale-snapshot.json' -Value $scale),
             (Write-PreservedFixture -Leaf 'acceptance-result.json' -Value $ui))
@@ -1690,11 +1770,11 @@ try {
                 }
                 [ordered]@{observer_lifecycle=$Result.observer_lifecycle;terminal=$true;exit_code=[long]$TaskResult}
             }
-            function Start-Sleep { param($Seconds); $probe.sleeps++ }
-            function Get-Date {
-                if ($probe.mode -cne 'timeout') { return Microsoft.PowerShell.Utility\Get-Date }
-                $probe.clock_reads++
-                [datetime]::new(2000, 1, 1).AddSeconds($(if ($probe.clock_reads -eq 1) { 0 } else { 121 }))
+            function Start-Sleep { param($Milliseconds); $probe.sleeps++ }
+            function Get-ObserverPollTick {
+                if (($probe.mode -ceq 'timeout' -and $probe.polls -ge 1) -or
+                    ($probe.mode -ceq 'late-terminal' -and $probe.polls -eq 3)) { return 120000L }
+                return 0L
             }
             function Copy-Item {
                 param($LiteralPath, $Destination, $FromSession)
@@ -1706,9 +1786,9 @@ try {
                 [IO.File]::Copy($LiteralPath, $Destination)
             }
             foreach ($kind in @('text-scale', 'high-contrast')) {
-                foreach ($mode in @('passed', 'failed-result', 'nonzero', 'timeout', 'terminal-read-denied')) {
+                foreach ($mode in @('passed', 'failed-result', 'nonzero', 'timeout', 'late-terminal', 'terminal-read-denied')) {
                     $probe = [pscustomobject]@{
-                        registered = $false; started = $false; polls = 0; copies = 0; sleeps = 0; clock_reads = 0
+                        registered = $false; started = $false; polls = 0; copies = 0; sleeps = 0
                         mode = $mode; arguments = ''; result_leaf = ''; observer_path = ''; bundle_path = ''; input_sha256 = ''
                     }
                     $name = "rescue-$kind-$mode"
@@ -1734,9 +1814,10 @@ try {
                         $arguments.Appearance = 'system'
                     }
                     if ($mode -ceq 'passed') { & $command @arguments }
-                    elseif ($mode -ceq 'timeout') {
+                    elseif ($mode -in 'timeout','late-terminal') {
+                        $expectedPolls = if ($mode -eq 'timeout') { 1 } else { 3 }
                         Assert-Fails { & $command @arguments } 'timed out before the scheduled task reached its terminal state'
-                        if ($probe.copies -ne 0 -or $probe.polls -ne 1) { throw 'A nonterminal rescue copied evidence or lost its timeout.' }
+                        if ($probe.copies -ne 0 -or $probe.polls -ne $expectedPolls) { throw 'An expired rescue copied evidence or lost its timeout.' }
                         continue
                     }
                     elseif ($mode -ceq 'terminal-read-denied') {
@@ -1760,7 +1841,7 @@ try {
             }
             foreach ($kind in @('text-scale', 'high-contrast')) {
                 $probe = [pscustomobject]@{
-                    registered=$false;started=$false;polls=0;copies=0;sleeps=0;clock_reads=0
+                    registered=$false;started=$false;polls=0;copies=0;sleeps=0
                     mode='passed';arguments='';result_leaf='';observer_path='';bundle_path='';input_sha256=''
                 }
                 $name = 'rescue-pair-' + $kind
@@ -1806,7 +1887,7 @@ try {
             $script:DrVmV2RescueExecutions = [Collections.Generic.List[object]]::new()
             foreach ($kind in @('text-scale', 'high-contrast')) {
                 $probe = [pscustomobject]@{
-                    registered=$false;started=$false;polls=0;copies=0;sleeps=0;clock_reads=0
+                    registered=$false;started=$false;polls=0;copies=0;sleeps=0
                     mode='v2-passed';arguments='';result_leaf='';observer_path='';bundle_path='';input_sha256=''
                 }
                 $name = "rescue-v2-$kind"

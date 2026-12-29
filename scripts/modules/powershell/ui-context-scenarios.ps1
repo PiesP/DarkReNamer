@@ -2820,6 +2820,7 @@ function Invoke-ObserverAppearanceSystemProbe {
         [DarkReNamerVmAcceptanceNative]::ApplyHighContrast($original.Flags, $original.Scheme)
         $restored = Wait-HighContrastRestoration -Expected $original -ReadSnapshot { [DarkReNamerVmAcceptanceNative]::GetHighContrastSnapshot() } `
             -Label 'appearance pair High Contrast restoration' -AllowPaletteRestore -MaximumAttempts 24 -FallbackAttempts 12
+        Assert-HighContrastProfileAgreement -Expected $original
         Write-JsonUtf8Bom -Path $restorePath -Value ([ordered]@{
             schema_version = 2; source_sha = $SourceSha; acceptance_script_sha256 = $AcceptanceScriptSha256
             restoration_required = $false; original = ConvertTo-HighContrastDocumentSnapshot -Snapshot $original

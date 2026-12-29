@@ -1437,55 +1437,10 @@ function Test-DrControllerPreservedOutputCleanupAuthorization {
                 ($AcceptanceMode -ceq 'appearance-pair' -and $TextScalePercent -eq 150)) { 'text-scale' })
         )) {
             if (-not $kind) { continue }
-            $snapshotLeaf = $kind + '-snapshot.json'
-            if ($kind -ceq 'high-contrast') { $snapshotLeaf = 'high-contrast-restore.json' }
-            $rescueLeaf = $kind + '-rescue-result.json'
-            if (-not $seen.Contains($snapshotLeaf)) { return $false }
-            $snapshotPath = Join-Path $OutputRoot $snapshotLeaf
-            $snapshotHash = (Get-FileHash -LiteralPath $snapshotPath -Algorithm SHA256).Hash.ToLowerInvariant()
-            $reference = if ($kind -ceq 'high-contrast') {
-                $Result.high_contrast.snapshot
-            } else { $Result.text_scale.snapshot }
-            if ($seen.Contains($rescueLeaf)) {
-                $rescue = Get-Content -LiteralPath (Join-Path $OutputRoot $rescueLeaf) -Raw | ConvertFrom-Json
-                if ($rescue.status -cne 'passed' -or $rescue.restoration_verified -isnot [bool] -or
-                    -not $rescue.restoration_verified -or $rescue.source_sha -cne $sourceSha -or
-                    $rescue.acceptance_script_sha256 -cne $ObserverSha256 -or
-                    $rescue.snapshot_sha256 -cne $snapshotHash) { return $false }
+            if (-not (Test-DrRestorationEvidence -Kind $kind -OutputRoot $OutputRoot `
+                -SourceSha $sourceSha -ObserverSha256 $ObserverSha256 -Result $Result -Inventory $seen)) {
+                return $false
             }
-            elseif ($null -eq $reference -or $reference.file -cne $snapshotLeaf -or
-                $reference.sha256 -cne $snapshotHash) { return $false }
-            $snapshot = Get-Content -LiteralPath $snapshotPath -Raw | ConvertFrom-Json
-            $expectedSchema = if ($kind -ceq 'high-contrast') { 2 } else { 1 }
-            $required = if ($kind -ceq 'high-contrast') { $false } else { $true }
-            if ($snapshot.schema_version -ne $expectedSchema -or
-                $snapshot.source_sha -cne $sourceSha -or
-                $snapshot.acceptance_script_sha256 -cne $ObserverSha256 -or
-                $snapshot.restoration_required -isnot [bool] -or
-                $snapshot.restoration_required -ne $required -or
-                $snapshot.restoration_verified -isnot [bool] -or
-                -not $snapshot.restoration_verified -or $null -eq $snapshot.original -or
-                $null -eq $snapshot.restored) { return $false }
-            # Match the observer's established equality rules without modifying
-            # the retained raw document. Null and empty Scheme are equivalent;
-            # UISettings float samples have the observer's existing tolerance.
-            $original = $snapshot.original | ConvertTo-Json -Depth 20 | ConvertFrom-Json
-            $restored = $snapshot.restored | ConvertTo-Json -Depth 20 | ConvertFrom-Json
-            if ($kind -ceq 'high-contrast') {
-                if (-not [string]::Equals([string]$original.scheme, [string]$restored.scheme,
-                    [StringComparison]::Ordinal)) { return $false }
-                $restored.scheme = $original.scheme
-            } else {
-                if (($original.ui_settings_raw_factor -isnot [double] -and
-                        $original.ui_settings_raw_factor -isnot [long]) -or
-                    ($restored.ui_settings_raw_factor -isnot [double] -and
-                        $restored.ui_settings_raw_factor -isnot [long]) -or
-                    -not ([Math]::Abs([double]$original.ui_settings_raw_factor -
-                        [double]$restored.ui_settings_raw_factor) -lt 0.000001)) { return $false }
-                $restored.ui_settings_raw_factor = $original.ui_settings_raw_factor
-            }
-            if (($original | ConvertTo-Json -Depth 20 -Compress) -cne
-                ($restored | ConvertTo-Json -Depth 20 -Compress)) { return $false }
         }
         return $true
     } catch { return $false }
@@ -2085,7 +2040,7 @@ try {
         }
         $session = New-SshControllerSession -HostAlias $SshHost @connection
     }
-    $endpoint = Invoke-Command -Session $session -ScriptBlock {
+    $readEndpoint = {
         $platform = [Environment]::OSVersion.Platform.ToString()
         $isAdministrator = $false
         if ($platform -ceq 'Win32NT') {
@@ -2102,6 +2057,7 @@ try {
             } else { $null }
         }
     }
+    $endpoint = Invoke-Command -Session $session -ScriptBlock $readEndpoint
     if ($endpoint.platform -cne 'Win32NT') {
         throw 'The selected transport endpoint must be the configured Windows VM.'
     }
@@ -2134,7 +2090,7 @@ try {
             throw 'Native controller refused guest staging.'
         }
     }
-    $desktop = Invoke-Command -Session $session -ArgumentList $ExpectedDesktopSid -ScriptBlock {
+    $readDesktop = {
         param($expectedSid)
         $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         if ($expectedSid -and $sid -cne $expectedSid) { throw 'RDP profile and controller account differ.' }
@@ -2157,24 +2113,36 @@ public static class VmDesktopState {
         if ($localUser.Count -ne 1) { throw 'The VM test account must be local.' }
         $deadline = (Get-Date).AddSeconds(30)
         do {
-            $sessions = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid).Sid -eq $sid } | Select-Object -ExpandProperty SessionId -Unique)
+            $shells = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid).Sid -eq $sid })
+            $sessions = @($shells | Select-Object -ExpandProperty SessionId -Unique)
             $unlocked = @($sessions | Where-Object { $candidate = $_; [VmDesktopState]::Active($candidate) -and -not (Get-Process LogonUI -ErrorAction SilentlyContinue | Where-Object SessionId -eq $candidate) })
             if ($unlocked.Count -eq 1) { break }
             Start-Sleep -Milliseconds 500
         } while ((Get-Date) -lt $deadline)
         if ($unlocked.Count -ne 1 -or $unlocked[0] -le 0) { throw 'Log in to one unlocked desktop with the configured VM test account.' }
         if (-not (Test-Path "$env:SystemRoot\System32\VCRUNTIME140.dll")) { throw 'Install the Microsoft x64 Visual C++ runtime in the VM before testing.' }
-        [pscustomobject]@{sid = $sid; session_id = $unlocked[0]}
+        $selected = @($shells | Where-Object SessionId -eq $unlocked[0])
+        $identity = @($selected | ForEach-Object {
+            if ($_.CreationDate -is [datetime] -and $_.ProcessId -gt 0) {
+                "$($_.ProcessId)/$($_.CreationDate.ToUniversalTime().Ticks)"
+            }
+        } | Sort-Object)
+        [pscustomobject]@{
+            sid = $sid
+            session_id = $unlocked[0]
+            shell_identity = if ($identity.Count -eq $selected.Count) { $identity -join ',' }
+        }
     }
+    $desktop = Invoke-Command -Session $session -ArgumentList $ExpectedDesktopSid -ScriptBlock $readDesktop
     $anchorSourceSha = if ($candidateLane) { [string]$manifest.harness.source_sha } else {
         [string]$manifest.source_sha
     }
     $anchorBundleSha256 = (Get-FileHash -LiteralPath $bundleManifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    $workspaceRoots = Invoke-Command -Session $session `
-        -ArgumentList $taskName,$desktop.sid,$desktop.session_id,$ownedV2,$AcceptanceProfileSha256,$anchorSourceSha,$anchorBundleSha256,$transport.vm_id,$script:DrOwnedRootGuardSource -ScriptBlock {
-        param($name,$runnerSid,$runnerSession,$useV2,$profileSha256,$sourceSha,$bundleSha256,$vmId,$ownedGuardSource)
-        if (($useV2 -and $null -ne $name) -or
-            (-not $useV2 -and $name -cnotmatch '^DarkReNamerTests-[0-9a-f]{32}$') -or
+    $initializeWorkspace = {
+        param($name,$runnerSid,$runnerSession,$useV2,$profileSha256,$sourceSha,$bundleSha256,$vmId,$ownedGuardSource,$restoreBinding)
+        $allocateName = $useV2 -and $null -eq $restoreBinding
+        if (($allocateName -and $null -ne $name) -or
+            (-not $allocateName -and $name -cnotmatch '^DarkReNamerTests-[0-9a-f]{32}$') -or
             $runnerSid -cnotmatch '^S-1-5-21-(\d+-){2}\d+-\d+$' -or
             $runnerSession -le 0) {
             throw 'The VM workspace identity is invalid.'
@@ -2337,8 +2305,9 @@ public static class DarkReNamerVmControllerWorkspace {
                 $ownerSid -notin @('S-1-5-18','S-1-5-32-544')) {
                 throw 'The protected VM workspace base is unsafe or has an unexpected owner.'
             }
-            Set-Acl -LiteralPath $base -AclObject $baseSecurity
+            if ($null -eq $restoreBinding) { Set-Acl -LiteralPath $base -AclObject $baseSecurity }
         }
+        elseif ($null -ne $restoreBinding) { throw 'SSH rescue workspace base is missing.' }
         else {
             New-DrVmSecuredDirectory -Security $baseSecurity -Path $base
         }
@@ -2736,6 +2705,24 @@ public static class DarkReNamerVmControllerWorkspace {
                     [StringComparison]::OrdinalIgnoreCase
                 )) {
                 throw 'The VM runtime root must be the controller-created guest runtime directory.'
+            }
+            # A failed observer can remove its runtime before the restore-only
+            # task is registered. Pin the original parent throughout creation.
+            if ($TrustedResultLeaf -cin @('text-scale-rescue-result.json', 'high-contrast-rescue-result.json') -and
+                -not (Test-Path -LiteralPath $expectedRuntimeRoot -ErrorAction Stop)) {
+                $record = $global:DrVmOwnedRootRecords.guest
+                if ($record.path -cne $guestRootFull -or $guestRootFull -cne (Join-Path $base $TaskName)) {
+                    throw 'Rescue runtime parent differs from the original guest root.'
+                }
+                $parentGuard = [DarkReNamerVmOwnedRootGuard]::new($guestRootFull, $false)
+                try {
+                    $parentGuard.Assert($record.base_file_id, $record.file_id)
+                    $security = $parentGuard.Security()
+                    if ($security[0] -cne $record.owner_sid -or $security[1] -cne $record.acl_sddl) {
+                        throw 'Rescue runtime parent security changed.'
+                    }
+                    [void](New-DrVmGuestDirectory -ParentPath $guestRootFull -Leaf 'runtime' -UserSid $UserSid)
+                } finally { $parentGuard.Dispose() }
             }
             Assert-TaskInputPath -Path $runtimeRootFull
             function Assert-ProtectedRuntimeDirectory {
@@ -4461,6 +4448,33 @@ public static class DrVmCommandLineNative {
             finally { [void][DrVmCommandLineNative]::LocalFree($argumentVector) }
             return ,([string[]]$arguments.ToArray())
         }
+        if ($null -ne $restoreBinding) {
+            # A new runspace cannot recover any held V2 process handles. Only
+            # the original registration and directories may be used for rescue.
+            $ErrorActionPreference = 'Stop'
+            $saved = $restoreBinding | ConvertFrom-Json
+            if ($saved.task.name -cne $name -or $saved.sid -cne $runnerSid -or
+                $saved.session -ne $runnerSession) {
+                throw 'SSH rescue registration identity changed.'
+            }
+            $global:DrVmRescueGuards = @()
+            foreach ($role in 'guest', 'trusted') {
+                $record = $saved.roots.$role
+                $leaf = if ($role -ceq 'trusted') { $name + '-trusted' } else { $name }
+                if ($record.path -cne (Join-Path $base $leaf)) { throw 'SSH rescue root path changed.' }
+                $guard = [DarkReNamerVmOwnedRootGuard]::new($record.path, $false)
+                $global:DrVmRescueGuards += $guard
+                $guard.Assert($record.base_file_id, $record.file_id)
+                $security = $guard.Security()
+                if ($security[0] -cne $record.owner_sid -or $security[1] -cne $record.acl_sddl) {
+                    throw 'SSH rescue root security changed.'
+                }
+            }
+            $global:DrVmOwnedRootRecords = $saved.roots
+            $global:DrVmTaskBinding = $saved.task
+            Assert-DrVmRegisteredTask $name
+            return
+        }
         function global:Test-DrVmCanonicalSystemBinaryPath {
             param(
                 [Parameter(Mandatory)][string] $Path,
@@ -4902,6 +4916,8 @@ public static class DrVmCommandLineNative {
             } else { $null }
         }
     }
+    $workspaceRoots = Invoke-Command -Session $session `
+        -ArgumentList $taskName,$desktop.sid,$desktop.session_id,$ownedV2,$AcceptanceProfileSha256,$anchorSourceSha,$anchorBundleSha256,$transport.vm_id,$script:DrOwnedRootGuardSource -ScriptBlock $initializeWorkspace
     if ($ownedV2) {
         $taskName = [string]$workspaceRoots.run_name
         if ($taskName -cnotmatch '^DarkReNamerTests-[0-9a-f]{32}$') {
@@ -4932,47 +4948,48 @@ public static class DrVmCommandLineNative {
             -Destination (Join-GuestWindowsPath -Root $guestRoot -Leaf $record.file) `
             -ToSession $session
     }
-    $transferredTooling = Invoke-Command `
-        -Session $session `
-        -ArgumentList $guestRoot,$toolingTransfer.manifest_sha256,$toolingTransfer.records `
-        -ScriptBlock {
-            param($root,$manifestSha256,$records)
-            $manifestPath = Join-Path $root 'tooling-bundle.json'
-            if ((Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash -ine
-                $manifestSha256) {
-                throw 'Transferred tooling manifest hash mismatch.'
+    $verifyTransfer = {
+        param($root,$manifestSha256,$records)
+        $manifestPath = Join-Path $root 'tooling-bundle.json'
+        if ((Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash -ine
+            $manifestSha256) {
+            throw 'Transferred tooling manifest hash mismatch.'
+        }
+        foreach ($record in @($records)) {
+            $path = Join-Path $root $record.file
+            $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+            if ($item.PSIsContainer -or
+                ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+                $item.Length -ne [long]$record.bytes -or
+                (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $record.sha256) {
+                throw "Transferred tooling module hash mismatch: $($record.role)."
             }
-            foreach ($record in @($records)) {
-                $path = Join-Path $root $record.file
-                $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
-                if ($item.PSIsContainer -or
-                    ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
-                    $item.Length -ne [long]$record.bytes -or
-                    (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $record.sha256) {
-                    throw "Transferred tooling module hash mismatch: $($record.role)."
-                }
+        }
+        $global:DrVmToolingManifestSha256 = ([string]$manifestSha256).ToLowerInvariant()
+        $global:DrVmToolingRecords = @($records | ForEach-Object {
+            [pscustomobject]@{
+                role = [string]$_.role
+                file = [string]$_.file
+                sha256 = ([string]$_.sha256).ToLowerInvariant()
+                bytes = [long]$_.bytes
             }
-            $global:DrVmToolingManifestSha256 = ([string]$manifestSha256).ToLowerInvariant()
-            $global:DrVmToolingRecords = @($records | ForEach-Object {
-                [pscustomobject]@{
-                    role = [string]$_.role
-                    file = [string]$_.file
-                    sha256 = ([string]$_.sha256).ToLowerInvariant()
+        })
+        [pscustomobject]@{
+            manifest_sha256 = $manifestSha256
+            records = @($records | ForEach-Object {
+                [ordered]@{
+                    role = $_.role
+                    file = $_.file
+                    sha256 = $_.sha256
                     bytes = [long]$_.bytes
                 }
             })
-            [pscustomobject]@{
-                manifest_sha256 = $manifestSha256
-                records = @($records | ForEach-Object {
-                    [ordered]@{
-                        role = $_.role
-                        file = $_.file
-                        sha256 = $_.sha256
-                        bytes = [long]$_.bytes
-                    }
-                })
-            }
         }
+    }
+    $transferredTooling = Invoke-Command `
+        -Session $session `
+        -ArgumentList $guestRoot,$toolingTransfer.manifest_sha256,$toolingTransfer.records `
+        -ScriptBlock $verifyTransfer
     $transport['tooling'] = $transferredTooling
     # A narrow, fully owned PS5 registration query finishes before either baseline.
     $spotlightPreflightJson = @(Invoke-Command -Session $session -ArgumentList $guestRoot,$desktop.sid,$ownedV2 -ScriptBlock {
@@ -5168,8 +5185,8 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
         # The remote call can register and start the task before returning.
         # Retain the uncertain-start cleanup path for either outcome.
         $candidateTaskMayHaveStarted = $true
-        $acceptanceEngine = Invoke-Command -Session $session -ArgumentList $guestRoot,$desktop.sid,$desktop.session_id,$taskName,$TestTimeoutSeconds,$SuiteTimeoutSeconds,$observer.sha256,$AcceptanceMode,$AcceptanceAppearance,$AcceptanceTextScalePercent,([bool]$AcceptanceHighContrast),([bool]$AcceptanceClipboard),([bool]$AcceptanceCaptureNativeMenu),([bool]$AcceptanceCaptureAdvancedAppearance),$trustedBundleRecords,$inputManifestSha256,$ownedV2,$v2Engine -ScriptBlock {
-            param($root,$sid,$desktopSession,$name,$testTimeout,$suiteTimeout,$observerHash,$mode,$appearance,$textScale,$highContrast,$clipboard,$captureNativeMenu,$captureAdvancedAppearance,$bundleRecords,$inputManifestHash,$v2,$preflightEngine)
+        $acceptanceEngine = Invoke-Command -Session $session -ArgumentList $guestRoot,$desktop.sid,$desktop.session_id,$taskName,$TestTimeoutSeconds,$SuiteTimeoutSeconds,$observer.sha256,$AcceptanceMode,$AcceptanceAppearance,$AcceptanceTextScalePercent,([bool]$AcceptanceHighContrast),([bool]$AcceptanceClipboard),([bool]$AcceptanceCaptureNativeMenu),([bool]$AcceptanceCaptureAdvancedAppearance),$trustedBundleRecords,$inputManifestSha256,$ownedV2,$v2Engine,($transportKind -ceq 'ssh') -ScriptBlock {
+            param($root,$sid,$desktopSession,$name,$testTimeout,$suiteTimeout,$observerHash,$mode,$appearance,$textScale,$highContrast,$clipboard,$captureNativeMenu,$captureAdvancedAppearance,$bundleRecords,$inputManifestHash,$v2,$preflightEngine,$ssh)
             $observerPath = Join-Path $root 'windows-vm-acceptance.ps1'
             if ((Get-FileHash -LiteralPath $observerPath -Algorithm SHA256).Hash -ine $observerHash) { throw 'Transferred acceptance observer hash mismatch.' }
             $bundle = Join-Path $root 'bundle'
@@ -5255,6 +5272,17 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                     throw 'Registered runtime executable differs from the verified trusted copy.'
                 }
             }
+            # Capture the original registration before launch. Windows PowerShell
+            # 5.1 cannot parse this conditional pipeline inside the reply literal.
+            $observerBinding = if ($ssh -and ($mode -ceq 'text-scale' -or $highContrast -or
+                ($mode -ceq 'appearance-pair' -and $textScale -eq 150))) {
+                [ordered]@{
+                    task = $global:DrVmTaskBinding
+                    roots = $global:DrVmOwnedRootRecords
+                    sid = $sid
+                    session = $desktopSession
+                } | ConvertTo-Json -Depth 5 -Compress -ErrorAction Stop
+            }
             Start-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
             [pscustomobject]@{
                 executable = 'pwsh.exe'
@@ -5265,6 +5293,7 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                 action_executable = if ($v2) { [string]$actualAction.Path } else { $powerShell }
                 action_arguments = if ($v2) { [string]$actualAction.Arguments } else { $observerArguments }
                 action_working_directory = if ($v2) { [string]$actualAction.WorkingDirectory } else { $root }
+                restore_binding = $observerBinding
                 task_principal_sid = $actualPrincipalSid
                 trusted_application_path = $trustedApplicationPath
                 trusted_application_sha256 = $trustedApplicationSha256
@@ -5324,12 +5353,9 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
             effective_policy = [string]$acceptanceEngine.effective_policy
         }
         $transport.status = 'running'
-        $deadline = (Get-Date).AddSeconds($SuiteTimeoutSeconds)
-        $state = [pscustomobject]@{result_status=$null;task_state='starting';task_result=$null}
         $pollFailure = $null
         try {
-            do {
-                Start-Sleep -Seconds 5
+            $state = Wait-ObserverTaskTerminal -TimeoutSeconds $SuiteTimeoutSeconds -IntervalMilliseconds 5000 -Label 'GUI acceptance' -Poll {
                 $state = Invoke-Command -Session $session -ArgumentList $trustedTaskRoot,$taskName -ErrorAction Stop -ScriptBlock {
                     param($trustedRoot,$name)
                     $info = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop
@@ -5340,7 +5366,7 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                         $terminalInfo = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop
                         $taskResult = $terminalInfo.LastTaskResult
                     }
-            $file = Join-Path (Join-Path $trustedRoot 'out') 'acceptance-result.json'
+                    $file = Join-Path (Join-Path $trustedRoot 'out') 'acceptance-result.json'
                     $resultStatus = $null
                     if (Test-Path -LiteralPath $file) {
                         try {
@@ -5355,19 +5381,15 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                         last_run_time_ticks = [long]$info.LastRunTime.Ticks
                     }
                 }
-                $state = Resolve-ObserverTaskPollState `
+                Resolve-ObserverTaskPollState `
                     -ResultStatus $state.result_status `
                     -TaskState $state.task_state `
                     -TaskResult $state.task_result `
                     -RegisteredLastRunTimeTicks $acceptanceEngine.registered_last_run_time_ticks `
                     -LastRunTimeTicks $state.last_run_time_ticks
-                if ($state.terminal) { break }
-            } while ((Get-Date) -lt $deadline)
+            }
         }
         catch { $pollFailure = $_ }
-        if ($null -eq $pollFailure -and ($null -eq $state -or -not $state.terminal)) {
-            $pollFailure = [InvalidOperationException]::new('GUI acceptance timed out before the scheduled task reached its terminal state.')
-        }
         if ($null -eq $pollFailure -and
             $state.result_status -notin @('review_required', 'failed', 'environment_blocked', 'unsupported', 'not_run')) {
             $pollFailure = [InvalidOperationException]::new('Acceptance task reached terminal state without a bounded result document.')
@@ -5384,7 +5406,49 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
         }
         if ($null -ne $pollFailure) {
             $transport.observer_error = 'The acceptance observer did not return a valid terminal result; inspect transport-error.txt.'
-            Invoke-AcceptancePollFailureRescue `
+            $reconnect = $null
+            if ($transportKind -ceq 'ssh' -and $session.State -in 'Broken','Closed' -and
+                $acceptanceEngine.restore_binding) {
+                $evidence = [ordered]@{
+                    original_session = $session.InstanceId.ToString('D')
+                    replacement_session = $null
+                    workspace_requested = $false
+                    binding_verified = $false
+                    primary_retired = $false
+                    restore_completed = $false
+                    rescue_retired = $false
+                    session_closed = $false
+                    root_records = $null
+                }
+                $transport['observer_reconnect'] = $evidence
+                $reconnect = @{
+                    HostAlias = $SshHost
+                    SourceSha = $expectedAcceptanceSourceSha
+                    Binding = $acceptanceEngine.restore_binding
+                    Evidence = $evidence
+                    Initialize = {
+                        param($replacement, $request)
+                        $current = Invoke-Command -Session $replacement -ScriptBlock $readEndpoint -ErrorAction Stop
+                        if ($current.platform -cne 'Win32NT' -or $current.is_administrator -isnot [bool] -or
+                            -not $current.is_administrator) { throw 'SSH rescue requires the Windows administrator endpoint.' }
+                        Assert-SshPowerShellVersion -Version $current.powershell_version -Context 'SSH rescue'
+                        Assert-DrControllerGuestVmIdentity -ExpectedGuestVmId $ExpectedGuestVmId -Endpoint $current `
+                            -Transport @{} -Acceptance $true -AcceptanceInput $acceptanceInput
+                        $seat = Invoke-Command -Session $replacement -ArgumentList $desktop.sid -ScriptBlock $readDesktop -ErrorAction Stop
+                        if ($seat.sid -cne $desktop.sid -or $seat.session_id -ne $desktop.session_id -or
+                            -not $desktop.shell_identity -or $seat.shell_identity -cne $desktop.shell_identity) {
+                            throw 'SSH rescue requires the original unlocked desktop.'
+                        }
+                        $request.Evidence.workspace_requested = $true
+                        Invoke-Command -Session $replacement -ScriptBlock $initializeWorkspace -ErrorAction Stop -ArgumentList `
+                            $taskName,$desktop.sid,$desktop.session_id,$ownedV2,$AcceptanceProfileSha256,$anchorSourceSha,
+                            $anchorBundleSha256,$transport.vm_id,$script:DrOwnedRootGuardSource,$request.Binding
+                        $null = Invoke-Command -Session $replacement -ErrorAction Stop -ScriptBlock $verifyTransfer `
+                            -ArgumentList $guestRoot,$toolingTransfer.manifest_sha256,$toolingTransfer.records
+                    }
+                }
+            }
+            Invoke-AcceptancePollFailureRescue -Reconnect $reconnect `
                 -Session $session `
                 -GuestRoot $guestRoot `
                 -DesktopSid $desktop.sid `
@@ -6246,6 +6310,9 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
     try {
         if ($session) {
             try {
+                if ($transport.Contains('observer_reconnect')) {
+                    throw 'The original SSH session was lost. Retain both roots for independent inspection.'
+                }
                 if ($guestRoot -and $taskName -cmatch '^DarkReNamerTests-[0-9a-f]{32}$') {
                     if ($nativePoll -and $transport.status -ceq 'collected') {
                         try {
@@ -7309,7 +7376,10 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
         }
     }
     finally {
-        if ($ownedV2 -and $null -ne $session) {
+        if ($ownedV2 -and $transport.Contains('observer_reconnect')) {
+            $transport['protected_anchor_error'] = 'Original SSH anchor closure is unverified after disconnection.'
+        }
+        elseif ($ownedV2 -and $null -ne $session) {
             try {
                 $anchorFinal = Invoke-Command -Session $session -ScriptBlock {
                     if ($null -eq $global:DrVmProtectedAnchorContext) {

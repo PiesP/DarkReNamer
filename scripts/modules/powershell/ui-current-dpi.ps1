@@ -1351,6 +1351,7 @@ finally {
                 -Label 'High Contrast restoration' `
                 -DiagnosticPath $diagnosticPath `
                 -AllowPaletteRestore:$highContrastState.changed
+            Assert-HighContrastProfileAgreement -Expected $highContrastState.original
             $highContrastState.restoration_verified = $true
             $highContrastResult.restoration = 'verified'
             Write-JsonUtf8Bom -Path $highContrastState.rescue_path -Value ([ordered]@{
@@ -1450,6 +1451,8 @@ finally {
     catch {
         $result.status = 'failed'
         $result.failure_reason = 'runtime_cleanup_failed'
+        try { $_ | Out-String -Width 4096 | Add-Content -LiteralPath $diagnosticPath -Encoding UTF8 }
+        catch {}
         if ($rawCandidate) {
             try {
                 $rawRuntimeRootAfter = Get-VmAutomatedRuntimeRootObservation -Root $runtimeRoot

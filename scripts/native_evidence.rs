@@ -1,4 +1,4 @@
-//! Validate native Windows libtest output and screenshot framing on the host.
+//! Validate native Windows libtest output and screenshot evidence on the host.
 //! Child crash tests can print their own (filtered) summaries before the parent.
 #![forbid(unsafe_code)]
 
@@ -128,8 +128,46 @@ fn png(data: &[u8]) -> Result<(u32, u32), &'static str> {
     Err(BAD_PNG)
 }
 
+// The GUI producer supplies a little-endian width and a row-major RGBA crop.
+// The offline verifier independently decodes the original PNG and measures it.
+fn ink(data: &[u8]) -> Result<String, &'static str> {
+    const BAD: &str = "Invalid native label crop.";
+    let (width, rgba) = data.split_first_chunk::<4>().ok_or(BAD)?;
+    let width = u32::from_le_bytes(*width) as usize;
+    if !(1..=8192).contains(&width)
+        || rgba.is_empty()
+        || !rgba.len().is_multiple_of(width * 4)
+        || rgba.len() / (width * 4) > 8192
+    {
+        return Err(BAD);
+    }
+    let (mut left, mut top, mut right, mut bottom, mut count) = (width, 8192, 0, 0, 0usize);
+    for (i, &[r, g, b, alpha]) in rgba.as_chunks::<4>().0.iter().enumerate() {
+        if alpha != 255 {
+            return Err("Raster proof requires an opaque screenshot.");
+        }
+        if r.max(g).max(b) < 120 {
+            let (x, y) = (i % width, i / width);
+            left = left.min(x);
+            right = right.max(x);
+            top = top.min(y);
+            bottom = y;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return Err("Native label crop contains no fixed-threshold ink.");
+    }
+    Ok(format!(
+        "{left} {top} {} {} {count}",
+        right - left + 1,
+        bottom - top + 1
+    ))
+}
+
 fn verify(input: impl Read, mode: &str) -> Result<String, &'static str> {
     let limit = match mode {
+        "ink" => 128 * 1024 * 1024 + 4,
         "png" => 128 * 1024 * 1024,
         "language" => 8 * 1024 * 1024,
         "main" | "suite" => LIMIT,
@@ -143,7 +181,9 @@ fn verify(input: impl Read, mode: &str) -> Result<String, &'static str> {
     if bytes.len() as u64 > limit {
         return Err("VM test output exceeds its size bound.");
     }
-    if matches!(mode, "main" | "suite") {
+    if mode == "ink" {
+        ink(&bytes)
+    } else if matches!(mode, "main" | "suite") {
         let s = parse(&bytes, mode == "main")?;
         Ok(format!(
             "{} {} {} {} 0",
@@ -180,6 +220,28 @@ mod tests {
     use super::*;
 
     const OK: &str = "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out;";
+
+    #[test]
+    fn label_crop_is_opaque_rectangular_and_strictly_below_threshold() {
+        let mut data = vec![
+            2, 0, 0, 0, 0, 120, 0, 255, 119, 119, 119, 255, 0, 0, 120, 255, 0, 0, 0, 255,
+        ];
+        assert_eq!(verify(&data[..], "ink").unwrap(), "1 0 1 2 2");
+        assert!(ink(&data[..16]).is_err());
+        assert!(ink(&data[..4]).is_err());
+        data[0] = 0;
+        assert!(ink(&data).is_err());
+        data[0] = 1;
+        assert_eq!(
+            ink(&data[..8]),
+            Err("Native label crop contains no fixed-threshold ink.")
+        );
+        data[7] = 254;
+        assert_eq!(
+            ink(&data),
+            Err("Raster proof requires an opaque screenshot.")
+        );
+    }
 
     #[test]
     fn selects_final_complete_parent() {

@@ -877,6 +877,15 @@ class GuiEvidenceTests(SyntheticFixtureTestCase):
         with self.assertRaisesRegex(evidence.EvidenceError, "journal_clean|normal_exit"):
             self.validate(self.standard)
 
+    def test_missing_default_enter_evidence_reports_the_failed_assertion(self):
+        raw_path = self.full / "output/acceptance-result.json"
+        raw = json.loads(raw_path.read_text())
+        del raw["assertions"]["scenario"]["mixed"]["default_enter_cancellation"]
+        write_json(raw_path, raw)
+        self.fixture.refresh(self.full)
+        with self.assertRaisesRegex(evidence.EvidenceError, "mixed_default_enter_cancelled"):
+            self.validate(self.full)
+
     def test_apply_entry_requires_a_real_public_ui_path(self):
         self.validate(self.standard)
         self.validate(self.tooltip)

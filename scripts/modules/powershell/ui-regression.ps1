@@ -242,8 +242,10 @@ function Invoke-TextScaleRescue {
         if ($null -eq $lock) { throw 'Another Windows VM test runner is using this interactive desktop.' }
         Initialize-TextScaleNative
         $current = Get-TextScaleSnapshot
-        if ($restore.document.restoration_verified -and
-            (Test-TextScaleSnapshotEqual -Expected $restore.expected -Actual $current)) {
+        if ($restore.document.restoration_verified) {
+            if (-not (Test-TextScaleSnapshotEqual -Expected $restore.expected -Actual $current)) {
+                throw 'Text scale changed after restoration; the current desktop was preserved.'
+            }
             $result.status = 'passed'; $result.action = 'no_op_already_restored'; $result.restoration_verified = $true; $result.failure_reason = $null
         }
         else {
@@ -258,8 +260,15 @@ function Invoke-TextScaleRescue {
         throw
     }
     finally {
-        if ($null -ne $lock) { Exit-DesktopTestLock -Lock $lock }
-        Write-ResultDocument -Root $Verified.root -Path $resultPath -Result $result
+        try { Exit-DesktopTestLock -Lock $lock }
+        catch {
+            $result.status = 'failed'
+            if (-not $result.failure_reason) { $result.failure_reason = 'desktop_lock_release_failed' }
+            $_ | Out-String | Add-Content -LiteralPath $errorPath -Encoding UTF8
+            $result.diagnostic = [ordered]@{ file = 'text-scale-rescue-error.txt'; sha256 = Get-LowerSha256 -Path $errorPath }
+            throw
+        }
+        finally { Write-ResultDocument -Root $Verified.root -Path $resultPath -Result $result }
     }
 }
 function Assert-GuiRegressionInvocationBinding {
@@ -633,14 +642,12 @@ function New-GuiRegressionResult {
         $result['product'] = $Verified.product
         $result['harness'] = $Verified.harness
         $result['observer_role'] = 'ui'
-    }
-    if ($Verified.lane -ceq 'candidate-gui-only') {
         $result['raw_layout_runs'] = @()
         $result['raw_text_scale'] = $null
         $result['raw_cleanup'] = $null
     }
     else {
-        if (-not $splitLane) { $result['source_sha'] = $Verified.source_sha }
+        $result['source_sha'] = $Verified.source_sha
         $result['process_lifecycles'] = [Collections.Generic.List[object]]::new()
     }
     $result['runner_sha256'] = $Verified.runner_sha256
@@ -674,6 +681,60 @@ function Get-GuiRegressionProcessLifecycleCollection {
     }
     return ,$Result.process_lifecycles
 }
+function Invoke-GuiRegressionObservation {
+    param(
+        [string] $Mode,
+        [object] $ManifestInput,
+        [string] $Appearance,
+        [string] $ExpectedScriptSha256,
+        [switch] $HighContrast,
+        [switch] $OwnedPerformance,
+        [hashtable] $Arguments,
+        [Collections.IDictionary] $Observations,
+        [Collections.IDictionary] $Assertions
+    )
+
+    # Live-input scenarios publish their candidate observations in their return
+    # value. Diagnostics update a shared sink so failures retain partial data.
+    if ($Mode -in @('standard', 'text-scale', 'full-context', 'tooltip')) {
+        if ($Mode -in @('standard', 'text-scale')) {
+            return Invoke-ObserverStandardScenario @Arguments -Appearance $Appearance
+        }
+        return Invoke-ObserverContextScenario @Arguments -Appearance $Appearance
+    }
+
+    $sink = [ordered]@{}
+    $Observations.scenario = $sink
+    $Assertions.scenario = $sink
+    if ($Mode -eq 'first-clear-observation') {
+        $Assertions['scope'] = 'first-clear-observation-v1'
+    }
+    switch ($Mode) {
+        'appearance-pair' {
+            Invoke-ObserverAppearancePairScenario @Arguments -ObservationSink $sink -SourceSha $ManifestInput.source_sha `
+                -AcceptanceScriptSha256 $ExpectedScriptSha256 -HighContrast:$HighContrast
+        }
+        'runtime-baseline' {
+            Invoke-ObserverRuntimeBaselineScenario @Arguments -ObservationSink $sink
+        }
+        'gui-apply-feedback' {
+            Invoke-ObserverGuiApplyFeedbackScenario @Arguments -ObservationSink $sink -Case ([string]$ManifestInput.request.gui_apply_case)
+        }
+        'icon-settlement' {
+            Invoke-ObserverIconSettlementScenario @Arguments -ObservationSink $sink -EndpointMethod ([string]$ManifestInput.request.endpoint_method)
+        }
+        { $_ -in @('performance-sample', 'first-clear-observation', 'picker-identity-observation', 'custom-input-identity-observation') } {
+            $order = if ($Mode -eq 'performance-sample') {
+                [string]$ManifestInput.request.performance_plan.long_path_order
+            } else { 'hidden-visible' }
+            Invoke-ObserverPerformanceSampleScenario @Arguments -ObservationSink $sink -LongPathOrder $order `
+                -ObserveFirstClear:($Mode -eq 'first-clear-observation') -ObservePicker:($Mode -eq 'picker-identity-observation') `
+                -ObserveCustomInput:($Mode -eq 'custom-input-identity-observation') -OwnedPerformance:$OwnedPerformance
+        }
+        default { throw 'Unknown GUI regression observation mode.' }
+    }
+}
+
 function Invoke-GuiRegressionAcceptance {
     $resolved = Resolve-AcceptanceBundle `
         -Root $BundleRoot `
@@ -931,113 +992,18 @@ function Invoke-GuiRegressionAcceptance {
         }
         $effectiveRuntimeRoot = $runtimeItem.FullName
         Invoke-WithIsolatedEnvironment -RuntimeRoot $effectiveRuntimeRoot -Action {
-            $processLifecycleObservations = Get-GuiRegressionProcessLifecycleCollection `
-                -Result $result `
-                -RawRegression $rawRegression
-            if ($RegressionMode -eq 'appearance-pair') {
-                # Preserve original partial observations if a transition check
-                # fails before the scenario can return its completed result.
-                $scenarioSink = [ordered]@{}
-                $observations.scenario = $scenarioSink
-                $result.assertions.scenario = $scenarioSink
-                $scenario = Invoke-ObserverAppearancePairScenario `
-                    -Verified $verified `
-                    -RuntimeRoot $effectiveRuntimeRoot `
-                    -EvidenceRoot $resolved.output_root `
-                    -SessionId $session `
-                    -WaitSeconds $TimeoutSeconds `
-                    -SourceSha $manifestInput.source_sha `
-                    -AcceptanceScriptSha256 $ExpectedScriptSha256 `
-                    -HighContrast:$HighContrast `
-                    -ObservationSink $scenarioSink `
-                    -Captures $captures `
-                    -ProcessLifecycleObservations $processLifecycleObservations
+            $arguments = @{
+                Verified = $verified
+                RuntimeRoot = $effectiveRuntimeRoot
+                EvidenceRoot = $resolved.output_root
+                SessionId = $session
+                WaitSeconds = $TimeoutSeconds
+                Captures = $captures
+                ProcessLifecycleObservations = Get-GuiRegressionProcessLifecycleCollection -Result $result -RawRegression $rawRegression
             }
-            elseif ($RegressionMode -in @('performance-sample', 'first-clear-observation', 'picker-identity-observation', 'custom-input-identity-observation')) {
-                $scenarioSink = [ordered]@{}
-                $observations.scenario = $scenarioSink
-                $result.assertions.scenario = $scenarioSink
-                if ($RegressionMode -eq 'first-clear-observation') {
-                    $result.assertions['scope'] = 'first-clear-observation-v1'
-                }
-                $scenario = Invoke-ObserverPerformanceSampleScenario `
-                    -Verified $verified `
-                    -RuntimeRoot $effectiveRuntimeRoot `
-                    -EvidenceRoot $resolved.output_root `
-                    -SessionId $session `
-                    -WaitSeconds $TimeoutSeconds `
-                    -LongPathOrder $(if ($RegressionMode -in @('first-clear-observation','picker-identity-observation','custom-input-identity-observation')) {
-                        'hidden-visible' } else { [string]$manifestInput.request.performance_plan.long_path_order }) `
-                    -ObserveFirstClear:($RegressionMode -eq 'first-clear-observation') `
-                    -ObservePicker:($RegressionMode -eq 'picker-identity-observation') `
-                    -ObserveCustomInput:($RegressionMode -eq 'custom-input-identity-observation') `
-                    -OwnedPerformance:$ownedPerformanceRun `
-                    -Captures $captures `
-                    -ProcessLifecycleObservations $processLifecycleObservations `
-                    -ObservationSink $scenarioSink
-            }
-            elseif ($RegressionMode -eq 'runtime-baseline') {
-                $scenarioSink = [ordered]@{}
-                $observations.scenario = $scenarioSink
-                $result.assertions.scenario = $scenarioSink
-                $scenario = Invoke-ObserverRuntimeBaselineScenario `
-                    -Verified $verified `
-                    -RuntimeRoot $effectiveRuntimeRoot `
-                    -EvidenceRoot $resolved.output_root `
-                    -SessionId $session `
-                    -WaitSeconds $TimeoutSeconds `
-                    -Captures $captures `
-                    -ProcessLifecycleObservations $processLifecycleObservations `
-                    -ObservationSink $scenarioSink
-            }
-            elseif ($RegressionMode -eq 'gui-apply-feedback') {
-                $scenarioSink = [ordered]@{}
-                $observations.scenario = $scenarioSink
-                $result.assertions.scenario = $scenarioSink
-                $scenario = Invoke-ObserverGuiApplyFeedbackScenario `
-                    -Verified $verified -RuntimeRoot $effectiveRuntimeRoot `
-                    -EvidenceRoot $resolved.output_root -SessionId $session `
-                    -WaitSeconds $TimeoutSeconds -Case ([string]$manifestInput.request.gui_apply_case) `
-                    -Captures $captures -ProcessLifecycleObservations $processLifecycleObservations `
-                    -ObservationSink $scenarioSink
-            }
-            elseif ($RegressionMode -eq 'icon-settlement') {
-                $scenarioSink = [ordered]@{}
-                $observations.scenario = $scenarioSink
-                $result.assertions.scenario = $scenarioSink
-                $scenario = Invoke-ObserverIconSettlementScenario `
-                    -Verified $verified `
-                    -EndpointMethod ([string]$manifestInput.request.endpoint_method) `
-                    -RuntimeRoot $effectiveRuntimeRoot `
-                    -EvidenceRoot $resolved.output_root `
-                    -SessionId $session `
-                    -WaitSeconds $TimeoutSeconds `
-                    -Captures $captures `
-                    -ProcessLifecycleObservations $processLifecycleObservations `
-                    -ObservationSink $scenarioSink
-            }
-            elseif ($RegressionMode -in @('standard', 'text-scale')) {
-                $scenario = Invoke-ObserverStandardScenario `
-                    -Verified $verified `
-                    -RuntimeRoot $effectiveRuntimeRoot `
-                    -EvidenceRoot $resolved.output_root `
-                    -Appearance $Appearance `
-                    -SessionId $session `
-                    -WaitSeconds $TimeoutSeconds `
-                    -Captures $captures `
-                    -ProcessLifecycleObservations $processLifecycleObservations
-            }
-            else {
-                $scenario = Invoke-ObserverContextScenario `
-                    -Verified $verified `
-                    -RuntimeRoot $effectiveRuntimeRoot `
-                    -EvidenceRoot $resolved.output_root `
-                    -Appearance $Appearance `
-                    -SessionId $session `
-                    -WaitSeconds $TimeoutSeconds `
-                    -Captures $captures `
-                    -ProcessLifecycleObservations $processLifecycleObservations
-            }
+            $scenario = Invoke-GuiRegressionObservation -Mode $RegressionMode -ManifestInput $manifestInput `
+                -Appearance $Appearance -ExpectedScriptSha256 $ExpectedScriptSha256 -HighContrast:$HighContrast `
+                -OwnedPerformance:$ownedPerformanceRun -Arguments $arguments -Observations $observations -Assertions $result.assertions
             if ($RegressionMode -eq 'text-scale') {
                 $scenario['limitations'] = @('native-taskdialog-text-scale-not-observed')
             }
@@ -1064,36 +1030,25 @@ function Invoke-GuiRegressionAcceptance {
                 $result['high_contrast'] = [ordered]@{ requested = $true; restoration = 'verified'; snapshot = $snapshot }
             }
         }
-        $result.keyboard.status = if ($RegressionMode -in @('appearance-pair','performance-sample','first-clear-observation','picker-identity-observation','custom-input-identity-observation','icon-settlement','runtime-baseline','gui-apply-feedback')) { 'not_run' } else { 'passed' }
-        $result.accessibility.status = if ($RegressionMode -in @('appearance-pair','performance-sample','first-clear-observation','picker-identity-observation','custom-input-identity-observation','icon-settlement','runtime-baseline','gui-apply-feedback')) { 'not_run' } else { 'passed' }
+        $scope = switch ($RegressionMode) {
+            'appearance-pair' { 'appearance-pair-main-and-interactions-v3' }
+            'performance-sample' { 'performance-sample-p1-p3-v2' }
+            'first-clear-observation' { 'first-clear-observation-v1' }
+            'picker-identity-observation' { 'picker-identity-observation-v1' }
+            'custom-input-identity-observation' { 'custom-input-identity-observation-v1' }
+            'runtime-baseline' { 'runtime-baseline-production-v2' }
+            'gui-apply-feedback' { 'gui-apply-feedback-v1' }
+            'icon-settlement' {
+                if ($manifestInput.request.endpoint_method -ceq 'synchronous-row-count-upper-bound-v1') {
+                    'icon-settlement-sync-upper-bound-v1'
+                } else { 'icon-settlement-async-status-v1' }
+            }
+        }
+        $interactionStatus = if ($null -eq $scope) { 'passed' } else { 'not_run' }
+        $result.keyboard.status = $interactionStatus
+        $result.accessibility.status = $interactionStatus
         $result.capture.status = 'passed'
-        if ($RegressionMode -eq 'appearance-pair') {
-            $result.assertions['scope'] = 'appearance-pair-main-and-interactions-v3'
-        }
-        elseif ($RegressionMode -eq 'performance-sample') {
-            $result.assertions['scope'] = 'performance-sample-p1-p3-v2'
-        }
-        elseif ($RegressionMode -eq 'first-clear-observation') {
-            $result.assertions['scope'] = 'first-clear-observation-v1'
-        }
-        elseif ($RegressionMode -eq 'picker-identity-observation') {
-            $result.assertions['scope'] = 'picker-identity-observation-v1'
-        }
-        elseif ($RegressionMode -eq 'custom-input-identity-observation') {
-            $result.assertions['scope'] = 'custom-input-identity-observation-v1'
-        }
-        elseif ($RegressionMode -eq 'runtime-baseline') {
-            $result.assertions['scope'] = 'runtime-baseline-production-v2'
-        }
-        elseif ($RegressionMode -eq 'gui-apply-feedback') {
-            $result.assertions['scope'] = 'gui-apply-feedback-v1'
-        }
-        elseif ($RegressionMode -eq 'icon-settlement') {
-            $result.assertions['scope'] = if ($manifestInput.request.endpoint_method -ceq
-                'synchronous-row-count-upper-bound-v1') {
-                'icon-settlement-sync-upper-bound-v1'
-            } else { 'icon-settlement-async-status-v1' }
-        }
+        if ($null -ne $scope) { $result.assertions['scope'] = $scope }
         $result.assertions.overall = 'passed'
         $result.status = 'review_required'
         $result.failure_reason = $null
@@ -1138,6 +1093,8 @@ function Invoke-GuiRegressionAcceptance {
             catch {
                 $result.status = 'failed'
                 $result.failure_reason = 'runtime_cleanup_failed'
+                try { $_ | Out-String -Width 4096 | Add-Content -LiteralPath $diagnosticPath -Encoding UTF8 }
+                catch {}
             }
         }
         if (($RegressionMode -eq 'text-scale' -or
@@ -1214,6 +1171,9 @@ function Invoke-GuiRegressionAcceptance {
             catch {
                 $result.status = 'failed'
                 $result.failure_reason = 'text_scale_restore_failed'
+                # Keep the primary diagnostic and allow the remaining cleanup to run.
+                try { $_ | Out-String -Width 4096 | Add-Content -LiteralPath $diagnosticPath -Encoding UTF8 }
+                catch {}
             }
         }
         if ($ownedPerformanceRun) {

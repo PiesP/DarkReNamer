@@ -9,7 +9,7 @@ import unittest
 
 from darkrenamer_tooling.contracts.owned_cleanup import (
     _observer_finished, _process_jobs, _reject_owned_entries, _restoration, _setting_snapshot,
-    _v2_finalizer_inventory, _owned_performance_predelete,
+    _v2_finalizer_inventory, _owned_performance_predelete, _text_rescue_input,
     verify_owned_performance_text_scale, OWNED_PERFORMANCE_PROFILE_SHA256,
     verify_preserved_owned_cleanup, RUNTIME_BASELINE_RUN_ID, RUNTIME_BASELINE_PLAN,
 )
@@ -562,6 +562,23 @@ class OwnedCleanupTests(unittest.TestCase):
         with self.assertRaisesRegex(EvidenceError, 'alias'):
             verify_preserved_owned_cleanup(self.root)
 
+    def test_text_rescue_requires_the_preserved_preflight_for_this_exact_input(self):
+        path = self.root / "platform-preflight.json"
+        context = {"source_sha": "a" * 40, "observer_sha256": "b" * 64}
+        result = {"acceptance_observations": {"run_id": self.root.parent.name}}
+        expected = "d" * 64
+        data = write(path, {**context, "input_manifest_sha256": expected,
+                            "phase": "pre-launch", "run_id": self.root.parent.name})
+        files = [{"file": path.name, "bytes": len(data), "sha256": digest(data)}]
+        _text_rescue_input(self.root, files, context, result, expected)
+        with self.assertRaisesRegex(EvidenceError, "not bound"):
+            _text_rescue_input(self.root, files, context, result, "e" * 64)
+        with self.assertRaises(EvidenceError):
+            _text_rescue_input(self.root, [], context, result, expected)
+        path.write_bytes(data + b" ")
+        with self.assertRaisesRegex(EvidenceError, "preserved bytes"):
+            _text_rescue_input(self.root, files, context, result, expected)
+
     def test_ui_restoration_uses_copied_raw_snapshot_equivalence(self):
         source_sha = '9' * 40
         observer_sha = '8' * 64
@@ -588,12 +605,17 @@ class OwnedCleanupTests(unittest.TestCase):
         del result['text_scale']
         rescue_name = 'text-scale-rescue-result.json'
         write(self.root / rescue_name, {
-            'status': 'passed', 'restoration_verified': True,
+            'schema_version': 1, 'status': 'passed', 'restoration_verified': True,
             'source_sha': source_sha, 'acceptance_script_sha256': observer_sha,
             'snapshot_sha256': digest((self.root / 'text-scale-snapshot.json').read_bytes()),
         })
         listed.add(rescue_name)
         _restoration(self.root, result, context, listed)
+        rescue = json.loads((self.root / rescue_name).read_bytes())
+        for wrong in (True, "1", 1.0, 2):
+            write(self.root / rescue_name, {**rescue, "schema_version": wrong})
+            with self.assertRaisesRegex(EvidenceError, "rescue does not bind"):
+                _restoration(self.root, result, context, listed)
         listed.remove(rescue_name)
         result['text_scale'] = {'snapshot': {
             'file': 'text-scale-snapshot.json',

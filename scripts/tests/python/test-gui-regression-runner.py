@@ -1199,6 +1199,38 @@ class GuiRegressionRunnerTests(unittest.TestCase):
                         self.assertTrue((output / "controller.stdout.txt").is_file())
                         self.assertTrue((output / "controller.stderr.txt").is_file())
 
+    def test_failed_text_rescue_reports_only_verified_restoration(self):
+        for verified in (True, False):
+            root = self.root / str(verified)
+            root.mkdir()
+            output = root / "output"
+            manifest = {"run_id": root.name}
+            self.write_json(root / "input-manifest.json", manifest)
+
+            def fail(*args, **kwargs):
+                self.write_json(output / "acceptance-result.json", {
+                    "guest_cleanup": True, "process_cleanup": True, "text_scale": None})
+                self.write_json(output / "acceptance-observations.json", {})
+                self.write_json(output / "transport.json", {"guest_cleanup": False})
+                self.write_json(output / "text-scale-rescue-result.json", {"status": "passed"})
+                return SimpleNamespace(returncode=1), None
+
+            run = {**runner.V2_RUNS[2], "run_id": root.name, "acceptance_profile_id": runner.V2_PROFILE_ID,
+                   "acceptance_profile_sha256": "b" * 64}
+            with mock.patch.object(runner, "verify_preserved_owned_cleanup",
+                                   side_effect=None if verified else ValueError("bad proof")) as verify:
+                with self.assertRaisesRegex(ValueError, "transport failed"):
+                    runner.execute_run(self.root, self.root, root, run,
+                        {"ssh_host": "fixture", "desktop_helper": r"C:\fixture.ps1"},
+                        SimpleNamespace(run_managed_controller=fail))
+                verify.assert_called_once_with(output, profile_id=runner.V2_PROFILE_ID,
+                    profile_sha256="b" * 64, text_rescue_input_sha256=runner.digest(root / "input-manifest.json"))
+            cleanup = json.loads((output / "cleanup.json").read_text())
+            self.assertIs(cleanup["text_scale_restore"], verified)
+            self.assertEqual(cleanup["status"], "failed")
+            self.assertFalse(cleanup["guest"])
+            self.assertFalse((output / "run-result.json").exists())
+
     def test_missing_text_scale_observations_cannot_report_cleanup_passed(self):
         run_root = self.root / "missing-text-scale-observations"
         run_root.mkdir()
@@ -1240,6 +1272,8 @@ class GuiRegressionRunnerTests(unittest.TestCase):
         runs_root.mkdir()
         fixture = EvidenceFixture(runs_root)
 
+        reader = self.enterContext(runner.launcher.native_evidence_reader(validator.parents[1]))
+
         def finalize(run_root):
             output = run_root / "output"
             observations = json.loads((output / "acceptance-observations.json").read_text())
@@ -1265,7 +1299,7 @@ class GuiRegressionRunnerTests(unittest.TestCase):
             mode = json.loads((run_root / "input-manifest.json").read_text())["request"]["mode"]
             if mode in {"standard", "text-scale"}:
                 (output / "text-raster-metrics.json").unlink()
-                runner.write_text_raster_metrics(run_root)
+                runner.write_text_raster_metrics(run_root, reader)
             raw_hashes = {
                 name: runner.digest(output / name)
                 for name in ("acceptance-result.json", "acceptance-observations.json")

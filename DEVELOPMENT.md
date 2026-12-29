@@ -933,6 +933,16 @@ independent GUI evidence verification, and shared observer session/capture
 state. Update the authenticated role closure and run focused fixtures plus any
 affected Windows cleanup or UI evidence.
 
+The fixed four-cell GUI producer and the offline verifier use the predicates in
+[`contracts/gui.py`](scripts/darkrenamer_tooling/contracts/gui.py). The PowerShell
+observer owns live UI input, session checks, partial observations and restoration.
+The producer binds the observed work area and the paired text-scale reference.
+The verifier independently opens the indexed files, checks their typed mirrors,
+recomputes the assertions and compares the reported measurements with the PNGs.
+It checks the common diagnostic receipt before applying each scenario's own
+lifecycle, timing and cleanup requirements. Keep the fixture expectations
+independent of the predicates.
+
 The local Wine gallery was retired in issue #118 because its only remaining
 callers were a historical reproduction command and its own diagnostic test.
 The source-bound Windows GUI regression path remains a maintained visual diagnostic.
@@ -1063,7 +1073,7 @@ builds, `--private-symbol-output` writes matching EXE/PDB pairs outside the
 transport bundle. The test profile in that receipt comes from the build
 selector. Virtual execution uses the release backend test binary.
 
-For ordinary source-built core runs, the host compiles
+For ordinary source-built core and fixed four-cell GUI runs, the host compiles
 [`native_evidence.rs`](scripts/native_evidence.rs) once in a private temporary
 directory, using the pinned toolchain. The authenticated VM launcher checks
 the SHA-256 of this source and [the shared CRC routine](scripts/crc32.rs)
@@ -1086,6 +1096,13 @@ and 48 MiB aggregate language budget. The main window and two baseline
 flow screenshots keep the ordinary 128 MiB collection limit. Structural
 checks do not establish pixel content or readability. Profiles that decode
 raster data retain their own independent decompression and pixel gates.
+
+For fixed GUI runs the same Rust tool measures the two label crops at each
+text size. The producer passes a little-endian 32-bit width followed by
+row-major RGBA pixels. The tool rejects non-opaque crops and counts pixels
+whose red, green and blue channels are all below 120. It returns the bounding
+rectangle and count. The producer hashes the RGB bytes. The standalone GUI
+verifier keeps its own pixel calculation and requires no Rust compiler.
 
 For an ordinary source-built core run with managed RDP, the WSL launcher
 builds a separate [Rust host controller](scripts/windows_host.rs) from
@@ -1267,6 +1284,63 @@ Windows-backed WSL path. A failed binary, timeout, missing output, or incomplete
 guest cleanup fails the command. Inspect retained evidence before retrying a
 failure. The guest runner holds a session-local, cross-process desktop lock for
 the suite and fails when another controller is using that interactive desktop.
+When a failed observer has already removed its runtime, only a text-scale
+or High Contrast restore-only task may recreate that directory. Registration
+holds the original guest root, verifies its identity, owner and ACL, then
+uses the ordinary protected creation and runtime checks. A successful rescue
+does not change the failed observation into a pass.
+
+The primary observer can fail before publishing a setting reference. In that
+case the controller checks the separately collected rescue result against
+the restored snapshot, source and observer hash. A previously verified
+snapshot permits a no-op only while the current setting still matches. A
+later user change is preserved. A pending snapshot still requires restoration.
+A lock release error fails the rescue and is recorded in its result.
+
+For the fixed V2 text-scale cell a failed primary restore can still report
+`text_scale_restore` in `cleanup.json` when the independent preservation
+verifier confirms the rescue task and its restored snapshot for that run.
+This leaves the original observer, controller and strict cleanup failures
+intact. The separate owned-resource verdict is the record of finalization.
+
+GUI task polling uses elapsed time. A terminal read must complete before
+the deadline, including the second task result read. On timeout or a missing
+terminal document, rescue first stops the original registration and waits
+for a Ready task and absence of its observer process. Windows may omit
+the original path quotes, so the controller checks the actual arguments.
+A timeout limits admission of the result. It does not cancel an in-flight
+remoting call.
+
+If the observer exits before writing a complete result, even a successful
+restore-only task cannot prove the original process jobs closed. Preserve the
+failed transport and both guest roots for independent inspection. Never use
+the rescue receipt as a substitute for the missing primary result.
+
+An SSH session can fail after the controller has received a verified task
+registration. During polling of a text-scale or High Contrast observer, a
+broken or closed SSH session permits one restore-only connection to the same
+alias. The controller keeps the original XML, security descriptor and root
+identities in memory. It rechecks the VM GUID, administrator endpoint,
+desktop SID, unlocked session, Explorer lifetime, both held directories,
+registered task and tooling hashes before it can stop the original task.
+The recovery channel cannot start another product run, replace the original
+process anchor or authorize guest-root deletion. The original transport
+failure remains the result. Inspect `observer_reconnect` in `transport.json`
+for the separate session, restoration, task retirement and closure evidence.
+The record retains the original root identities and the SHA-256 hashes of
+the task XML and security descriptor (UTF-8 without a BOM) even if the new
+connection cannot open. These hashes support independent inspection.
+
+PowerShell Direct keeps its original Hyper-V session path. If SSH is still
+unavailable, registration was never acknowledged or identity differs,
+preserve the failed evidence for operator recovery. Check the settings
+again in the active desktop before reuse. A disconnected session's last
+observation alone cannot prove the settings survived reconnection.
+
+The observer also checks the High Contrast enable bit in the user profile
+when present. If it contradicts the native result, the observer leaves
+restoration unverified. It never writes profile values directly.
+
 For the suite's lifetime, its runner also requests that Windows keep the system
 and display awake, then restores the thread's previous execution-state flags.
 The controller verifies that the desktop is active and unlocked; a disconnected
