@@ -1047,7 +1047,7 @@ def execute_run(repo: Path, bundle: Path, run_root: Path, run: dict, profile: di
                 try:
                     verify_preserved_owned_cleanup(
                         output, profile_id=V2_PROFILE_ID, profile_sha256=run["acceptance_profile_sha256"],
-                        text_rescue_manifest=read_json(run_root / "input-manifest.json"))
+                        text_rescue_input_sha256=input_sha256)
                 except (OSError, ValueError, KeyError, TypeError):
                     pass  # Preserve the original failure when rescue evidence is incomplete.
                 else:

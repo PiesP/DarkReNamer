@@ -1169,6 +1169,9 @@ function Invoke-GuiRegressionAcceptance {
             catch {
                 $result.status = 'failed'
                 $result.failure_reason = 'text_scale_restore_failed'
+                # Keep the primary diagnostic and allow the remaining cleanup to run.
+                try { $_ | Out-String -Width 4096 | Add-Content -LiteralPath $diagnosticPath -Encoding UTF8 }
+                catch {}
             }
         }
         if ($ownedPerformanceRun) {

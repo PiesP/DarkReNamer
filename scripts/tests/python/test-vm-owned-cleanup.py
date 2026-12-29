@@ -9,7 +9,7 @@ import unittest
 
 from darkrenamer_tooling.contracts.owned_cleanup import (
     _observer_finished, _process_jobs, _reject_owned_entries, _restoration, _setting_snapshot,
-    _v2_finalizer_inventory, _owned_performance_predelete,
+    _v2_finalizer_inventory, _owned_performance_predelete, _text_rescue_input,
     verify_owned_performance_text_scale, OWNED_PERFORMANCE_PROFILE_SHA256,
     verify_preserved_owned_cleanup, RUNTIME_BASELINE_RUN_ID, RUNTIME_BASELINE_PLAN,
 )
@@ -561,6 +561,23 @@ class OwnedCleanupTests(unittest.TestCase):
         path.symlink_to(target)
         with self.assertRaisesRegex(EvidenceError, 'alias'):
             verify_preserved_owned_cleanup(self.root)
+
+    def test_text_rescue_requires_the_preserved_preflight_for_this_exact_input(self):
+        path = self.root / "platform-preflight.json"
+        context = {"source_sha": "a" * 40, "observer_sha256": "b" * 64}
+        result = {"acceptance_observations": {"run_id": self.root.parent.name}}
+        expected = "d" * 64
+        data = write(path, {**context, "input_manifest_sha256": expected,
+                            "phase": "pre-launch", "run_id": self.root.parent.name})
+        files = [{"file": path.name, "bytes": len(data), "sha256": digest(data)}]
+        _text_rescue_input(self.root, files, context, result, expected)
+        with self.assertRaisesRegex(EvidenceError, "not bound"):
+            _text_rescue_input(self.root, files, context, result, "e" * 64)
+        with self.assertRaises(EvidenceError):
+            _text_rescue_input(self.root, [], context, result, expected)
+        path.write_bytes(data + b" ")
+        with self.assertRaisesRegex(EvidenceError, "preserved bytes"):
+            _text_rescue_input(self.root, files, context, result, expected)
 
     def test_ui_restoration_uses_copied_raw_snapshot_equivalence(self):
         source_sha = '9' * 40

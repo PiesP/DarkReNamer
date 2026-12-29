@@ -1221,10 +1221,10 @@ class GuiRegressionRunnerTests(unittest.TestCase):
                                    side_effect=None if verified else ValueError("bad proof")) as verify:
                 with self.assertRaisesRegex(ValueError, "transport failed"):
                     runner.execute_run(self.root, self.root, root, run,
-                        {"ssh_host": "fixture", "desktop_helper": "C:\fixture.ps1"},
+                        {"ssh_host": "fixture", "desktop_helper": r"C:\fixture.ps1"},
                         SimpleNamespace(run_managed_controller=fail))
                 verify.assert_called_once_with(output, profile_id=runner.V2_PROFILE_ID,
-                    profile_sha256="b" * 64, text_rescue_manifest=manifest)
+                    profile_sha256="b" * 64, text_rescue_input_sha256=runner.digest(root / "input-manifest.json"))
             cleanup = json.loads((output / "cleanup.json").read_text())
             self.assertIs(cleanup["text_scale_restore"], verified)
             self.assertEqual(cleanup["status"], "failed")

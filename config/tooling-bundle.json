@@ -200,7 +200,7 @@
       "bundle": "tooling-vm-gui.py",
       "kind": "python",
       "module": "darkrenamer_tooling.vm.gui",
-      "sha256": "675da78303ecc52a3967c1c2ce9e61f7b9b3fd21672d803986377268965ad2ae",
+      "sha256": "8c33035fe74a4a2d0c4d0e7b1c4e408ace2e4a3b144c77e27570d1f62297bce9",
       "dependencies": [
         "tooling-loader",
         "package-root",
@@ -294,7 +294,7 @@
       "bundle": "tooling-contracts-owned-cleanup.py",
       "kind": "python",
       "module": "darkrenamer_tooling.contracts.owned_cleanup",
-      "sha256": "ac8cb089edea6ed2fe2b0dd7db4f02290f20b7043afd1c6670e5122e226af8ec",
+      "sha256": "02e176d3799c07b6bbccdd35fa50978bcd546162c601255982d22744d968dec7",
       "dependencies": [
         "package-root",
         "package-contracts",
@@ -670,7 +670,7 @@
       "bundle": "ui-regression.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "c6e500d27d752f0a6f6d0694f9a709d3fba6add16bb11f066ddaf018bc8cd6f3",
+      "sha256": "7f8bfdb8f6859758a0a5a4bc357aa1b339b72ad6b57a314ffb59ca1a3847a39d",
       "dependencies": []
     },
     {
