@@ -382,7 +382,7 @@ function Resolve-HighContrastRestoreDocument {
         $documentDifferences.Count -ne 0) {
         throw 'High Contrast restore snapshot document fields are invalid.'
     }
-    if ($document.schema_version -ne 2 -or
+    if ($document.schema_version -isnot [long] -or $document.schema_version -ne 2 -or
         $document.source_sha -cne $SourceSha -or
         $document.acceptance_script_sha256 -cne $ScriptSha256) {
         throw 'High Contrast restore snapshot binding mismatch.'

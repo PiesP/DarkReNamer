@@ -844,7 +844,7 @@ try {
         'rescue'=Get-ScenarioFinalizer 'Invoke-HighContrastRescue'
     }
     function Invoke-ScenarioFinalizerFixture {
-        param([string]$Mode,[string]$Ledger='clean',[bool]$LockFailure=$false,[AllowNull()][string]$InitialFailure,
+        param([string]$Mode,[string]$Ledger='clean',[switch]$TextRestoreFailure,[bool]$LockFailure=$false,[AllowNull()][string]$InitialFailure,
             [bool]$ClipboardOwned=$false,[string]$ClipboardCleanup='cleared',[bool]$ChecksComplete=$true,
             [uint32]$ClipboardSequence=44,[AllowNull()][string]$ClipboardText='owned paths',[object]$ClipboardEvidence=$null)
         & {
@@ -899,6 +899,12 @@ try {
             $runtimeCleanup=$false;$runtimeCleaned=$false
             $rawRegressionJournalAfter=$null;$rawRegressionJournalObserved=$false;$rawRegressionRuntimeRootAfter=$null
             $RegressionMode='standard';$textOriginal=$null;$textChanged=$false;$cursor=$null
+            if ($TextRestoreFailure) {
+                $RegressionMode = 'text-scale'
+                $textOriginal = @{}
+                $textChanged = $true
+                function Restore-TextScaleSnapshot { param($Expected) throw 'fixture text restore failed' }
+            }
             $ownedPerformanceRun=$false;$ownedPerformanceTextBaseline=$null
             if ($Mode -ceq 'rescue' -and [string]::IsNullOrEmpty($InitialFailure)) {$result.status='passed'}
             . $finalizers[$Mode]
@@ -928,6 +934,13 @@ try {
             Assert-Equal $published.result.observations.sha256 (Get-LowerSha256 -Path $published.observation_path) 'Finalizer observation byte binding'
         }
     }
+    $failedRestore = Invoke-ScenarioFinalizerFixture -Mode regression -TextRestoreFailure -InitialFailure 'gui_regression_observer_failed'
+    Assert-Equal $failedRestore.result.failure_reason 'text_scale_restore_failed' 'Text restoration failure'
+    if (-not $failedRestore.diagnostic.StartsWith('original scenario diagnostic') -or
+        -not $failedRestore.diagnostic.Contains('fixture text restore failed')) {
+        throw 'Text-scale cleanup lost the original or restoration diagnostic.'
+    }
+    Assert-Equal $failedRestore.result.diagnostic.sha256 (Get-LowerSha256 -Path $failedRestore.diagnostic_path) 'Text restoration diagnostic binding'
     foreach ($mode in @('current-dpi','regression','rescue')) {
         foreach ($initial in @($null,'original_scenario_failure')) {
             $published=Invoke-ScenarioFinalizerFixture -Mode $mode -LockFailure $true -InitialFailure $initial

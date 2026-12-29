@@ -28,7 +28,7 @@ $ErrorActionPreference = 'Stop'
 if ($AcceptanceProfileId -cnotin @('vm-automated-v1-win11-ntfs', 'vm-automated-v2-owned-resources')) {
     throw 'Unsupported VM acceptance profile identity.'
 }
-$ToolingManifestSha256 = 'b11d8bce46c4be6ef05c2f2a0306ce9a92745e86686326b01d133a2ec44dfac4'
+$ToolingManifestSha256 = 'be1341958a337e4e5cc4c7a30b48cb8cbcab84447b4415e42fc5c1d27eaf5e40'
 $ToolingLoaderSha256 = 'c850a4a76751c5c443e66072ee3db02088a97b2e40fcf59307b372ed3e2c9e7d'
 
 function Get-DrBootstrapSha256 {

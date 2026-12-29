@@ -1443,22 +1443,26 @@ function Test-DrControllerPreservedOutputCleanupAuthorization {
             if (-not $seen.Contains($snapshotLeaf)) { return $false }
             $snapshotPath = Join-Path $OutputRoot $snapshotLeaf
             $snapshotHash = (Get-FileHash -LiteralPath $snapshotPath -Algorithm SHA256).Hash.ToLowerInvariant()
-            $reference = if ($kind -ceq 'high-contrast') {
-                $Result.high_contrast.snapshot
-            } else { $Result.text_scale.snapshot }
             if ($seen.Contains($rescueLeaf)) {
                 $rescue = Get-Content -LiteralPath (Join-Path $OutputRoot $rescueLeaf) -Raw | ConvertFrom-Json
-                if ($rescue.status -cne 'passed' -or $rescue.restoration_verified -isnot [bool] -or
+                if ($rescue.schema_version -isnot [long] -or $rescue.schema_version -ne 1 -or
+                    $rescue.status -cne 'passed' -or $rescue.restoration_verified -isnot [bool] -or
                     -not $rescue.restoration_verified -or $rescue.source_sha -cne $sourceSha -or
                     $rescue.acceptance_script_sha256 -cne $ObserverSha256 -or
                     $rescue.snapshot_sha256 -cne $snapshotHash) { return $false }
             }
-            elseif ($null -eq $reference -or $reference.file -cne $snapshotLeaf -or
-                $reference.sha256 -cne $snapshotHash) { return $false }
+            else {
+                # A failed primary restore may not have published a snapshot reference.
+                $reference = if ($kind -ceq 'high-contrast') {
+                    $Result.high_contrast.snapshot
+                } else { $Result.text_scale.snapshot }
+                if ($null -eq $reference -or $reference.file -cne $snapshotLeaf -or
+                    $reference.sha256 -cne $snapshotHash) { return $false }
+            }
             $snapshot = Get-Content -LiteralPath $snapshotPath -Raw | ConvertFrom-Json
             $expectedSchema = if ($kind -ceq 'high-contrast') { 2 } else { 1 }
             $required = if ($kind -ceq 'high-contrast') { $false } else { $true }
-            if ($snapshot.schema_version -ne $expectedSchema -or
+            if ($snapshot.schema_version -isnot [long] -or $snapshot.schema_version -ne $expectedSchema -or
                 $snapshot.source_sha -cne $sourceSha -or
                 $snapshot.acceptance_script_sha256 -cne $ObserverSha256 -or
                 $snapshot.restoration_required -isnot [bool] -or

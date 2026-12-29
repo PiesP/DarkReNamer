@@ -1387,7 +1387,7 @@ try {
         }
         $ui.failure_reason = 'high_contrast_restore_failed'
         $rescue = [ordered]@{
-            status = 'passed'; restoration_verified = $true; source_sha = $source
+            schema_version = 1; status = 'passed'; restoration_verified = $true; source_sha = $source
             acceptance_script_sha256 = $observer; snapshot_sha256 = $snapshotRow.sha256
         }
         $rescueRow = Write-PreservedFixture -Leaf 'high-contrast-rescue-result.json' -Value $rescue
@@ -1446,6 +1446,35 @@ try {
         if (-not (Test-DrControllerPreservedOutputCleanupAuthorization @args)) {
             throw 'Verified text-scale restoration did not authorize failed evidence cleanup.'
         }
+        # A failed restore can leave the primary setting null or absent. The
+        # rescue must still bind the exact restored snapshot in that case.
+        foreach ($kind in 'text-scale', 'high-contrast') {
+            $args.HighContrastRequested = $kind -ceq 'high-contrast'
+            $args.AcceptanceMode = if ($args.HighContrastRequested) { 'appearance-pair' } else { 'text-scale' }
+            $row = if ($args.HighContrastRequested) { $snapshotRow } else { $scaleRow }
+            $failed = [pscustomobject]@{
+                schema_version = 1; source_sha = $source; status = 'failed'
+                failure_reason = 'gui_regression_observer_failed'; text_scale = $null
+            }
+            $args.Result = $failed
+            $summary = Write-PreservedFixture -Leaf 'acceptance-result.json' -Value $failed
+            $args.Inventory = @($row, $summary)
+            if (Test-DrControllerPreservedOutputCleanupAuthorization @args) {
+                throw "Missing $kind rescue authorized cleanup."
+            }
+            $rescue.restoration_verified = $true
+            foreach ($hash in @($row.sha256, ('0' * 64))) {
+                $rescue.snapshot_sha256 = $hash
+                $args.Inventory = @($row, $summary,
+                    (Write-PreservedFixture -Leaf "$kind-rescue-result.json" -Value $rescue))
+                if ((Test-DrControllerPreservedOutputCleanupAuthorization @args) -ne ($hash -ceq $row.sha256)) {
+                    throw "Cleanup did not follow the bound $kind rescue when the primary snapshot was unavailable."
+                }
+            }
+        }
+        $args.Result = $ui
+        $args.HighContrastRequested = $false
+        $args.AcceptanceMode = 'text-scale'
         $scale.restored.ui_settings_raw_factor = 1.000002
         $args.Inventory = @((Write-PreservedFixture -Leaf 'text-scale-snapshot.json' -Value $scale),
             (Write-PreservedFixture -Leaf 'acceptance-result.json' -Value $ui))

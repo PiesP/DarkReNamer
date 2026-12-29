@@ -4115,6 +4115,15 @@ try {
     }
     $malformedRestorePath = Join-Path $valid.output_root 'high-contrast-restore.json'
     $malformedRestore = Get-Content -LiteralPath $malformedRestorePath -Raw | ConvertFrom-Json
+    foreach ($schema in @('2', 2.0, $true)) {
+        $malformedRestore.schema_version = $schema
+        Write-Utf8Json -Path $malformedRestorePath -Value $malformedRestore
+        Assert-Fails {
+            Resolve-HighContrastRestoreDocument -OutputDirectory $valid.output_root `
+                -SourceSha $valid.manifest.source_sha -ScriptSha256 $valid.acceptance_sha256
+        } 'binding mismatch'
+    }
+    $malformedRestore.schema_version = 2
     $malformedRestore.original.PSObject.Properties.Remove('visual_style')
     Write-Utf8Json -Path $malformedRestorePath -Value $malformedRestore
     Assert-Fails {

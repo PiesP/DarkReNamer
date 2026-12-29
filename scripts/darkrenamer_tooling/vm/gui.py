@@ -32,7 +32,7 @@ from darkrenamer_tooling.contracts.owned_cleanup import (
     CUSTOM_PLAN, CUSTOM_RUN_ID, GUI_APPLY_PLAN, OWNED_PERFORMANCE_PROFILE_SHA256,
     PICKER_PLAN, PICKER_RUN_ID, READINESS_BRACKET_CONTRACT,
     RUNTIME_BASELINE_PLAN, RUNTIME_BASELINE_RUN_ID, first_clear_text_scale_restored,
-    verify_owned_performance_text_scale,
+    verify_owned_performance_text_scale, verify_preserved_owned_cleanup,
 )
 from darkrenamer_tooling.evidence.archive import EvidenceError
 
@@ -1041,6 +1041,17 @@ def execute_run(repo: Path, bundle: Path, run_root: Path, run: dict, profile: di
             text_scale_restored = environment.get("text_scale_factor_percent") == 100
         else:
             text_scale_restored = text.get("restoration") == "verified"
+            if (not text_scale_restored and mode == "text-scale" and controller_exit and
+                    run.get("acceptance_profile_id") == V2_PROFILE_ID and
+                    (output / "text-scale-rescue-result.json").is_file()):
+                try:
+                    verify_preserved_owned_cleanup(
+                        output, profile_id=V2_PROFILE_ID, profile_sha256=run["acceptance_profile_sha256"],
+                        text_rescue_input_sha256=input_sha256)
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass  # Preserve the original failure when rescue evidence is incomplete.
+                else:
+                    text_scale_restored = True
         cleanup = {
             "schema_version": 1,
             "run_id": run["run_id"],

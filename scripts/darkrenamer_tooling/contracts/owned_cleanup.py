@@ -653,7 +653,8 @@ def _restoration(root: Path, result: dict, context: dict, listed: set[str]) -> N
         rescue_name = kind + "-rescue-result.json"
         if rescue_name in listed:
             rescue = _json(_read_file(root / rescue_name, 1024 * 1024), f"{kind} rescue")
-            require(rescue.get("status") == "passed" and
+            require(type(rescue.get("schema_version")) is int and rescue["schema_version"] == 1 and
+                    rescue.get("status") == "passed" and
                     rescue.get("restoration_verified") is True and
                     rescue.get("source_sha") == context["source_sha"] and
                     rescue.get("acceptance_script_sha256") == context["observer_sha256"] and
@@ -775,8 +776,26 @@ def _v2_finalizer_inventory(frozen: dict, before: dict, after: dict,
                 "V2 finalizer retained a protected process scope.")
 
 
+def _text_rescue_input(root: Path, files: list, context: dict, result: dict, expected: str) -> None:
+    # The preflight was written before changing text scale. Recheck the same
+    # bytes against the preserved inventory before using its manifest digest.
+    name = "platform-preflight.json"
+    row = next((item for item in files if item["file"] == name), None)
+    data = _read_file(root / name, 1024 * 1024)
+    _reference(row, name, data, "Text-scale rescue preflight")
+    preflight = _json(data, "Text-scale rescue preflight")
+    require(type(expected) is str and HEX64.fullmatch(expected) is not None and
+            preflight.get("input_manifest_sha256") == expected and
+            preflight.get("phase") == "pre-launch" and
+            preflight.get("source_sha") == context["source_sha"] and
+            preflight.get("observer_sha256") == context["observer_sha256"] and
+            preflight.get("run_id") == result["acceptance_observations"]["run_id"] == root.parent.name,
+            "Text-scale rescue is not bound to this failed GUI run.")
+
+
 def verify_preserved_owned_cleanup(root: Path | str, *, profile_id: str = V1_PROFILE_ID,
-                                   profile_sha256: str | None = None) -> dict[str, str]:
+                                   profile_sha256: str | None = None,
+                                   text_rescue_input_sha256: str | None = None) -> dict[str, str]:
     """Verify a failed run directly; never turn strict environment failure into acceptance."""
     root = Path(root)
     require(root.is_dir() and not root.is_symlink(), "Owned cleanup evidence root is unavailable.")
@@ -908,6 +927,13 @@ def verify_preserved_owned_cleanup(root: Path | str, *, profile_id: str = V1_PRO
     require(total <= 512 * 1024 * 1024 and "original-transport.json" in listed,
             "Preserved files exceed their bound or omit the original transport.")
     result, bundle = _source_result(root, original, receipt, listed)
+    if text_rescue_input_sha256 is not None:
+        # A rescue can prove restoration without changing the original failure.
+        context = original["owned_cleanup_failure_context"]
+        require(v2 and context["task_kind"] == "ui" and context["acceptance_mode"] == "text-scale" and
+                [item["kind"] for item in raw["owned_resource_evidence"]["rescue_executions"]] == ["text-scale"],
+                "Text-scale rescue is not bound to this failed GUI run.")
+        _text_rescue_input(root, files, context, result, text_rescue_input_sha256)
     if possible_owned_performance:
         context = original["owned_cleanup_failure_context"]
         embedded = result.get("acceptance_observations")
