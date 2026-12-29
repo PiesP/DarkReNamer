@@ -702,7 +702,21 @@ fn identifier_table_matches_the_selected_compiler_lexer() {
     // rustc_lexer uses that crate for XID_Start and XID_Continue; std's
     // Unicode 18 character tables are a different contract. Recheck both
     // rustc_lexer and its lockfile whenever the compiler pin changes.
-    assert_eq!(unicode_ident::UNICODE_VERSION, (17, 0, 0));
+    assert_eq!(unicode_ident::UNICODE_VERSION, (18, 0, 0));
+
+    // Counts from 1.0.24 over all scalar values, including Rust's underscore.
+    let scalars = char::MIN..=char::MAX;
+    assert_eq!(
+        scalars.clone().filter(|&c| is_identifier_start(c)).count(),
+        145_894
+    );
+    assert_eq!(
+        scalars.filter(|&c| is_identifier_continue(c)).count(),
+        149_221
+    );
+    // U+05C8 was added only to XID_Continue.
+    assert!(unicode_ident::is_xid_continue('\u{05C8}'));
+    assert!(!is_identifier_continue('\u{05C8}'));
 
     // This identifier and the Unicode lifetime/label tests above compile with
     // the selected compiler. The scanner must keep the suffix attached to the
@@ -992,8 +1006,53 @@ fn quoted_literal_end(bytes: &[u8], index: usize) -> Option<usize> {
     Some(bytes.len())
 }
 
+// XID_Continue additions between unicode-ident 1.0.24 and 1.0.27.
+// The same exclusions recover XID_Start because no old continuation
+// became a start. Remove this filter when rustc_lexer adopts Unicode 18.
+fn added_in_unicode_18(character: char) -> bool {
+    matches!(character as u32, 0x558
+    | 0x58B..=0x58C
+    | 0x5C8..=0x5C9
+    | 0xB53..=0xB54
+    | 0x1ADE..=0x1ADF
+    | 0x1AEC..=0x1AF0
+    | 0x208F
+    | 0x209D..=0x209F
+    | 0xA7DD
+    | 0xA7E2
+    | 0xAB6C..=0xAB6D
+    | 0x107BB..=0x107BF
+    | 0x10ECB..=0x10ECF
+    | 0x10ED9..=0x10EEE
+    | 0x10EF0..=0x10EF9
+    | 0x11B0A
+    | 0x11DF0..=0x11DF1
+    | 0x1246F
+    | 0x12475..=0x1247F
+    | 0x12550..=0x12686
+    | 0x18CD6..=0x18CDA
+    | 0x18D1F..=0x18D20
+    | 0x18E00..=0x19191
+    | 0x191A0..=0x191D2
+    | 0x1B123..=0x1B128
+    | 0x1B168
+    | 0x1D127..=0x1D128
+    | 0x1D250..=0x1D252
+    | 0x1D25B..=0x1D25C
+    | 0x1D25F
+    | 0x1D280..=0x1D281
+    | 0x1D6A6
+    | 0x1DF1F..=0x1DF24
+    | 0x1DF2B..=0x1DF81
+    | 0x1DF90..=0x1DF96
+    | 0x1DFCD..=0x1DFFF
+    | 0x2B81E
+    | 0x3D000..=0x3FC3F
+    )
+}
+
 fn is_identifier_start(character: char) -> bool {
-    character == '_' || unicode_ident::is_xid_start(character)
+    character == '_' || (unicode_ident::is_xid_start(character) && !added_in_unicode_18(character))
 }
 
 fn is_rust_source_whitespace(character: char) -> bool {
@@ -1014,5 +1073,6 @@ fn is_rust_source_whitespace(character: char) -> bool {
 }
 
 fn is_identifier_continue(character: char) -> bool {
-    character == '_' || unicode_ident::is_xid_continue(character)
+    character == '_'
+        || (unicode_ident::is_xid_continue(character) && !added_in_unicode_18(character))
 }
