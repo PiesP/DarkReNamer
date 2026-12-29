@@ -3265,7 +3265,31 @@ while (-not [IO.File]::Exists($ReleasePath)) { Start-Sleep -Milliseconds 50 }
         $session = [pscustomobject]@{State='Broken';InstanceId=[guid]::NewGuid()}
         $expectedGuestVmId = $expectedGuestId
         $acceptanceInput = @{guest_preflight=$sessionTransport}
-        $bindingJson = '{"roots":{"guest":{"file_id":"original"}},"task":{"name":"original-task","xml":"fixture","security":"sddl"}}'
+        # The reply needs a frozen string before launch. Keep its conditional
+        # pipeline outside the reply hashtable for the Direct 5.1 parser.
+        $capture = @($controllerEntryAst.FindAll({
+            param($node)
+            $node -is [Management.Automation.Language.AssignmentStatementAst] -and
+                $node.Left.Extent.Text -ceq '$observerBinding'
+        }, $true))
+        if ($capture.Count -ne 1) { throw 'Missing original observer binding capture.' }
+        $save = [scriptblock]::Create($capture[0].Extent.Text.Replace(
+            '$global:DrVm', '$fixture') + "`n" + '$observerBinding')
+        $fixtureTaskBinding = @{name='original-task';xml='fixture';security='sddl'}
+        $fixtureOwnedRootRecords = @{guest=@{file_id='original'}}
+        $sid = 'runner'; $desktopSession = 7
+        $ssh = $false; $mode = 'text-scale'; $textScale = 150; $highContrast = $false
+        if ($null -ne (& $save)) { throw 'Direct copied the SSH binding.' }
+        $ssh = $true
+        $bindingJson = & $save
+        $mode = 'appearance-pair'
+        if ((& $save) -cne $bindingJson) { throw 'Text150 appearance pair lost the binding.' }
+        $textScale = 100
+        if ($null -ne (& $save)) { throw 'Ordinary appearance pair copied the binding.' }
+        $highContrast = $true
+        if ((& $save) -cne $bindingJson) { throw 'High Contrast lost the binding.' }
+        $fixtureTaskBinding.xml = 'replaced'
+        $fixtureOwnedRootRecords.guest.file_id = 'replaced'
         $acceptanceEngine = @{restore_binding=$bindingJson}
         $expectedAcceptanceSourceSha = '9' * 40
         $desktop = @{sid='runner';session_id=7;shell_identity='123/456'}

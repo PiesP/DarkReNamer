@@ -5272,6 +5272,17 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                     throw 'Registered runtime executable differs from the verified trusted copy.'
                 }
             }
+            # Capture the original registration before launch. Windows PowerShell
+            # 5.1 cannot parse this conditional pipeline inside the reply literal.
+            $observerBinding = if ($ssh -and ($mode -ceq 'text-scale' -or $highContrast -or
+                ($mode -ceq 'appearance-pair' -and $textScale -eq 150))) {
+                [ordered]@{
+                    task = $global:DrVmTaskBinding
+                    roots = $global:DrVmOwnedRootRecords
+                    sid = $sid
+                    session = $desktopSession
+                } | ConvertTo-Json -Depth 5 -Compress -ErrorAction Stop
+            }
             Start-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
             [pscustomobject]@{
                 executable = 'pwsh.exe'
@@ -5282,16 +5293,7 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                 action_executable = if ($v2) { [string]$actualAction.Path } else { $powerShell }
                 action_arguments = if ($v2) { [string]$actualAction.Arguments } else { $observerArguments }
                 action_working_directory = if ($v2) { [string]$actualAction.WorkingDirectory } else { $root }
-                # Never reconstruct ownership from the task found after a disconnect.
-                restore_binding = if ($ssh -and ($mode -ceq 'text-scale' -or $highContrast -or
-                    ($mode -ceq 'appearance-pair' -and $textScale -eq 150))) {
-                    [ordered]@{
-                        task = $global:DrVmTaskBinding
-                        roots = $global:DrVmOwnedRootRecords
-                        sid = $sid
-                        session = $desktopSession
-                    } | ConvertTo-Json -Depth 5 -Compress
-                }
+                restore_binding = $observerBinding
                 task_principal_sid = $actualPrincipalSid
                 trusted_application_path = $trustedApplicationPath
                 trusted_application_sha256 = $trustedApplicationSha256

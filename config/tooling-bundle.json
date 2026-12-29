@@ -860,7 +860,7 @@
       "bundle": "controller-entry.psm1",
       "kind": "powershell",
       "module": null,
-      "sha256": "f3317a2bb5543c314beb626df6d07a8033444ea10d699c34304456a506531aa8",
+      "sha256": "588cc4beb92ab6835b2aba6bd7d41e9a687cb46e4786e682ceff0dbded82b5d2",
       "dependencies": [
         "powershell-loader",
         "powershell-controller-contracts",
