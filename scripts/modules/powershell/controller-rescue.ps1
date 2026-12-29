@@ -159,10 +159,7 @@ function Invoke-AcceptanceRescueTask {
         }
     }
 
-    $deadline = (Get-Date).AddSeconds($rescueTimeout)
-    $rescue = $null
-    do {
-        Start-Sleep -Seconds 2
+    $rescue = Wait-ObserverTaskTerminal -TimeoutSeconds $rescueTimeout -IntervalMilliseconds 2000 -Label "$rescueName rescue" -Poll {
         $observed = Invoke-Command -Session $Session -ArgumentList $TaskName,$resultLeaf -ErrorAction Stop -ScriptBlock {
             param($name,$resultLeaf)
             $resultPath = Join-Path (Join-Path (Join-Path (Join-Path $env:ProgramData 'DarkReNamerVmRuns') ($name + '-trusted')) 'out') $resultLeaf
@@ -188,16 +185,12 @@ function Invoke-AcceptanceRescueTask {
                 last_run_time_ticks = [long]$info.LastRunTime.Ticks
             }
         }
-        $rescue = Resolve-ObserverTaskPollState -Label Rescue `
+        Resolve-ObserverTaskPollState -Label Rescue `
             -ResultStatus $observed.result_status `
             -TaskState $observed.task_state `
             -TaskResult $observed.task_result `
             -RegisteredLastRunTimeTicks $rescueGeneration.registered_last_run_time_ticks `
             -LastRunTimeTicks $observed.last_run_time_ticks
-        if ($rescue.terminal) { break }
-    } while ((Get-Date) -lt $deadline)
-    if ($null -eq $rescue -or -not $rescue.terminal) {
-        throw "$rescueName rescue timed out before the scheduled task reached its terminal state."
     }
 
     $rescueFiles = @(Invoke-Command -Session $Session -ArgumentList $TaskName,$evidenceLeaves,$rescueName -ScriptBlock {

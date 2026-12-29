@@ -5346,12 +5346,9 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
             effective_policy = [string]$acceptanceEngine.effective_policy
         }
         $transport.status = 'running'
-        $deadline = (Get-Date).AddSeconds($SuiteTimeoutSeconds)
-        $state = [pscustomobject]@{result_status=$null;task_state='starting';task_result=$null}
         $pollFailure = $null
         try {
-            do {
-                Start-Sleep -Seconds 5
+            $state = Wait-ObserverTaskTerminal -TimeoutSeconds $SuiteTimeoutSeconds -IntervalMilliseconds 5000 -Label 'GUI acceptance' -Poll {
                 $state = Invoke-Command -Session $session -ArgumentList $trustedTaskRoot,$taskName -ErrorAction Stop -ScriptBlock {
                     param($trustedRoot,$name)
                     $info = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop
@@ -5362,7 +5359,7 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                         $terminalInfo = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' -ErrorAction Stop
                         $taskResult = $terminalInfo.LastTaskResult
                     }
-            $file = Join-Path (Join-Path $trustedRoot 'out') 'acceptance-result.json'
+                    $file = Join-Path (Join-Path $trustedRoot 'out') 'acceptance-result.json'
                     $resultStatus = $null
                     if (Test-Path -LiteralPath $file) {
                         try {
@@ -5377,19 +5374,15 @@ is_development_mode=[bool]$p.IsDevelopmentMode}|ConvertTo-Json -Compress
                         last_run_time_ticks = [long]$info.LastRunTime.Ticks
                     }
                 }
-                $state = Resolve-ObserverTaskPollState `
+                Resolve-ObserverTaskPollState `
                     -ResultStatus $state.result_status `
                     -TaskState $state.task_state `
                     -TaskResult $state.task_result `
                     -RegisteredLastRunTimeTicks $acceptanceEngine.registered_last_run_time_ticks `
                     -LastRunTimeTicks $state.last_run_time_ticks
-                if ($state.terminal) { break }
-            } while ((Get-Date) -lt $deadline)
+            }
         }
         catch { $pollFailure = $_ }
-        if ($null -eq $pollFailure -and ($null -eq $state -or -not $state.terminal)) {
-            $pollFailure = [InvalidOperationException]::new('GUI acceptance timed out before the scheduled task reached its terminal state.')
-        }
         if ($null -eq $pollFailure -and
             $state.result_status -notin @('review_required', 'failed', 'environment_blocked', 'unsupported', 'not_run')) {
             $pollFailure = [InvalidOperationException]::new('Acceptance task reached terminal state without a bounded result document.')

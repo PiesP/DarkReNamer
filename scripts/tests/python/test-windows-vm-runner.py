@@ -1891,7 +1891,10 @@ class VmRunnerTests(unittest.TestCase):
         self.assertIn(
             '-RegisteredLastRunTimeTicks '
             '$acceptanceEngine.registered_last_run_time_ticks', acceptance)
-        self.assertIn('if ($state.terminal) { break }', acceptance)
+        self.assertIn("$state = Wait-ObserverTaskTerminal -TimeoutSeconds $SuiteTimeoutSeconds", acceptance)
+        wait = self.powershell_function('Wait-ObserverTaskTerminal')
+        after_read = wait.index('if ((Get-ObserverPollTick) -ge $deadline)', wait.index('$state = & $Poll'))
+        self.assertLess(after_read, wait.index('if ($state.terminal) { return $state }'))
         self.assertNotIn('exit_code = [int]$state.task_result', acceptance)
 
     def test_observer_failure_rescue_quiesces_before_snapshot_and_rethrows_original(self):
@@ -2010,7 +2013,8 @@ class VmRunnerTests(unittest.TestCase):
         self.assertLess(unregister, absence)
         for fragment in (
                 'Get-CimInstance Win32_Process -ErrorAction Stop',
-                "@('cmd.exe', 'pwsh.exe')", '$_.CommandLine.IndexOf($observerToken',
+                "@('cmd.exe', 'pwsh.exe')", '$line.IndexOf($observerToken',
+                '(Get-DrVmCommandLineArguments -CommandLine $line) -icontains $observerPath',
                 "Join-Path $trustedRoot 'windows-vm-acceptance.ps1'",
                 '[Math]::Min(60, $timeout)'):
             self.assertIn(fragment, function)
