@@ -317,6 +317,44 @@ try {
             throw 'Later desktop changes must remain preserved and cannot inherit a historical restoration pass.'
         }
     }
+    & {
+        $snapshotPath = Join-Path $root 'text-scale-snapshot.json'
+        [IO.File]::WriteAllText($snapshotPath, 'fixture snapshot')
+        $initialScale = [pscustomobject]@{
+            KeyExists=$true; ValueExists=$false; ValueKind=$null; Value=$null; UiFactor=1.0; UiPercent=100
+        }
+        $current = $initialScale.PSObject.Copy()
+        $probe = @{verified=$true; writes=0; releaseFailure=$false; receipt=$null}
+        function Resolve-TextScaleRestoreDocument {
+            param($OutputDirectory,$SourceSha,$ScriptSha256)
+            @{path=$snapshotPath;expected=$initialScale;document=@{restoration_verified=$probe.verified}}
+        }
+        function Initialize-TrustedResultWriter { param($Root,$ResultRoot,$Path) }
+        function Initialize-TextScaleNative {}
+        function Get-TextScaleSnapshot { $current }
+        function Restore-TextScaleSnapshot { param($Expected) $probe.writes++; $Expected }
+        function Enter-DesktopTestLock { param($SessionId) [pscustomobject]@{} }
+        function Exit-DesktopTestLock { param($Lock) if ($probe.releaseFailure) {throw 'release failed'} }
+        function Write-ResultDocument { param($Root,$Path,$Result) $probe.receipt = $Result }
+        $verified = @{root=$root;output_root=$root;source_sha='a' * 40;script_sha256='b' * 64}
+        $rescue = { Invoke-TextScaleRescue -Verified $verified -SessionId 1 }
+        & $rescue
+        if ($probe.receipt.action -cne 'no_op_already_restored') { throw 'Missing text rescue no-op.' }
+        $current.UiPercent = 125; $current.UiFactor = 1.25
+        Assert-Fails $rescue 'Text scale changed after restoration'
+        if ($probe.writes -ne 0 -or $probe.receipt.status -cne 'failed') { throw 'Later text scale was overwritten.' }
+        $current.UiPercent = 150; $current.UiFactor = 1.5
+        $probe.verified = $false
+        & $rescue
+        if ($probe.writes -ne 1 -or $probe.receipt.action -cne 'restored_original_text_scale') {
+            throw 'Pending text restoration was not performed.'
+        }
+        $probe.releaseFailure = $true
+        Assert-Fails $rescue 'release failed'
+        if ($probe.receipt.failure_reason -cne 'desktop_lock_release_failed' -or $probe.receipt.status -cne 'failed') {
+            throw 'Failed lock release lost its failed text-scale rescue receipt.'
+        }
+    }
     $fixture = Join-Path $root 'normal'
     $null = New-Item -ItemType Directory -Path (Join-Path $fixture 'parent')
     $file = Join-Path $fixture 'parent/a.txt'

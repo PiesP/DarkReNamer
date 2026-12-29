@@ -200,7 +200,7 @@
       "bundle": "tooling-vm-gui.py",
       "kind": "python",
       "module": "darkrenamer_tooling.vm.gui",
-      "sha256": "b79fa011f3ce03e106911b1eb967126e29acc17f5cff24a03efa2ec13bc715a2",
+      "sha256": "675da78303ecc52a3967c1c2ce9e61f7b9b3fd21672d803986377268965ad2ae",
       "dependencies": [
         "tooling-loader",
         "package-root",
@@ -294,7 +294,7 @@
       "bundle": "tooling-contracts-owned-cleanup.py",
       "kind": "python",
       "module": "darkrenamer_tooling.contracts.owned_cleanup",
-      "sha256": "6f14e06a1a41d967bfe1972bac3e4e6482f16637dfaa5e1172596d1f9f488835",
+      "sha256": "ac8cb089edea6ed2fe2b0dd7db4f02290f20b7043afd1c6670e5122e226af8ec",
       "dependencies": [
         "package-root",
         "package-contracts",
@@ -607,7 +607,7 @@
       "bundle": "ui-appearance.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "e6e0e4c29d8959d11e0a37be991781411a1f43dab752a20f20ab81ae190bdf07",
+      "sha256": "ea68d9d78455597eafc41c6a249e17bbfa874f9eaa6e69b90b321ac29e039152",
       "dependencies": []
     },
     {
@@ -670,7 +670,7 @@
       "bundle": "ui-regression.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "b646d68133a516785f4799b209179d176357e8af1ebfe4932a25ad4df43ef768",
+      "sha256": "c6e500d27d752f0a6f6d0694f9a709d3fba6add16bb11f066ddaf018bc8cd6f3",
       "dependencies": []
     },
     {
@@ -860,7 +860,7 @@
       "bundle": "controller-entry.psm1",
       "kind": "powershell",
       "module": null,
-      "sha256": "f23e03d648f341a1ca3d1f3b4a421dce435a86f06f9f4be95c7e8e4bf369a47e",
+      "sha256": "22db4081a18eaae27bf397b581f9ed51680eb615ccf75e67185b007619e79e84",
       "dependencies": [
         "powershell-loader",
         "powershell-controller-contracts",

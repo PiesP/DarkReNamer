@@ -588,12 +588,17 @@ class OwnedCleanupTests(unittest.TestCase):
         del result['text_scale']
         rescue_name = 'text-scale-rescue-result.json'
         write(self.root / rescue_name, {
-            'status': 'passed', 'restoration_verified': True,
+            'schema_version': 1, 'status': 'passed', 'restoration_verified': True,
             'source_sha': source_sha, 'acceptance_script_sha256': observer_sha,
             'snapshot_sha256': digest((self.root / 'text-scale-snapshot.json').read_bytes()),
         })
         listed.add(rescue_name)
         _restoration(self.root, result, context, listed)
+        rescue = json.loads((self.root / rescue_name).read_bytes())
+        for wrong in (True, "1", 1.0, 2):
+            write(self.root / rescue_name, {**rescue, "schema_version": wrong})
+            with self.assertRaisesRegex(EvidenceError, "rescue does not bind"):
+                _restoration(self.root, result, context, listed)
         listed.remove(rescue_name)
         result['text_scale'] = {'snapshot': {
             'file': 'text-scale-snapshot.json',

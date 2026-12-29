@@ -1290,6 +1290,19 @@ holds the original guest root, verifies its identity, owner and ACL, then
 uses the ordinary protected creation and runtime checks. A successful rescue
 does not change the failed observation into a pass.
 
+The primary observer can fail before publishing a setting reference. In that
+case the controller checks the separately collected rescue result against
+the restored snapshot, source and observer hash. A previously verified
+snapshot permits a no-op only while the current setting still matches. A
+later user change is preserved. A pending snapshot still requires restoration.
+A lock release error fails the rescue and is recorded in its result.
+
+For the fixed V2 text-scale cell a failed primary restore can still report
+`text_scale_restore` in `cleanup.json` when the independent preservation
+verifier confirms the rescue task and its restored snapshot for that run.
+This leaves the original observer, controller and strict cleanup failures
+intact. The separate owned-resource verdict is the record of finalization.
+
 For the suite's lifetime, its runner also requests that Windows keep the system
 and display awake, then restores the thread's previous execution-state flags.
 The controller verifies that the desktop is active and unlocked; a disconnected

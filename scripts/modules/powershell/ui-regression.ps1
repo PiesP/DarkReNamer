@@ -242,8 +242,10 @@ function Invoke-TextScaleRescue {
         if ($null -eq $lock) { throw 'Another Windows VM test runner is using this interactive desktop.' }
         Initialize-TextScaleNative
         $current = Get-TextScaleSnapshot
-        if ($restore.document.restoration_verified -and
-            (Test-TextScaleSnapshotEqual -Expected $restore.expected -Actual $current)) {
+        if ($restore.document.restoration_verified) {
+            if (-not (Test-TextScaleSnapshotEqual -Expected $restore.expected -Actual $current)) {
+                throw 'Text scale changed after restoration; the current desktop was preserved.'
+            }
             $result.status = 'passed'; $result.action = 'no_op_already_restored'; $result.restoration_verified = $true; $result.failure_reason = $null
         }
         else {
@@ -258,8 +260,15 @@ function Invoke-TextScaleRescue {
         throw
     }
     finally {
-        if ($null -ne $lock) { Exit-DesktopTestLock -Lock $lock }
-        Write-ResultDocument -Root $Verified.root -Path $resultPath -Result $result
+        try { Exit-DesktopTestLock -Lock $lock }
+        catch {
+            $result.status = 'failed'
+            if (-not $result.failure_reason) { $result.failure_reason = 'desktop_lock_release_failed' }
+            $_ | Out-String | Add-Content -LiteralPath $errorPath -Encoding UTF8
+            $result.diagnostic = [ordered]@{ file = 'text-scale-rescue-error.txt'; sha256 = Get-LowerSha256 -Path $errorPath }
+            throw
+        }
+        finally { Write-ResultDocument -Root $Verified.root -Path $resultPath -Result $result }
     }
 }
 function Assert-GuiRegressionInvocationBinding {
