@@ -1526,18 +1526,18 @@ unsafe extern "system" fn prompt_edit_subclass(
     }
     // SAFETY: forward the original native edit message exactly once.
     let result = unsafe { DefSubclassProc(edit, message, wparam, lparam) };
-    if top_padding == 0 {
-        return result;
-    }
     match message {
         WM_NCCALCSIZE if lparam != 0 => {
             // SAFETY: both forms supply a writable RECT at offset zero (rgrc[0]
-            // for NCCALCSIZE_PARAMS). Default processing has applied the border.
+            // for NCCALCSIZE_PARAMS). Keep the frame outside the editable client.
             let client = unsafe { &mut *(lparam as *mut RECT) };
+            client.left = client.left.saturating_add(1).min(client.right);
+            client.right = client.right.saturating_sub(1).max(client.left);
             client.top = client
                 .top
                 .saturating_add(top_padding as i32)
                 .min(client.bottom);
+            client.bottom = client.bottom.saturating_sub(1).max(client.top);
             0
         }
         WM_NCHITTEST => {
@@ -1549,7 +1549,7 @@ unsafe extern "system" fn prompt_edit_subclass(
                 && x > bounds.left
                 && x < bounds.right - 1
                 && y > bounds.top
-                && y <= bounds.top + top_padding as i32
+                && y < bounds.top + top_padding as i32
             {
                 HTCLIENT as LRESULT
             } else {
@@ -1565,7 +1565,9 @@ unsafe extern "system" fn prompt_edit_subclass(
 }
 
 fn paint_edit_padding(edit: HWND, padding: i32) {
-    use windows_sys::Win32::Graphics::Gdi::{GetWindowDC, HBRUSH};
+    use windows_sys::Win32::Graphics::Gdi::{
+        COLOR_WINDOWFRAME, FrameRect, GetSysColorBrush, GetWindowDC, HBRUSH,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::GetParent;
 
     let mut bounds = RECT::default();
@@ -1579,6 +1581,13 @@ fn paint_edit_padding(edit: HWND, padding: i32) {
         if dc.is_null() {
             return;
         }
+        let frame = RECT {
+            left: 0,
+            top: 0,
+            right: bounds.right - bounds.left,
+            bottom: bounds.bottom - bounds.top,
+        };
+        FrameRect(dc, &frame, GetSysColorBrush(COLOR_WINDOWFRAME));
         let brush = SendMessageW(
             GetParent(edit),
             WM_CTLCOLOREDIT,
@@ -1586,12 +1595,11 @@ fn paint_edit_padding(edit: HWND, padding: i32) {
             edit as LPARAM,
         ) as HBRUSH;
         if !brush.is_null() {
-            // Leave the native one-pixel WS_BORDER untouched.
             let band = RECT {
                 left: 1,
                 top: 1,
-                right: bounds.right - bounds.left - 1,
-                bottom: 1 + padding,
+                right: frame.right - 1,
+                bottom: padding.min(frame.bottom - 1),
             };
             FillRect(dc, &band, brush);
         }
@@ -1605,11 +1613,10 @@ fn place_prompt_edit(edit: HWND, rect: LayoutRect, dpi: u32, line_height: i32) {
         EC_LEFTMARGIN, EC_RIGHTMARGIN, SWP_FRAMECHANGED,
     };
 
-    // WS_BORDER and the single-line edit each contribute one physical pixel above the caret.
     let padding = if line_height > 0 {
-        ((rect.height - line_height) / 2 - 2).max(0)
+        ((rect.height - line_height) / 2).max(1)
     } else {
-        0
+        1
     };
     let margin = scale_dip(5, dpi).min(rect.width / 4).clamp(0, 0xfffe) as LPARAM;
     // SAFETY: this UI-thread edit owns only a scalar padding value. Recalculate
@@ -2062,13 +2069,13 @@ fn create_prompt_edit(parent: HWND, value: &LegacyText, id: u16) -> io::Result<H
     if value.len() > MAX_PROMPT_TEXT_UTF16_UNITS {
         return Err(prompt_text_too_long(value.len()));
     }
-    let edit = child(
-        parent,
-        "EDIT",
-        "",
-        id,
-        WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32,
-    )?;
+    let edit = child(parent, "EDIT", "", id, WS_TABSTOP | ES_AUTOHSCROLL as u32)?;
+    // EDIT paints WS_BORDER inside its client area. Keep the frame fixed to the
+    // outer bounds while centering only the editable line on each font change.
+    // SAFETY: install on the new, parent-owned UI-thread child with scalar data.
+    if unsafe { SetWindowSubclass(edit, Some(prompt_edit_subclass), 1, 1) } == 0 {
+        return Err(io::Error::other("cannot install the prompt edit frame"));
+    }
     let mut terminated = value.units().to_vec();
     terminated.push(0);
     // SAFETY: edit is the live standard EDIT just created. The first message
@@ -4134,6 +4141,11 @@ mod tests {
             let margin = scale_dip(5, dpi);
             assert_eq!(margins as u32, (margin | margin << 16) as u32);
             assert_ne!(pos, -1);
+            assert_eq!(origin.x - bounds.left, 1);
+            assert_eq!(
+                origin.y - bounds.top,
+                (bounds.bottom - bounds.top - line) / 2
+            );
             let top = origin.y + (pos >> 16) as i16 as i32 - bounds.top;
             let bottom = bounds.bottom - bounds.top - top - line;
             assert!(
