@@ -1340,9 +1340,11 @@ The ListView and read-only dialog edits retain native scroll ranges, content,
 selection and accessibility. In Dark, their UI-thread subclasses use
 `GetScrollBarInfo` and `GetScrollInfo` to recognize an enabled thumb, preserve
 the pointer offset and map movement to the live page-adjusted range. Only
-a successful thumb capture replaces the native tracking loop. The thread
-stores copied geometry and an HWND. It holds no application lease across
-capture changes or native scroll messages. The ListView accepts pixel deltas
+a successful thumb capture replaces the native tracking loop. Drag state
+stores copied geometry and an HWND, with no application lease retained
+between messages. An owner holding a lease may cancel tracking during
+refresh or teardown. Tracking is cleared before releasing capture so nested
+callbacks need no access to that lease. The ListView accepts pixel deltas
 and the multiline edit accepts line deltas. Release only the owned capture
 and clear tracking before reentry on release, cancellation or detachment.
 Arrows, track clicks, wheel and keyboard input remain native.
