@@ -457,12 +457,17 @@ impl JournalRoot {
     pub(crate) fn open_private_io(local_app_data: &Path) -> io::Result<Self> {
         let policy = super::private_state::PrivateState::new()?;
         let chain = policy.open_root(local_app_data)?;
+        Self::from_private_chain(local_app_data.join("DarkReNamer").join("journal"), chain)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn from_private_chain(path: PathBuf, chain: Vec<File>) -> io::Result<Self> {
         let file = chain
             .last()
             .ok_or_else(|| io::Error::other("missing private journal root"))?
             .try_clone()?;
         Ok(Self {
-            path: local_app_data.join("DarkReNamer").join("journal"),
+            path,
             file,
             identity: next_file_identity(),
             private_chain: Some(chain),
@@ -2179,7 +2184,7 @@ fn open_existing(_root: &File, path: &Path, _leaf: &str) -> io::Result<File> {
     OpenOptions::new().read(true).append(true).open(path)
 }
 
-fn validate_file_type(file: &File) -> Result<(), FileJournalError> {
+pub(super) fn validate_file_type(file: &File) -> Result<(), FileJournalError> {
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata_is_reparse(&metadata) {
         return Err(FileJournalError {

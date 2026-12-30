@@ -5,9 +5,10 @@ use crate::rename::JournalOpenFailure;
 use crate::rename::JournalRoot;
 use crate::rename::RecoveryJournalEvidence;
 use crate::rename::cleanup_decision;
+use crate::rename::storage;
 use std::env;
-use std::fs;
 use std::io;
+#[cfg(test)]
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -24,7 +25,7 @@ pub(super) struct SafeRuntime {
     pub(super) status: Option<String>,
     // Fields drop in declaration order. Keep the instance lock last so every
     // retained journal capability closes before another process can start.
-    pub(super) runtime_lock: fs::File,
+    pub(super) runtime_lock: storage::RuntimeLocks,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -120,21 +121,61 @@ impl StartupJournalBlock {
     }
 }
 
-pub(super) fn initialize_safe_runtime() -> io::Result<SafeRuntime> {
-    let local_app_data = env::var_os("LOCALAPPDATA")
-        .ok_or_else(|| io::Error::other(RuntimeText::MissingLocalAppData.get()))?;
-    initialize_safe_runtime_at(&PathBuf::from(local_app_data))
+pub(super) struct StoragePlan {
+    local: PathBuf,
+    profile: Option<PathBuf>,
+    enroll: bool,
 }
 
-pub(super) fn initialize_safe_runtime_at(local_app_data: &Path) -> io::Result<SafeRuntime> {
-    if !local_app_data.is_absolute() {
-        return Err(io::Error::other(RuntimeText::JournalRootNotAbsolute.get()));
+impl StoragePlan {
+    pub(super) fn discover() -> io::Result<Self> {
+        let invalid = || io::Error::other(RuntimeText::StorageInvalid.get());
+        let local = PathBuf::from(
+            env::var_os("LOCALAPPDATA")
+                .ok_or_else(|| io::Error::other(RuntimeText::MissingLocalAppData.get()))?,
+        );
+        let profile = PathBuf::from(env::var_os("USERPROFILE").ok_or_else(invalid)?);
+        if !local.is_absolute() || !profile.is_absolute() {
+            return Err(io::Error::other(RuntimeText::JournalRootNotAbsolute.get()));
+        }
+        let enroll = match env::var_os("DARKRENAMER_STORAGE") {
+            None => false,
+            Some(value) if value == "profile" => true,
+            Some(_) => return Err(invalid()),
+        };
+        let selected = enroll || storage::profile_in_use(&profile)?;
+        Ok(Self {
+            local,
+            profile: selected.then_some(profile),
+            enroll,
+        })
     }
-    let root = JournalRoot::open_private_io(local_app_data)
-        .map_err(|error| io::Error::new(error.kind(), text::journal_startup_failed(&error)))?;
-    let runtime_lock = root
-        .acquire_runtime_lock("runtime.lock")
-        .map_err(|error| io::Error::other(text::runtime_lock_failed(&error)))?;
+
+    pub(super) fn default_preferences(&self) -> Option<PathBuf> {
+        self.profile
+            .is_none()
+            .then(|| self.local.join("DarkReNamer/journal"))
+    }
+}
+
+#[cfg(test)]
+pub(super) fn initialize_safe_runtime_at(local_app_data: &Path) -> io::Result<SafeRuntime> {
+    open_storage(&StoragePlan {
+        local: local_app_data.to_owned(),
+        profile: None,
+        enroll: false,
+    })
+    .and_then(initialize_safe_runtime)
+}
+
+pub(super) fn open_storage(plan: &StoragePlan) -> io::Result<(JournalRoot, storage::RuntimeLocks)> {
+    storage::select(&plan.local, plan.profile.as_deref(), plan.enroll)
+        .map_err(|error| io::Error::new(error.kind(), text::journal_startup_failed(&error)))
+}
+
+pub(super) fn initialize_safe_runtime(
+    (root, runtime_lock): (JournalRoot, storage::RuntimeLocks),
+) -> io::Result<SafeRuntime> {
     let mut blocked_journals = Vec::new();
     let active_journal = match FileJournal::open_existing_retained(&root, ACTIVE_JOURNAL_LEAF) {
         Ok(journal) => Some(journal),

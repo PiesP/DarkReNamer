@@ -2073,7 +2073,8 @@ function Invoke-WithIsolatedEnvironment {
     }
     $localAppData = New-PrivateDirectory -Parent $RuntimeRoot -Leaf 'localappdata'
     $names = @(
-        'TEMP', 'TMP', 'LOCALAPPDATA', 'DARKRENAMER_REQUIRE_WINDOWS_BACKEND_CAPABILITIES',
+        'TEMP', 'TMP', 'LOCALAPPDATA', 'USERPROFILE', 'DARKRENAMER_STORAGE',
+        'DARKRENAMER_REQUIRE_WINDOWS_BACKEND_CAPABILITIES',
         'DARKRENAMER_CASE_SENSITIVE_FIXTURE_ROOT', 'DARKRENAMER_REFRESH_PROFILE_ORDER',
         'DARKRENAMER_BENCH_ROOT', 'DARKRENAMER_BENCH_ROOT_PRIVATE',
         'DARKRENAMER_BENCH_EVIDENCE_CLASS', 'DARKRENAMER_BENCH_MEDIA',
@@ -2094,6 +2095,8 @@ function Invoke-WithIsolatedEnvironment {
         [Environment]::SetEnvironmentVariable('TEMP', $temporary, 'Process')
         [Environment]::SetEnvironmentVariable('TMP', $temporary, 'Process')
         [Environment]::SetEnvironmentVariable('LOCALAPPDATA', $localAppData, 'Process')
+        [Environment]::SetEnvironmentVariable('USERPROFILE', $RuntimeRoot, 'Process')
+        [Environment]::SetEnvironmentVariable('DARKRENAMER_STORAGE', [NullString]::Value, 'Process')
         [Environment]::SetEnvironmentVariable('DARKRENAMER_REQUIRE_WINDOWS_BACKEND_CAPABILITIES', '1', 'Process')
         [Environment]::SetEnvironmentVariable(
             'DARKRENAMER_CASE_SENSITIVE_FIXTURE_ROOT', $CaseSensitiveFixtureRoot, 'Process'

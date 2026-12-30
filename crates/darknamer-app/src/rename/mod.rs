@@ -19,6 +19,8 @@ mod private_state;
 mod recovery;
 mod schedule;
 #[cfg(windows)]
+pub(crate) mod storage;
+#[cfg(windows)]
 #[allow(
     unsafe_code,
     reason = "the Windows rename backend is the audited handle-relative filesystem boundary"

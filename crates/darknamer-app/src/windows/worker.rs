@@ -1301,7 +1301,11 @@ pub(super) fn start_apply_worker(
     state: &mut AppState,
     confirmed: crate::rename::ConfirmedPlan,
 ) {
-    let root = match state.journal_root.try_clone() {
+    let root = match state
+        .runtime_lock
+        .prepare_apply(&mut state.journal_root)
+        .and_then(|()| state.journal_root.try_clone().map_err(io::Error::other))
+    {
         Ok(root) => root,
         Err(error) => {
             state.recovery_locked = true;

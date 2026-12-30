@@ -162,7 +162,8 @@ in the [user guide](docs/USER-GUIDE.md#language).
 
 Native rendering uses `CommandUiSpec.localized_*` and
 `ColumnSpec.localized_label()`; the immutable Korean compatibility label fields
-are not active UI text. Startup resolves the language before app-owned fatal or
+are not active UI text. Early storage failures use the Windows UI language.
+Startup resolves the saved language before subsequent fatal or
 recovery guidance. `windows/language.rs` uses the Windows UI-language API without
 changing regional locales. The independent versioned preference record reuses
 safe persistence; a successful initial read, uncertain legacy migration, pending

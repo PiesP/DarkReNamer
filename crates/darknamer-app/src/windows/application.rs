@@ -590,7 +590,13 @@ fn ensure_minimum_track_size(window: HWND, state: &AppState) -> io::Result<()> {
 }
 
 fn run_unsafe() -> io::Result<()> {
-    let startup_language = super::language::initialize_startup_language()?;
+    super::language::initialize_early_language();
+    let storage = super::safe_runtime::StoragePlan::discover()?;
+    let startup_language = storage
+        .default_preferences()
+        .as_deref()
+        .map(super::language::initialize_startup_language)
+        .transpose()?;
     if process_is_elevated()? {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -644,7 +650,12 @@ fn run_unsafe() -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     let title = wide("DarkReNamer");
-    let runtime = initialize_safe_runtime()?;
+    let opened = super::safe_runtime::open_storage(&storage)?;
+    let startup_language = match startup_language {
+        Some(language) => language,
+        None => super::language::initialize_startup_language(opened.1.preferences_root())?,
+    };
+    let runtime = initialize_safe_runtime(opened)?;
     let startup_recovery_pending = runtime.recovery_locked
         && !runtime.collision_observed
         && runtime.active_journal.is_some()

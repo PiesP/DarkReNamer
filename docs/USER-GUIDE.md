@@ -24,8 +24,7 @@ previous acknowledged choice checked. The application stays open, and its
 current language, list, proposed names and recovery state remain intact. Close
 normally and reopen when you are ready; no list/session restoration is added.
 
-A separate per-user `ui-language-v1` record under
-`%LOCALAPPDATA%\DarkReNamer` preserves existing column and appearance formats.
+A separate per-user `ui-language-v1` record in the preferences folder preserves existing column and appearance formats.
 When no language record exists, a valid old column or appearance record keeps
 Korean; a fresh installation uses System. If old records cannot be read and no
 valid record establishes the legacy policy, Korean is temporary and automatic
@@ -196,7 +195,8 @@ names, model revisions, Apply authorization, journal capabilities, mutation or
 recovery locks, or recovery data.
 
 Column and appearance preferences are stored under
-`%LOCALAPPDATA%\DarkReNamer`. The portable executable does not need a
+`%LOCALAPPDATA%\DarkReNamer` by default. After [profile enrollment](../README.md#use-a-separate-recovery-folder)
+the preferences folder is `%USERPROFILE%\.DarkReNamer`. The portable executable does not need a
 configuration sidecar, but preferences remain associated with the current
 Windows user when the executable is moved or replaced. If a setting cannot
 be read at startup, the app uses safe defaults and leaves that file untouched
@@ -212,6 +212,11 @@ of the journal directory. Ask an administrator to review that entry. Keep
 existing journals and locks in place. Do not remove an unfamiliar SID or
 redirect the recovery folder to bypass this check. Redact account identifiers
 and private paths before sharing diagnostics.
+
+Profile enrollment leaves existing settings and journals in place. Keep both
+folders and their original lock and binding files together. A conflict between
+the two locations stops startup before cleanup. If the original location has
+an unsafe ancestor, existing records there require separate review.
 
 If DarkReNamer finds a retained journal at startup, it can open in recovery
 lock before changing any selected file. With one valid active journal, the

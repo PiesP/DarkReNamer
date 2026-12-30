@@ -34,6 +34,9 @@ crate::i18n::catalog! {
         RecoveryRequiredAfterCancellation = ("취소 요청 후 상태 확인과 복구가 필요합니다. 적용이 잠겼습니다.", "The cancelled operation needs a state check and recovery. Apply is locked.", "取消し後に状態確認と復旧が必要です。適用はロックされています。");
         MutationCancelled = ("요청에 따라 변경을 취소했습니다.", "File changes were cancelled as requested.", "要求に従ってファイル変更を取り消しました。");
         ExportTargetExists = ("기존 파일은 덮어쓰지 않습니다. 사용하지 않는 새 파일 이름을 선택해 주세요.", "Existing files are never overwritten. Choose an unused new file name.", "既存のファイルは上書きしません。未使用の新しいファイル名を選んでください。");
+        StorageInvalid = ("저장 위치를 확인할 수 없습니다. USERPROFILE과 DARKRENAMER_STORAGE(profile)를 확인하세요.", "Cannot determine the storage location. Check USERPROFILE and DARKRENAMER_STORAGE (profile).", "保存先を確認できません。USERPROFILE と DARKRENAMER_STORAGE（profile）を確認してください。");
+        StorageMismatch = ("두 저장 위치의 연결을 확인할 수 없습니다. 원래 폴더와 잠금 파일을 그대로 보존하고 이전 경로를 확인하세요.", "Cannot verify the storage pair. Preserve both original folders and lock files and check the previous paths.", "保存先の組み合わせを確認できません。元のフォルダーとロックファイルを保管し、以前のパスを確認してください。");
+        StorageOccupied = ("기존 위치에 복구 기록이 있어 저장 위치를 전환할 수 없습니다. 두 위치의 파일을 보존하고 기존 복구 상태를 확인하세요.", "Existing recovery data prevents switching storage. Preserve files in both locations and review the previous recovery state.", "既存の復旧記録があるため保存先を切り替えられません。両方のファイルを保管し、以前の復旧状態を確認してください。");
         MissingLocalAppData = ("LOCALAPPDATA 환경 변수를 찾을 수 없습니다", "The LOCALAPPDATA environment variable is missing", "LOCALAPPDATA 環境変数が見つかりません");
         JournalSecurityInvalid = ("복구 폴더의 소유자 또는 권한을 안전하게 확인할 수 없습니다.", "The recovery folder owner or permissions could not be verified safely.", "復旧フォルダーの所有者またはアクセス許可を安全に確認できません。");
         JournalOwnerInvalid = ("허용되지 않은 소유자입니다.", "The owner is not trusted.", "信頼できる所有者ではありません。");
