@@ -205,6 +205,14 @@ window. The status bar reports save failures.
 
 ## Recovery after interruption
 
+If the recovery safety check rejects a folder owner or access rule, the
+message names the affected folder component. For an excessive grant,
+it shows the security identifier (SID) and access mask. This can be a parent
+of the journal directory. Ask an administrator to review that entry. Keep
+existing journals and locks in place. Do not remove an unfamiliar SID or
+redirect the recovery folder to bypass this check. Redact account identifiers
+and private paths before sharing diagnostics.
+
 If DarkReNamer finds a retained journal at startup, it can open in recovery
 lock before changing any selected file. With one valid active journal, the
 recovery window defaults to Cancel and requires an explicit confirmation before

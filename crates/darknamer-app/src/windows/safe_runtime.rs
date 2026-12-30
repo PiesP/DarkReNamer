@@ -130,7 +130,8 @@ pub(super) fn initialize_safe_runtime_at(local_app_data: &Path) -> io::Result<Sa
     if !local_app_data.is_absolute() {
         return Err(io::Error::other(RuntimeText::JournalRootNotAbsolute.get()));
     }
-    let root = JournalRoot::open_private(local_app_data).map_err(io::Error::other)?;
+    let root = JournalRoot::open_private_io(local_app_data)
+        .map_err(|error| io::Error::new(error.kind(), text::journal_startup_failed(&error)))?;
     let runtime_lock = root
         .acquire_runtime_lock("runtime.lock")
         .map_err(|error| io::Error::other(text::runtime_lock_failed(&error)))?;

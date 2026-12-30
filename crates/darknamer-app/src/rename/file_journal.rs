@@ -448,6 +448,13 @@ impl JournalRoot {
     /// no-delete-share and ACL-checked ancestor chain.
     #[cfg(windows)]
     pub fn open_private(local_app_data: &Path) -> Result<Self, FileJournalError> {
+        Self::open_private_io(local_app_data).map_err(FileJournalError::from)
+    }
+
+    /// Preserve the original diagnostic for startup before the compact journal
+    /// error representation discards non-OS failure details.
+    #[cfg(windows)]
+    pub(crate) fn open_private_io(local_app_data: &Path) -> io::Result<Self> {
         let policy = super::private_state::PrivateState::new()?;
         let chain = policy.open_root(local_app_data)?;
         let file = chain

@@ -35,6 +35,8 @@ crate::i18n::catalog! {
         MutationCancelled = ("요청에 따라 변경을 취소했습니다.", "File changes were cancelled as requested.", "要求に従ってファイル変更を取り消しました。");
         ExportTargetExists = ("기존 파일은 덮어쓰지 않습니다. 사용하지 않는 새 파일 이름을 선택해 주세요.", "Existing files are never overwritten. Choose an unused new file name.", "既存のファイルは上書きしません。未使用の新しいファイル名を選んでください。");
         MissingLocalAppData = ("LOCALAPPDATA 환경 변수를 찾을 수 없습니다", "The LOCALAPPDATA environment variable is missing", "LOCALAPPDATA 環境変数が見つかりません");
+        JournalSecurityInvalid = ("복구 폴더의 소유자 또는 권한을 안전하게 확인할 수 없습니다.", "The recovery folder owner or permissions could not be verified safely.", "復旧フォルダーの所有者またはアクセス許可を安全に確認できません。");
+        JournalOwnerInvalid = ("허용되지 않은 소유자입니다.", "The owner is not trusted.", "信頼できる所有者ではありません。");
         JournalRootNotAbsolute = ("저널 경로가 절대 경로가 아닙니다", "The journal path is not absolute", "ジャーナルのパスが絶対パスではありません");
         ConflictingJournals = ("active 저널과 candidate 저널을 동시에 발견했습니다. 자동 복구와 폐기를 중단하고 두 상태를 보존합니다.", "Both active and candidate journals were found. Automatic recovery and discard are stopped; both states are retained.", "active と candidate の両ジャーナルが見つかりました。自動復旧と破棄を中止し、両方の状態を保持します。");
         NoRetainedActive = ("보존된 active 저널 정보가 없습니다.", "No retained active journal information is available.", "保持された active ジャーナルの情報がありません。");
@@ -199,6 +201,9 @@ crate::i18n::catalog! {
         admission_codes(codes: &str) = (" 코드 {codes}", " Codes: {codes}", " コード: {codes}");
         blocked_journal_evidence(role: &dyn std::fmt::Debug, path: &dyn std::fmt::Display, stage: &dyn std::fmt::Debug, kind: &dyn std::fmt::Debug, os_code: &dyn std::fmt::Debug, frame: &dyn std::fmt::Debug, bytes: u64) = ("{role:?} 저널을 복구용으로 해석하지 못해 원본 핸들을 보존했습니다: {path} (단계 {stage:?}, 오류 {kind:?}, OS {os_code:?}, frame {frame:?}, {bytes} bytes). 자동 삭제하지 않았으며 새 적용은 잠겼습니다.", "Could not interpret the {role:?} journal for recovery; its original handle is retained: {path} (stage {stage:?}, error {kind:?}, OS {os_code:?}, frame {frame:?}, {bytes} bytes). It was not deleted automatically; Apply is locked.", "{role:?} ジャーナルを復旧用に解釈できず、元のハンドルを保持しました: {path}（段階 {stage:?}、エラー {kind:?}、OS {os_code:?}、frame {frame:?}、{bytes} bytes）。自動削除せず、適用をロックしました。");
         blocked_journal_unavailable(role: &dyn std::fmt::Debug, path: &dyn std::fmt::Display, stage: &dyn std::fmt::Debug, kind: &dyn std::fmt::Debug, os_code: &dyn std::fmt::Debug) = ("{role:?} 저널을 열 수 없어 원본 핸들을 보존하지 못했습니다: {path} (단계 {stage:?}, 오류 {kind:?}, OS {os_code:?}). 경로를 다시 열어 복사하지 않으며 새 적용은 잠겼습니다.", "Could not open the {role:?} journal or retain its original handle: {path} (stage {stage:?}, error {kind:?}, OS {os_code:?}). The path will not be reopened for copying; Apply is locked.", "{role:?} ジャーナルを開けず、元のハンドルを保持できませんでした: {path}（段階 {stage:?}、エラー {kind:?}、OS {os_code:?}）。コピーのためにパスを開き直さず、適用をロックしました。");
+        journal_startup_failed(error: &dyn std::fmt::Display) = ("복구 저널 폴더를 열 수 없어 시작을 중단했습니다.\n\n{error}\n\n기존 저널과 잠금 파일을 보존하세요. 폴더 권한을 임의로 변경하지 말고 관리자에게 문의하세요.", "Startup stopped because the recovery journal folder could not be opened.\n\n{error}\n\nKeep existing journals and lock files. Consult your administrator before changing folder permissions.", "復旧ジャーナルのフォルダーを開けないため、起動を中止しました。\n\n{error}\n\n既存のジャーナルとロックファイルは保管してください。フォルダーのアクセス許可を変更する前に管理者に相談してください。");
+        journal_folder_error(folder: &str, error: &dyn std::fmt::Display) = ("폴더: {folder}\n{error}", "Folder: {folder}\n{error}", "フォルダー: {folder}\n{error}");
+        journal_unsafe_grant(sid: &str, mask: u32) = ("신뢰 목록에 없는 보안 주체에 허용 범위를 넘는 권한이 있습니다.\nSID: {sid}\n권한 마스크: 0x{mask:08X}", "A principal outside the trust list has excessive permissions.\nSID: {sid}\nAccess mask: 0x{mask:08X}", "信頼対象外のセキュリティ プリンシパルに過剰な権限が付与されています。\nSID: {sid}\nアクセス マスク: 0x{mask:08X}");
         runtime_lock_failed(error: &dyn std::fmt::Display) = ("다른 DarkReNamer 인스턴스가 실행 중이거나 runtime lock을 확보할 수 없습니다: {error}", "Another DarkReNamer instance is running, or the runtime lock could not be acquired: {error}", "別の DarkReNamer が実行中か、実行ロックを取得できません: {error}");
         active_journal_detail(path: &dyn std::fmt::Display, bytes: u64) = (" Active 저널: {path} ({bytes} bytes).", " Active journal: {path} ({bytes} bytes).", " active ジャーナル: {path}（{bytes} bytes）。");
         empty_candidate_retained(error: &dyn std::fmt::Display) = ("빈 candidate 저널을 정리하지 못해 보존했습니다: {error}. 새 적용은 잠겼습니다.", "The empty candidate journal could not be removed and is retained: {error}. Apply is locked.", "空の candidate ジャーナルを削除できず保持しました: {error}。適用をロックしました。");
@@ -274,6 +279,24 @@ mod tests {
                 assert!(text.contains(no_mutation));
                 assert!(text.contains(lock));
                 assert!(text.contains("candidate.drj"));
+            });
+        }
+    }
+
+    #[test]
+    fn journal_startup_guidance_preserves_the_rejected_grant() {
+        for (language, keep) in [
+            (Language::Korean, "보존"),
+            (Language::English, "Keep existing"),
+            (Language::Japanese, "保管"),
+        ] {
+            with_language(language, || {
+                let grant = journal_unsafe_grant("S-1-1-0", 0x001f01ff);
+                let folder = journal_folder_error("ProfileParent", &grant);
+                let message = journal_startup_failed(&folder);
+                for expected in [keep, "ProfileParent", "S-1-1-0", "0x001F01FF"] {
+                    assert!(message.contains(expected));
+                }
             });
         }
     }
