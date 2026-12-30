@@ -1670,16 +1670,25 @@ fn arrange_dialog(
     ) else {
         return false;
     };
-    let measured = measure_wrapped_appearance_dialog(state, preliminary);
-    let Some(layout) = calculate_appearance_dialog_layout(
-        state.dpi,
-        maximum_client_width,
-        maximum_client_height,
-        show_forced_explanation,
-        measured,
-    ) else {
+    let measure_layout = |bounds| {
+        calculate_appearance_dialog_layout(
+            state.dpi,
+            maximum_client_width,
+            maximum_client_height,
+            show_forced_explanation,
+            measure_wrapped_appearance_dialog(state, bounds),
+        )
+    };
+    let Some(mut layout) = measure_layout(preliminary) else {
         return false;
     };
+    // Wrapping can introduce a scrollbar. Measure again at the narrower width.
+    if preliminary.scroll_max == 0 && layout.scroll_max > 0 {
+        let Some(scrolled) = measure_layout(layout) else {
+            return false;
+        };
+        layout = scrolled;
+    }
     let mut outer = RECT {
         left: 0,
         top: 0,
