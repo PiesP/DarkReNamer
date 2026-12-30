@@ -113,7 +113,7 @@ impl Location {
         Ok(bytes)
     }
 
-    fn bind(&self, policy: &PrivateState, peer: &Self, create: bool) -> io::Result<()> {
+    fn bind(&self, policy: &PrivateState, peer: &Self, create: bool) -> io::Result<File> {
         let expected = peer.identity()?;
         let parent = self.parent()?;
         match policy.open_file(parent, PEER) {
@@ -121,7 +121,8 @@ impl Location {
                 let mut file = policy.create_file(parent, PEER)?;
                 checked_file(policy, &file)?;
                 file.write_all(&expected)?;
-                file.sync_all()
+                file.sync_all()?;
+                Ok(file)
             }
             Ok(mut file) => {
                 checked_file(policy, &file)?;
@@ -132,7 +133,7 @@ impl Location {
                 {
                     return Err(mismatch());
                 }
-                Ok(())
+                Ok(file)
             }
             Err(e) if e.raw_os_error() == Some(2) => Err(mismatch()),
             Err(e) => Err(e),
@@ -162,6 +163,8 @@ fn checked_file(policy: &PrivateState, file: &File) -> io::Result<()> {
 }
 
 pub(crate) struct RuntimeLocks {
+    // Apply must not rename either binding, including as a user-selected input.
+    _bindings: Option<[File; 2]>,
     profile: Option<Location>,
     legacy: Location,
 }
@@ -185,6 +188,7 @@ pub(crate) fn select(
         return Ok((
             legacy.journal_root()?,
             RuntimeLocks {
+                _bindings: None,
                 profile: None,
                 legacy,
             },
@@ -203,12 +207,15 @@ pub(crate) fn select(
     }
     // Publish the profile side first. Interrupted enrollment must be retried
     // explicitly, never silently redirected or allowed to replace a binding.
-    new.bind(&policy, &legacy, !paired)?;
-    legacy.bind(&policy, &new, !paired)?;
+    let bindings = [
+        new.bind(&policy, &legacy, !paired)?,
+        legacy.bind(&policy, &new, !paired)?,
+    ];
     let recovery = if previous { &legacy } else { &new };
     Ok((
         recovery.journal_root()?,
         RuntimeLocks {
+            _bindings: Some(bindings),
             profile: Some(new),
             legacy,
         },
@@ -277,6 +284,9 @@ mod tests {
         assert_eq!(root.path(), profile_path(home.path()));
         assert!(old.acquire_runtime_lock(LOCK).is_err());
         assert!(root.acquire_runtime_lock(LOCK).is_err());
+        for dir in [old.path(), root.path()] {
+            assert!(fs::rename(dir.join(PEER), dir.join("moved")).is_err());
+        }
         assert!(select(local, None, false).is_err());
         drop(locks);
         assert!(select(local, None, false).is_err());

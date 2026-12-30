@@ -79,7 +79,7 @@ stale-result checks, terminal-result consumption and actual retirement. Its
 supported retain decision remains local to those worker transitions; a newly
 selected architecture objective can justify a bounded change without a prior
 bug. No worker-enum, callback-state or `AppState` rewrite is required here.
-Preserve field destruction order, including `_runtime_lock` after worker and
+Preserve field destruction order, including `runtime_lock` after worker and
 journal owners.
 
 Generated COM interfaces and Win32 `SetWindowSubclass` are required native
