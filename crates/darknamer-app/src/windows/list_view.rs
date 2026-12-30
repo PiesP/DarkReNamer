@@ -748,6 +748,10 @@ fn handle_thumb_drag(window: HWND, message: u32, position: LPARAM, owner: Option
     };
     let delta = target.saturating_sub(range.nPos);
     if delta != 0 {
+        // Native scrolling can expose a light track even before WM_NCPAINT.
+        // SAFETY: suspend only this visible, captured control for one synchronous
+        // movement. Redraw is restored before the final thumb is presented.
+        let _redraw = unsafe { RedrawGuard::suspend(window) };
         if owner.is_some() {
             if drag.vertical {
                 scroll_list_rows(window, delta as isize);
@@ -756,13 +760,8 @@ fn handle_thumb_drag(window: HWND, message: u32, position: LPARAM, owner: Option
                 unsafe { SendMessageW(window, LVM_SCROLL, delta as usize, 0) };
             }
         } else {
-            // Suppress the edit's intermediate native scrollbar paint. Resume
-            // before painting the new thumb. The edit owns wrapping and selection.
-            // SAFETY: this visible, captured multiline EDIT accepts scalar line deltas.
-            unsafe {
-                let _redraw = RedrawGuard::suspend(window);
-                SendMessageW(window, EM_LINESCROLL, 0, delta as LPARAM);
-            }
+            // SAFETY: the multiline EDIT owns wrapping and accepts a signed line delta.
+            unsafe { SendMessageW(window, EM_LINESCROLL, 0, delta as LPARAM) };
         }
     }
     if message == WM_LBUTTONUP {
