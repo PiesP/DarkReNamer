@@ -406,6 +406,50 @@ pub enum LegacySequenceMode {
     PrependRestartPerFolder,
 }
 
+impl LegacySequenceMode {
+    const fn restarts_per_folder(self) -> bool {
+        matches!(
+            self,
+            Self::AppendRestartPerFolder | Self::PrependRestartPerFolder
+        )
+    }
+
+    const fn appends(self) -> bool {
+        matches!(self, Self::Append | Self::AppendRestartPerFolder)
+    }
+}
+
+/// Row position captured before opening a sequence-number prompt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LegacySequencePosition {
+    row: usize,
+    folder_start: usize,
+}
+
+impl LegacySequencePosition {
+    /// Formats the sequence proposal for the sampled row without mutating the list.
+    pub fn proposed_name(
+        self,
+        sample: &LegacyListItem,
+        width: usize,
+        start: i32,
+        mode: LegacySequenceMode,
+    ) -> Result<LegacyText, ProposalMutationError> {
+        if width == 0 {
+            return Err(LegacyInputError::NonPositiveWidth.into());
+        }
+        validate_proposal_units(0, width)?;
+        let offset = if mode.restarts_per_folder() {
+            self.row - self.folder_start
+        } else {
+            self.row
+        };
+        // The legacy counter increments in wrapping i32 arithmetic.
+        let number = start.max(0).wrapping_add(offset as i32);
+        build_sequence_proposal(sample, self.row, width, number, mode)
+    }
+}
+
 /// Invalid dialog values rejected by the original command handler.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LegacyInputError {
@@ -1282,7 +1326,7 @@ impl LegacyList {
         MoveRowsOutcome { rows, changed }
     }
 
-    /// Resets every proposed name to its current/original name (`Ctrl+Z`).
+    /// Resets every proposed name to its current/original name.
     pub fn reset_proposals(&mut self) -> Result<(), ProposalMutationError> {
         self.reset_proposals_changed().map(drop)
     }
@@ -1510,6 +1554,7 @@ impl LegacyList {
     /// Deletes a 1-based inclusive range from each stem.
     ///
     /// A zero start means one and a zero end means through the final code unit.
+    /// When both are zero the command leaves the names unchanged.
     pub fn delete_front_range(&mut self, start: usize, end: usize) -> Result<(), LegacyInputError> {
         self.delete_front_range_changed(start, end).map(drop)
     }
@@ -1705,6 +1750,27 @@ impl LegacyList {
             .map(drop)
     }
 
+    /// Captures a row's positions in the list and its contiguous destination
+    /// folder run. Use the same parent comparator as the sequence command.
+    pub fn sequence_position_by(
+        &self,
+        row: usize,
+        compare_text: impl Fn(&LegacyText, &LegacyText) -> Ordering,
+    ) -> Option<LegacySequencePosition> {
+        self.items.get(row)?;
+        let mut folder_start = row;
+        while folder_start > 0
+            && same_sequence_parent(
+                &self.items[folder_start - 1],
+                &self.items[folder_start],
+                &compare_text,
+            )
+        {
+            folder_start -= 1;
+        }
+        Some(LegacySequencePosition { row, folder_start })
+    }
+
     /// Adds sequence numbers with a comparator and returns changed proposal rows.
     pub fn add_sequence_by_changed<F>(
         &mut self,
@@ -1722,48 +1788,18 @@ impl LegacyList {
         validate_proposal_units(0, width)?;
         let start = start.max(0);
         let mut current = start;
-        let mut number_buffer = [0_u16; 11];
         try_changed_proposals(
             &mut self.items,
             &mut self.proposed_name_utf16_units,
             &mut self.planned_path_utf16_units,
             |items, row| {
                 if row > 0
-                    && matches!(
-                        mode,
-                        LegacySequenceMode::AppendRestartPerFolder
-                            | LegacySequenceMode::PrependRestartPerFolder
-                    )
+                    && mode.restarts_per_folder()
+                    && !same_sequence_parent(&items[row - 1], &items[row], compare_text)
                 {
-                    let prev_parent = &items[row - 1].destination_parent;
-                    let curr_parent = &items[row].destination_parent;
-                    if !Arc::ptr_eq(prev_parent, curr_parent)
-                        && prev_parent.units() != curr_parent.units()
-                        && compare_text(prev_parent.as_ref(), curr_parent.as_ref())
-                            != Ordering::Equal
-                    {
-                        current = start;
-                    }
+                    current = start;
                 }
-                let (stem, extension) = stem_extension_units(&items[row]);
-                let value = format_i32_utf16(current, &mut number_buffer);
-                let number_units = width.max(value.len());
-                let requested_units = checked_sum(&[stem.len(), number_units, extension.len()])?;
-                let append = matches!(
-                    mode,
-                    LegacySequenceMode::Append | LegacySequenceMode::AppendRestartPerFolder
-                );
-                let proposal = try_build_proposal(row, requested_units, |output| {
-                    if append {
-                        output.extend_from_slice(stem);
-                    }
-                    output.extend(std::iter::repeat_n(b'0' as u16, number_units - value.len()));
-                    output.extend_from_slice(value);
-                    if !append {
-                        output.extend_from_slice(stem);
-                    }
-                    output.extend_from_slice(extension);
-                })?;
+                let proposal = build_sequence_proposal(&items[row], row, width, current, mode)?;
                 current = current.wrapping_add(1);
                 Ok(proposal)
             },
@@ -2626,6 +2662,44 @@ impl Iterator for LowercaseUnits<'_> {
             }
         }
     }
+}
+
+fn same_sequence_parent(
+    previous: &LegacyListItem,
+    current: &LegacyListItem,
+    compare_text: impl Fn(&LegacyText, &LegacyText) -> Ordering,
+) -> bool {
+    let previous = &previous.destination_parent;
+    let current = &current.destination_parent;
+    Arc::ptr_eq(previous, current)
+        || previous.units() == current.units()
+        || compare_text(previous, current) == Ordering::Equal
+}
+
+fn build_sequence_proposal(
+    item: &LegacyListItem,
+    row: usize,
+    width: usize,
+    number: i32,
+    mode: LegacySequenceMode,
+) -> Result<LegacyText, ProposalMutationError> {
+    let (stem, extension) = stem_extension_units(item);
+    let mut buffer = [0_u16; 11];
+    let value = format_i32_utf16(number, &mut buffer);
+    let number_units = width.max(value.len());
+    let requested_units = checked_sum(&[stem.len(), number_units, extension.len()])?;
+    let append = mode.appends();
+    try_build_proposal(row, requested_units, |output| {
+        if append {
+            output.extend_from_slice(stem);
+        }
+        output.extend(std::iter::repeat_n(b'0' as u16, number_units - value.len()));
+        output.extend_from_slice(value);
+        if !append {
+            output.extend_from_slice(stem);
+        }
+        output.extend_from_slice(extension);
+    })
 }
 
 fn format_i32_utf16(value: i32, buffer: &mut [u16; 11]) -> &[u16] {

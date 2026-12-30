@@ -62,7 +62,9 @@ use crate::i18n::native_ui;
 use crate::i18n::native_ui::Text;
 use crate::legacy_command_shortcuts;
 use crate::preview_item_details;
-use crate::prompt_preview::{PromptPreviewConfig, PromptPreviewKind, parse_legacy_atoi};
+use crate::prompt_preview::{
+    PromptPreviewConfig, PromptPreviewKind, parse_legacy_atoi, sequence_mode,
+};
 use crate::proposal_history::{
     HistoryApplyError, HistoryStepOutcome, snapshot_destination_parents_for_history,
     snapshot_proposed_names_for_history,
@@ -72,7 +74,6 @@ use crate::rename::WindowsRenameBackend;
 use darknamer_core::LegacyInputError;
 use darknamer_core::LegacyList;
 use darknamer_core::LegacyListItem;
-use darknamer_core::LegacySequenceMode;
 use darknamer_core::LegacySortMode;
 use darknamer_core::LegacyText;
 use darknamer_core::ProposalMutationError;
@@ -485,24 +486,23 @@ mod accelerator_tests {
     }
 }
 
+fn next_list_index(list: HWND, after: i32, state: u32) -> Option<i32> {
+    if list.is_null() {
+        return None;
+    }
+    // SAFETY: LVM_GETNEXTITEM carries only an index and a state mask, no pointers.
+    // A failed message can return zero. Never enumerate the same row twice.
+    let index =
+        unsafe { SendMessageW(list, LVM_GETNEXTITEM, after as usize, state as isize) } as i32;
+    (index > after).then_some(index)
+}
+
 pub(super) fn selected_indices(list: HWND) -> Vec<usize> {
     let mut indices = Vec::new();
-    let mut index = -1_i32;
-    loop {
-        // SAFETY: list is the live AppState ListView HWND and LVM_GETNEXTITEM uses
-        // only index/state values, with no pointer payload.
-        index = unsafe {
-            SendMessageW(
-                list,
-                LVM_GETNEXTITEM,
-                index as usize,
-                LVNI_SELECTED as isize,
-            ) as i32
-        };
-        if index < 0 {
-            break;
-        }
+    let mut after = -1;
+    while let Some(index) = next_list_index(list, after, LVNI_SELECTED) {
         indices.push(index as usize);
+        after = index;
     }
     indices
 }
@@ -535,10 +535,7 @@ pub(super) fn select_rows(list: HWND, rows: &[usize]) {
 }
 
 pub(super) fn focused_index(list: HWND) -> Option<usize> {
-    // SAFETY: list is the live AppState ListView HWND and LVM_GETNEXTITEM carries
-    // only the focused-state mask, with no pointer payload.
-    let index = unsafe { SendMessageW(list, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize) };
-    (index >= 0).then_some(index as usize)
+    next_list_index(list, -1, LVNI_FOCUSED).map(|row| row as usize)
 }
 
 pub(super) fn select_rows_with_focus(list: HWND, rows: &[usize], focused: Option<usize>) {
@@ -865,19 +862,20 @@ pub(super) fn dispatch_command(
             } else {
                 state.model.move_rows_later_changed(&selection.rows)
             };
-            let changed = movement.changed();
-            if changed {
+            if movement.changed() {
                 state.proposal_history.clear();
                 set_list_sort_mode(state, None);
+                let moved = movement.into_rows();
+                let effect = UiEffect::RowsChanged(changed_move_rows(&selection.rows, &moved));
+                selection.focused = selection
+                    .focused
+                    .map(|row| focus_after_move(row, &selection.rows, &moved));
+                selection.rows = moved;
+                selection_restore = Some(selection);
+                model_outcome(state, true, effect)
+            } else {
+                model_outcome(state, false, UiEffect::None)
             }
-            let moved = movement.into_rows();
-            let effect = UiEffect::RowsChanged(changed_move_rows(&selection.rows, &moved));
-            selection.focused = selection
-                .focused
-                .map(|row| focus_after_move(row, &selection.rows, &moved));
-            selection.rows = moved;
-            selection_restore = Some(selection);
-            model_outcome(state, changed, effect)
         }
         CLEAR_NAME => proposal_mutation(state, |model| Ok(model.clear_name_changed())),
         KEEP_DIGITS => proposal_mutation(state, |model| Ok(model.keep_ascii_digits_changed())),
@@ -1149,15 +1147,34 @@ pub(super) fn prompt_spec(
     }
 }
 
-fn sample_preview_item(state: &AppState) -> Option<LegacyListItem> {
-    let index = focused_index(state.list_window)
-        .or_else(|| selected_indices(state.list_window).first().copied())
-        .or_else(|| (!state.model.is_empty()).then_some(0))?;
-    state.model.items().get(index).cloned()
+fn sample_preview_row(state: &AppState) -> Option<usize> {
+    let len = state.model.len();
+    if len == 0 {
+        return None;
+    }
+    focused_index(state.list_window)
+        .filter(|&row| row < len)
+        .or_else(|| {
+            next_list_index(state.list_window, -1, LVNI_SELECTED)
+                .map(|row| row as usize)
+                .filter(|&row| row < len)
+        })
+        .or(Some(0))
 }
 
 fn sample_preview(state: &AppState, kind: PromptPreviewKind) -> Option<PromptPreviewConfig> {
-    sample_preview_item(state).map(|sample| PromptPreviewConfig { kind, sample })
+    let row = sample_preview_row(state)?;
+    let sample = state.model.items().get(row)?.clone();
+    Some(PromptPreviewConfig { kind, sample })
+}
+
+fn sample_sequence_preview(state: &AppState) -> Option<PromptPreviewConfig> {
+    let row = sample_preview_row(state)?;
+    let position = state.model.sequence_position_by(row, compare_windows)?;
+    Some(PromptPreviewConfig {
+        kind: PromptPreviewKind::Sequence(position),
+        sample: state.model.items()[row].clone(),
+    })
 }
 
 fn prompt_caption(command: u16) -> Option<String> {
@@ -1297,7 +1314,7 @@ fn prepare_prompt_command(state: &mut AppState, command: u16) -> Option<Prepared
                     ],
                 }),
             )
-            .with_preview(sample_preview(state, PromptPreviewKind::Sequence)),
+            .with_preview(sample_sequence_preview(state)),
             PromptContinuation::Sequence,
         ),
         DELETE_POSITION => (
@@ -2040,17 +2057,11 @@ fn finish_sequence_command(
         state.set_transient_status(Text::DispatchInvalidDigits.get());
         return CommandOutcome::ui(UiEffect::None);
     }
-    let mode = match result.choice {
-        0 => LegacySequenceMode::Append,
-        1 => LegacySequenceMode::Prepend,
-        2 => LegacySequenceMode::AppendRestartPerFolder,
-        _ => LegacySequenceMode::PrependRestartPerFolder,
-    };
     proposal_mutation(state, |model| {
         model.add_sequence_by_changed(
             width as usize,
             legacy_atoi(&result.value_two),
-            mode,
+            sequence_mode(result.choice),
             compare_windows,
         )
     })
@@ -2247,12 +2258,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_uninitialized_list_has_no_focus_or_selection() {
+        let list = std::ptr::null_mut();
+        assert_eq!(focused_index(list), None);
+        assert!(selected_indices(list).is_empty());
+    }
+
+    #[test]
     fn choice_prompts_keep_a_distinct_localized_label_and_default() -> io::Result<()> {
         use crate::i18n::{Language, with_language};
         let directory = tempfile::tempdir()?;
         let mut state = AppState::new(crate::windows::initialize_safe_runtime_at(
             directory.path(),
         )?);
+        assert!(sample_preview_row(&state).is_none());
+        assert!(sample_sequence_preview(&state).is_none());
         for language in [Language::Korean, Language::English, Language::Japanese] {
             with_language(language, || -> io::Result<()> {
                 for (command, label, first, count) in [

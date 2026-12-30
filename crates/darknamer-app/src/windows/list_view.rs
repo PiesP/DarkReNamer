@@ -13,7 +13,7 @@ use crate::{
     SemanticPalette, allocate_primary_column_widths, calculate_blank_list_body_rect,
     calculate_header_chrome, calculate_scrollbar_parts, format_exact_bytes, format_iec_file_size,
     format_timestamp_fallback, preview_item_details, preview_status_delta_rows,
-    preview_status_label, proposal_refresh_plan, proposed_name_colors,
+    preview_status_label, proposal_rows_for_refresh, proposed_name_colors,
     proposed_name_visual_decision, scale_dip, semantic_palette, status_column_width_after_resize,
 };
 use darknamer_core::{LegacyListItem, LegacySortMode, LegacyText};
@@ -2043,7 +2043,9 @@ pub(super) fn restore_item_focus(window: HWND, target: Option<usize>) {
     }
 }
 
+/// Refresh rows from a sorted, deduplicated change set.
 pub(super) fn refresh_changed_rows(state: &mut AppState, changed: &[usize]) {
+    debug_assert!(changed.windows(2).all(|pair| pair[0] < pair[1]));
     if state.rendered_rows.borrow().len() != state.model.len() {
         refresh(state);
         return;
@@ -2053,13 +2055,6 @@ pub(super) fn refresh_changed_rows(state: &mut AppState, changed: &[usize]) {
         refresh(state);
         return;
     };
-    let mut changed = changed
-        .iter()
-        .copied()
-        .filter(|index| *index < state.model.len())
-        .collect::<Vec<_>>();
-    changed.sort_unstable();
-    changed.dedup();
     let rows = {
         let model = &state.model;
         let issue_cache = &state.preview_issue_cache;
@@ -2068,6 +2063,7 @@ pub(super) fn refresh_changed_rows(state: &mut AppState, changed: &[usize]) {
         let mut date_cache = RefreshDateCache::default();
         changed
             .iter()
+            .filter(|&&index| index < model.len())
             .map(|index| {
                 (
                     *index,
@@ -2116,7 +2112,7 @@ pub(super) fn refresh_changed_rows(state: &mut AppState, changed: &[usize]) {
 }
 
 pub(super) fn refresh_proposal_rows(state: &mut AppState, changed: &[usize]) {
-    let Some(plan) = proposal_refresh_plan(
+    let Some(changed_rows) = proposal_rows_for_refresh(
         state.model.len(),
         state.rendered_rows.borrow().len(),
         changed,
@@ -2125,10 +2121,10 @@ pub(super) fn refresh_proposal_rows(state: &mut AppState, changed: &[usize]) {
         return;
     };
     let status_rows =
-        if !plan.rows.is_empty() && plan.rows.len().saturating_mul(4) < state.model.len() {
-            let mut affected_rows = Vec::with_capacity(plan.rows.len());
+        if !changed_rows.is_empty() && changed_rows.len().saturating_mul(4) < state.model.len() {
+            let mut affected_rows = Vec::with_capacity(changed_rows.len());
             let mut fell_back = false;
-            for &row in plan.rows.iter() {
+            for &row in changed_rows.iter() {
                 #[cfg(test)]
                 refresh_profile::record(|counters| counters.issue_count_input_rows_visited += 1);
                 let item = &state.model.items()[row];
@@ -2161,7 +2157,7 @@ pub(super) fn refresh_proposal_rows(state: &mut AppState, changed: &[usize]) {
                 refresh(state);
                 return;
             }
-            if plan.rows.len() > 1 {
+            if changed_rows.len() > 1 {
                 affected_rows.sort_unstable();
                 affected_rows.dedup();
             }
@@ -2179,13 +2175,10 @@ pub(super) fn refresh_proposal_rows(state: &mut AppState, changed: &[usize]) {
         };
     #[cfg(test)]
     let _native_clock = refresh_profile::Clock::begin(refresh_profile::Stage::Native);
-    debug_assert_eq!(plan.proposal_cells, plan.rows.len());
-    debug_assert_eq!(plan.immutable_cells, 0);
-    debug_assert_eq!(plan.full_row_formats, 0);
     let _list_update = ProgrammaticListUpdateGuard::begin();
     // SAFETY: state.list_window is live and the guard restores redraw.
     let _redraw = unsafe { RedrawGuard::suspend(state.list_window) };
-    for row in plan.rows {
+    for row in changed_rows {
         #[cfg(test)]
         refresh_profile::record(|counters| counters.native_rows_visited += 1);
         let proposed = state.model.items()[row].proposed_name();
