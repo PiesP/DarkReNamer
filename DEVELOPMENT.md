@@ -2417,8 +2417,13 @@ Interactive outlines use `control_outline`; header, status, group and dialog
 separators use `divider_subtle`. Disabled labels use the distinct readable
 `text_disabled` role. Native focus rectangles and selected-row precedence are
 retained. Dark scrollbar tracks use the window surface, with a stronger thumb
-ramp from the existing outline/foreground roles; native geometry and input remain
-owned by the ListView. Native/Forced Colors disables this custom chrome.
+ramp from the existing outline and foreground roles. The ListView and read-only
+edits supply native geometry and scroll the content. In Dark, drag a thumb
+through several reversals and record the live screen while the button is
+held. Check every sampled frame for light track pixels and missing thumbs.
+A settled capture can miss native repaints inside the drag loop. Check both
+list axes and both read-only dialogs. Native System and Forced Colors keep
+native tracking and painting.
 
 ## Historical acceptance and GUI diagnostics
 

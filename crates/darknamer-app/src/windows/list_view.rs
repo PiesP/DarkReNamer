@@ -536,8 +536,8 @@ fn scroll_list_rows(window: HWND, rows: isize) {
         left: LVIR_BOUNDS as i32,
         ..RECT::default()
     };
-    // SAFETY: row zero exists and rect is writable for this
-    // synchronous bounds query.
+    // SAFETY: the native ListView fills the local rectangle synchronously
+    // or returns zero when row zero is unavailable.
     if unsafe {
         SendMessageW(
             window,
@@ -571,7 +571,7 @@ thread_local! {
     static THUMB_DRAG: std::cell::Cell<Option<ThumbDrag>> = const { std::cell::Cell::new(None) };
 }
 
-fn stop_thumb_drag(window: HWND) {
+pub(super) fn stop_thumb_drag(window: HWND) {
     if THUMB_DRAG.get().is_some_and(|drag| drag.window == window) {
         THUMB_DRAG.set(None);
         // SAFETY: clear ownership before ReleaseCapture can reenter the subclass.
@@ -724,8 +724,7 @@ fn handle_thumb_drag(window: HWND, message: u32, position: LPARAM, owner: Option
     if message == WM_NCPAINT
         && let Some(palette) = semantic_palette(ResolvedTheme::Dark)
     {
-        paint_native_scrollbars(window, palette);
-        return true;
+        return paint_native_scrollbars(window, palette);
     }
     if !matches!(message, WM_MOUSEMOVE | WM_LBUTTONUP) {
         return false;
@@ -885,7 +884,7 @@ impl Drop for ScrollbarWindowDc {
     }
 }
 
-fn paint_native_scrollbars(window: HWND, palette: SemanticPalette) {
+fn paint_native_scrollbars(window: HWND, palette: SemanticPalette) -> bool {
     let mut bounds = RECT::default();
     let mut client = RECT::default();
     let mut origin = POINT::default();
@@ -898,21 +897,21 @@ fn paint_native_scrollbars(window: HWND, palette: SemanticPalette) {
             && ClientToScreen(window, &mut origin) != 0
     };
     if !geometry_known {
-        return;
+        return false;
     }
     // SAFETY: writable local POINT storage, no retained pointer.
     let cursor_known = unsafe { GetCursorPos(&mut cursor) } != 0;
     // SAFETY: the live control owns this window DC until ReleaseDC below.
     let dc = unsafe { GetWindowDC(window) };
     if dc.is_null() {
-        return;
+        return false;
     }
     // SAFETY: SaveDC copies this newly acquired DC's state.
     let saved = unsafe { SaveDC(dc) };
     if saved == 0 {
         // SAFETY: release the exact acquired DC even when saving fails.
         unsafe { ReleaseDC(window, dc) };
-        return;
+        return false;
     }
     let _dc = ScrollbarWindowDc { window, dc, saved };
     let dx = bounds.left;
@@ -930,7 +929,7 @@ fn paint_native_scrollbars(window: HWND, palette: SemanticPalette) {
         )
     } == 0
     {
-        return;
+        return false;
     }
     // SAFETY: stock objects are process-owned; SaveDC restores prior selections.
     unsafe {
@@ -1044,6 +1043,10 @@ fn paint_native_scrollbars(window: HWND, palette: SemanticPalette) {
         };
         paint_scrollbar_rect(dc, corner, palette.surface_window);
     }
+    // Only suppress default nonclient drawing if the captured axis was available.
+    THUMB_DRAG
+        .get()
+        .is_some_and(|drag| drag.window == window && bars[usize::from(drag.vertical)].is_some())
 }
 
 // Commit the complete bar in a single blit. Painting the track directly
@@ -3785,6 +3788,63 @@ mod native_tests {
     };
 
     const TEST_LIST_BACKGROUND_COLORREF: u32 = 0x001c_1917;
+
+    #[test]
+    fn thumb_tracking_retains_exact_positions_and_clamps_both_axes() {
+        let bar = SCROLLBARINFO {
+            rcScrollBar: RECT {
+                left: -200,
+                right: -60,
+                top: -200,
+                bottom: -60,
+            },
+            dxyLineButton: 10,
+            xyThumbTop: 40,
+            xyThumbBottom: 60,
+            ..Default::default()
+        };
+        let range = SCROLLINFO {
+            nMin: 7,
+            nMax: 1_000_016,
+            nPage: 10,
+            nPos: 300_024,
+            ..Default::default()
+        };
+        for vertical in [false, true] {
+            let drag = ThumbDrag {
+                window: null_mut(),
+                vertical,
+                grab: 4,
+                initial_coordinate: -156,
+                initial_position: range.nPos,
+            };
+            let at = |v| {
+                if vertical {
+                    POINT { x: 0, y: v }
+                } else {
+                    POINT { x: v, y: 0 }
+                }
+            };
+            assert_eq!(drag.target(&bar, &range, at(-156)), Some(range.nPos));
+            assert_eq!(drag.target(&bar, &range, at(-500)), Some(7));
+            assert_eq!(drag.target(&bar, &range, at(-136)), Some(500_007));
+            assert_eq!(drag.target(&bar, &range, at(100)), Some(1_000_007));
+            let moved = SCROLLINFO {
+                nPos: 500_007,
+                ..range
+            };
+            assert_eq!(drag.target(&bar, &moved, at(-156)), Some(range.nPos));
+            assert_eq!(
+                ThumbDrag { grab: 20, ..drag }.target(&bar, &range, at(0)),
+                None
+            );
+            let no_scroll = SCROLLINFO {
+                nPage: 1_000_010,
+                ..range
+            };
+            assert_eq!(drag.target(&bar, &no_scroll, at(0)), None);
+        }
+    }
 
     fn registered_test_zone(key: &str) -> io::Result<DYNAMIC_TIME_ZONE_INFORMATION> {
         let expected = wide(key);
