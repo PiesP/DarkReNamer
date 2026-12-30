@@ -973,57 +973,65 @@ fn paint_native_scrollbars(window: HWND, palette: SemanticPalette) {
         ) else {
             continue;
         };
-        paint_scrollbar_rect(dc, bar, palette.surface_window);
-        for (part_index, rect) in parts.into_iter().enumerate() {
-            let mut state = info.rgstate[[1, 3, 5][part_index]] | info.rgstate[0];
-            if part_index == 1
-                && THUMB_DRAG
-                    .get()
-                    .is_some_and(|d| d.window == window && d.vertical == vertical)
-            {
-                state |= STATE_SYSTEM_PRESSED;
-            }
-            let disabled = state & windows_sys::Win32::UI::Controls::STATE_SYSTEM_UNAVAILABLE != 0;
-            let hot = cursor_known
-                && cursor.x - dx >= rect.x
-                && cursor.x - dx < rect.right()
-                && cursor.y - dy >= rect.y
-                && cursor.y - dy < rect.bottom();
-            // The thumb is the persistent position affordance; give it the
-            // stronger outline/foreground ramp, rather than an arrow surface.
-            let color = if part_index == 1 {
-                if disabled {
-                    palette.divider_subtle
-                } else if state & STATE_SYSTEM_PRESSED != 0 {
-                    palette.text_secondary
-                } else if hot {
-                    palette.text_disabled
-                } else {
-                    palette.scrollbar_thumb
+        let draw = |dc| {
+            paint_scrollbar_rect(dc, bar, palette.surface_window);
+            for (part_index, rect) in parts.into_iter().enumerate() {
+                let mut state = info.rgstate[[1, 3, 5][part_index]] | info.rgstate[0];
+                if part_index == 1
+                    && THUMB_DRAG
+                        .get()
+                        .is_some_and(|d| d.window == window && d.vertical == vertical)
+                {
+                    state |= STATE_SYSTEM_PRESSED;
                 }
-            } else if disabled {
-                palette.control_disabled
-            } else if state & STATE_SYSTEM_PRESSED != 0 {
-                palette.control_pressed
-            } else if hot {
-                palette.control_hover
-            } else {
-                palette.control_normal
-            };
-            paint_scrollbar_rect(dc, rect, color);
-            if part_index != 1 {
-                paint_scrollbar_arrow(
-                    dc,
-                    rect,
-                    vertical,
-                    part_index == 2,
+                let disabled =
+                    state & windows_sys::Win32::UI::Controls::STATE_SYSTEM_UNAVAILABLE != 0;
+                let hot = cursor_known
+                    && cursor.x - dx >= rect.x
+                    && cursor.x - dx < rect.right()
+                    && cursor.y - dy >= rect.y
+                    && cursor.y - dy < rect.bottom();
+                // The thumb is the persistent position affordance; give it the
+                // stronger outline/foreground ramp, rather than an arrow surface.
+                let color = if part_index == 1 {
                     if disabled {
+                        palette.divider_subtle
+                    } else if state & STATE_SYSTEM_PRESSED != 0 {
+                        palette.text_secondary
+                    } else if hot {
                         palette.text_disabled
                     } else {
-                        palette.text_primary
-                    },
-                );
+                        palette.scrollbar_thumb
+                    }
+                } else if disabled {
+                    palette.control_disabled
+                } else if state & STATE_SYSTEM_PRESSED != 0 {
+                    palette.control_pressed
+                } else if hot {
+                    palette.control_hover
+                } else {
+                    palette.control_normal
+                };
+                paint_scrollbar_rect(dc, rect, color);
+                if part_index != 1 {
+                    paint_scrollbar_arrow(
+                        dc,
+                        rect,
+                        vertical,
+                        part_index == 2,
+                        if disabled {
+                            palette.text_disabled
+                        } else {
+                            palette.text_primary
+                        },
+                    );
+                }
             }
+        };
+        if THUMB_DRAG.get().is_some_and(|drag| drag.window == window) {
+            paint_buffered_bar(dc, bar, draw);
+        } else {
+            draw(dc);
         }
         bars[index] = Some(bar);
     }
@@ -1035,6 +1043,44 @@ fn paint_native_scrollbars(window: HWND, palette: SemanticPalette) {
             height: horizontal.height,
         };
         paint_scrollbar_rect(dc, corner, palette.surface_window);
+    }
+}
+
+// Commit the complete bar in a single blit. Painting the track directly
+// before its thumb exposes a blank or partial thumb during rapid movement.
+fn paint_buffered_bar(target: HDC, bar: LayoutRect, draw: impl Fn(HDC)) {
+    use windows_sys::Win32::Graphics::Gdi::{
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, SRCCOPY,
+        SetWindowOrgEx,
+    };
+    // SAFETY: target is the saved window DC with the client excluded. The
+    // memory DC owns only a bar-sized surface. DeleteDC releases its selections
+    // before the bitmap is deleted. No window dispatch occurs inside draw.
+    unsafe {
+        let buffer = CreateCompatibleDC(target);
+        if buffer.is_null() {
+            return draw(target);
+        }
+        let bitmap = CreateCompatibleBitmap(target, bar.width, bar.height);
+        let mut copied = false;
+        if !bitmap.is_null()
+            && !SelectObject(buffer, bitmap).is_null()
+            && SetWindowOrgEx(buffer, bar.x, bar.y, null_mut()) != 0
+        {
+            SelectObject(buffer, GetStockObject(DC_BRUSH));
+            SelectObject(buffer, GetStockObject(NULL_PEN));
+            draw(buffer);
+            copied = BitBlt(
+                target, bar.x, bar.y, bar.width, bar.height, buffer, bar.x, bar.y, SRCCOPY,
+            ) != 0;
+        }
+        DeleteDC(buffer);
+        if !bitmap.is_null() {
+            DeleteObject(bitmap);
+        }
+        if !copied {
+            draw(target);
+        }
     }
 }
 
