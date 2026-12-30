@@ -1,8 +1,7 @@
 //! Read-only language selection precedes runtime/recovery message formatting.
 
-use std::env;
 use std::io;
-use std::path::PathBuf;
+use std::path::Path;
 use std::ptr::null_mut;
 use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
 
@@ -16,16 +15,14 @@ pub(super) struct StartupLanguage {
     pub(super) system_failure: Option<io::Error>,
 }
 
-pub(super) fn initialize_startup_language() -> io::Result<StartupLanguage> {
-    let loaded = env::var_os("LOCALAPPDATA").map_or_else(
-        || LanguagePreferencesLoad {
-            preference: LanguagePreference::System,
-            missing: false,
-            migration_failure: None,
-            failure: Some(io::Error::other("LOCALAPPDATA is unavailable")),
-        },
-        |root| load_language_or_default(&PathBuf::from(root).join("DarkReNamer").join("journal")),
-    );
+pub(super) fn initialize_early_language() {
+    let languages = preferred_ui_languages().unwrap_or_default();
+    let tags: Vec<&str> = languages.iter().map(String::as_str).collect();
+    crate::i18n::set_early_language(LanguagePreference::System.resolve(&tags));
+}
+
+pub(super) fn initialize_startup_language(root: &Path) -> io::Result<StartupLanguage> {
+    let loaded = load_language_or_default(root);
     let (languages, system_failure) = if loaded.preference == LanguagePreference::System {
         match preferred_ui_languages() {
             Ok(languages) => (languages, None),

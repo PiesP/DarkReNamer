@@ -86,6 +86,29 @@ The complete mutation and recovery contract is in the
 [safety model](SAFETY.md). Detailed appearance, settings, diagnostics, and
 recovery directions are in the [user guide](docs/USER-GUIDE.md).
 
+### Use a separate recovery folder
+
+By default DarkReNamer uses `%LOCALAPPDATA%\DarkReNamer\journal`. To opt in
+to `%USERPROFILE%\.DarkReNamer\journal`, close all instances, check that
+the original location has no pending recovery, then run once from the
+extracted folder in a normal PowerShell window:
+
+```powershell
+$env:DARKRENAMER_STORAGE = 'profile'
+try { Start-Process .\DarkReNamer.exe -Wait }
+finally { Remove-Item Env:DARKRENAMER_STORAGE }
+```
+
+After a successful switch, open the executable normally. Preferences start
+fresh under `%USERPROFILE%\.DarkReNamer`. Keep **both** folders, including
+both `runtime.lock` and `peer.id` files. Do not redirect the Windows environment
+paths, downgrade, or copy or delete recovery files. There is no automatic
+migration or switch back. Resolve pending recovery in the original location
+before opting in. If an ancestor permission check fails, this option requires
+the existing private app folders and original lock, and both journal slots
+must be empty. If state is missing, suspect, or conflicting, preserve it and
+consult the [safety model](SAFETY.md) before proceeding.
+
 ## Validation limits
 
 Release validation is defined by the

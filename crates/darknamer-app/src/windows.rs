@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 #[cfg(test)]
 use std::env;
 
+#[cfg(test)]
 use std::fs;
 use std::io;
 use std::marker::PhantomData;
@@ -363,8 +364,7 @@ const CANCEL_WORKER_ID: u16 = 1009;
 const EMPTY_INSTRUCTION_ID: u16 = 1010;
 const EMPTY_SAFETY_ID: u16 = 1011;
 const EMPTY_ADD_ID: u16 = ADD_FILES;
-const CANDIDATE_JOURNAL_LEAF: &str = "candidate.drj";
-const ACTIVE_JOURNAL_LEAF: &str = "active.drj";
+use crate::rename::storage::{ACTIVE as ACTIVE_JOURNAL_LEAF, CANDIDATE as CANDIDATE_JOURNAL_LEAF};
 const EXPORT_RECOVERY_JOURNAL: u16 = 0x9000;
 const DISCARD_STAGED_JOURNAL: u16 = 0x9001;
 const SHOW_RECOVERY_STATUS: u16 = 0x9002;
@@ -967,7 +967,7 @@ struct AppState {
     rendered_rows: Rc<RefCell<Vec<RenderedRow>>>,
     // Fields drop in declaration order. Keep the instance lock last so workers
     // and every retained journal capability close before another launch.
-    _runtime_lock: fs::File,
+    runtime_lock: crate::rename::storage::RuntimeLocks,
 }
 
 impl Drop for AppState {
@@ -993,17 +993,18 @@ impl AppState {
     }
 
     fn new_with_language(runtime: SafeRuntime, startup: Option<language::StartupLanguage>) -> Self {
-        let column_preferences_path = path_for_journal_root(runtime.root.path());
-        let appearance_preferences_path = appearance_path_for_journal_root(runtime.root.path());
+        let preferences_root = runtime.runtime_lock.preferences_root();
+        let column_preferences_path = path_for_journal_root(preferences_root);
+        let appearance_preferences_path = appearance_path_for_journal_root(preferences_root);
         let loaded_columns =
             load_column_preferences(&column_preferences_path, default_column_states());
         let loaded_appearance = load_appearance_or_default(&appearance_preferences_path);
         let startup = startup.unwrap_or_else(|| language::StartupLanguage {
-            loaded: crate::preferences::load_language_or_default(runtime.root.path()),
+            loaded: crate::preferences::load_language_or_default(preferences_root),
             system_failure: None,
         });
         let language_preferences_path =
-            crate::preferences::language_path_for_journal_root(runtime.root.path());
+            crate::preferences::language_path_for_journal_root(preferences_root);
         let language_preferences_authorized = startup.loaded.failure.is_none();
         let language_preference = startup.loaded.preference;
         let mut ui_status = runtime
@@ -1088,7 +1089,7 @@ impl AppState {
             language_preferences_authorized,
             language_preference,
             journal_root: runtime.root,
-            _runtime_lock: runtime.runtime_lock,
+            runtime_lock: runtime.runtime_lock,
             active_journal: runtime.active_journal,
             staged_journal: runtime.staged_journal,
             blocked_journals: runtime.blocked_journals,

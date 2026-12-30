@@ -12,9 +12,10 @@ interrupted transaction. Paths selected through the UI, imported text, current
 filesystem occupancy, reparse points, parent identities, and concurrent changes
 by other processes are untrusted.
 
-Production recovery state is rooted under the selected local `LOCALAPPDATA` on
-NTFS. The runtime retains every directory handle from the drive root through
-`DarkReNamer/journal` without delete sharing. It reads the owner and DACL from
+Production recovery state uses local NTFS under `LOCALAPPDATA` by default
+or the fixed `USERPROFILE/.DarkReNamer/journal` location after explicit
+profile enrollment. The runtime retains every directory handle from the drive root through
+the journal directory without delete sharing. It reads the owner and DACL from
 each retained handle. Ancestors may be owned by the user, SYSTEM, built-in
 Administrators, or the exact Windows TrustedInstaller service SID; other
 principals may traverse/read but may not replace a child or change its ACL or
@@ -25,7 +26,7 @@ and inherited allow ACEs are inspected; unrecognized ACE forms and null DACLs
 fail closed. A deny ACE does not make an unsafe allow ACE acceptable. New state
 objects receive a protected DACL before creation. The runtime lock must have
 one hard link. Pre-existing unsafe state is never repaired and trusted in the
-same startup: unsafe directories or lock files stop startup, while unsafe active
+same startup: unsafe recovery roots or lock files stop use of that location, while unsafe active
 or candidate journals remain retained, block Apply, and preserve their bytes.
 This protects against a different non-admin principal with access through a
 permissive profile or state ACL. It does not authenticate historical contents
@@ -33,6 +34,32 @@ written while that boundary was absent; previously shared evidence should be
 quarantined for separate review. Same-token processes and administrators remain
 outside this ACL boundary. Checksums and strict replay validate structure, not
 the origin of old journal records.
+
+### Profile enrollment and recovery continuity
+
+`DARKRENAMER_STORAGE=profile` requests one-time enrollment. The app acquires
+the original exclusive lock first. A pending original active or candidate
+journal prevents enrollment, even for an empty candidate. No old journal
+is copied or discarded. Both private folders retain their original locks.
+Each new protected `peer.id` stores the opposite lock's volume serial and
+128-bit file ID. The app writes and flushes the profile side first. On
+interruption retry enrollment only with the original paths and files intact.
+Invalid bindings stop startup. The profile location also owns preferences.
+
+On subsequent launches both locks and directory chains remain live together.
+An occupied trusted original location takes precedence for recovery. Records
+in both locations stop startup before any candidate cleanup. Older binaries
+share the original lock but cannot inspect the new location after exit.
+Do not downgrade. Keep the same Windows profile and local app data paths.
+
+For an original ancestor with an excessive allow grant, the app may retain
+the existing private directories and lock strictly for exclusion, a fixed
+peer binding and slot checks. It cannot derive a recovery capability from
+that chain. Any original journal or uncertain probe blocks startup. The
+drive, owner, ACL structure, private children, lock and new recovery chain
+still require full validation. Enrollment cannot prove the history of state
+moved or hidden before the first trusted observation. Investigate suspected
+tampering before opting in. No permissions are repaired.
 
 The UI may display paths but does not authorize mutation by string alone.
 Planning freezes source, entry, and parent identities. The Windows backend

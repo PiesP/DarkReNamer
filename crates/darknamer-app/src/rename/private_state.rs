@@ -303,7 +303,13 @@ fn expanded_mask(mut mask: u32) -> u32 {
     mask & !(GENERIC_ALL | GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE)
 }
 
-fn validate(file: &File, user: &Sid, ancestor: bool, directory: bool) -> io::Result<()> {
+fn validate(
+    file: &File,
+    user: &Sid,
+    ancestor: bool,
+    directory: bool,
+    mut veto_only: Option<&mut bool>,
+) -> io::Result<()> {
     let system = well_known(WinLocalSystemSid)?;
     let admins = well_known(WinBuiltinAdministratorsSid)?;
     let (_descriptor_owner, owner, dacl) = SecurityDescriptor::from_file(file)?;
@@ -410,6 +416,15 @@ fn validate(file: &File, user: &Sid, ancestor: bool, directory: bool) -> io::Res
         };
         let granted = expanded_mask(allow.Mask);
         if granted & !FILE_ALL_ACCESS != 0 || granted & dangerous != 0 {
+            // Only the legacy exclusion guard may traverse a known over-grant.
+            // Keep checking the rest of the ACL and never mint a journal root for it.
+            if ancestor
+                && granted & !FILE_ALL_ACCESS == 0
+                && let Some(veto) = veto_only.as_deref_mut()
+            {
+                *veto = true;
+                continue;
+            }
             // Format the already validated SID while its descriptor is live.
             // A formatting failure must still reject the grant.
             let sid = sid_string(sid).map_err(|_| refused())?;
@@ -442,7 +457,7 @@ impl PrivateState {
     }
 
     pub(super) fn validate(&self, file: &File, ancestor: bool, directory: bool) -> io::Result<()> {
-        validate(file, &self.user, ancestor, directory)
+        validate(file, &self.user, ancestor, directory, None)
     }
 
     pub(super) fn create_file(&self, parent: &File, leaf: &str) -> io::Result<File> {
@@ -463,7 +478,12 @@ impl PrivateState {
         windows_native::open_relative(parent, &encoded, FILE_ACCESS, 0, FILE_OPEN, FILE_OPTIONS)
     }
 
-    fn open_directory(&self, parent: &File, leaf: &OsStr, create: bool) -> io::Result<File> {
+    pub(super) fn open_directory(
+        &self,
+        parent: &File,
+        leaf: &OsStr,
+        create: bool,
+    ) -> io::Result<File> {
         let encoded = leaf.encode_wide().collect::<Vec<_>>();
         let opened = windows_native::open_relative(
             parent,
@@ -493,8 +513,14 @@ impl PrivateState {
         Ok(file)
     }
 
-    fn validate_directory(&self, file: &File, name: &OsStr, ancestor: bool) -> io::Result<()> {
-        self.validate(file, ancestor, true).map_err(|error| {
+    fn validate_directory(
+        &self,
+        file: &File,
+        name: &OsStr,
+        ancestor: bool,
+        veto: Option<&mut bool>,
+    ) -> io::Result<()> {
+        validate(file, &self.user, ancestor, true, veto).map_err(|error| {
             if error.raw_os_error().is_some() {
                 return error;
             }
@@ -506,6 +532,14 @@ impl PrivateState {
     }
 
     pub(super) fn open_root(&self, local_app_data: &Path) -> io::Result<Vec<File>> {
+        self.open_chain(local_app_data, "DarkReNamer", None, true)
+    }
+
+    pub(super) fn open_ancestors(
+        &self,
+        local_app_data: &Path,
+        mut veto: Option<&mut bool>,
+    ) -> io::Result<Vec<File>> {
         windows_native::validate_safe_local_root(local_app_data)?;
         let (drive, components) = windows_native::traversal_parts(local_app_data)?;
         let mut chain = Vec::with_capacity(components.len() + 3);
@@ -517,7 +551,7 @@ impl PrivateState {
         windows_native::validate_directory_handle(&drive_file)?;
         windows_native::reject_case_sensitive_directory(&drive_file)?;
         windows_native::reject_remote_protocol_if_reported(&drive_file)?;
-        self.validate_directory(&drive_file, drive.as_os_str(), true)
+        self.validate_directory(&drive_file, drive.as_os_str(), true, None)
             .inspect_err(|_error| {
                 #[cfg(test)]
                 eprintln!("private state drive ACL: {_error}");
@@ -531,22 +565,35 @@ impl PrivateState {
                     #[cfg(test)]
                     eprintln!("private state ancestor open: {_error}");
                 })?;
-            self.validate_directory(&file, component, true)
+            self.validate_directory(&file, component, true, veto.as_deref_mut())
                 .inspect_err(|_error| {
                     #[cfg(test)]
                     eprintln!("private state ancestor ACL: {_error}");
                 })?;
             chain.push(file);
         }
-        for leaf in [OsStr::new("DarkReNamer"), OsStr::new("journal")] {
+        windows_native::reject_unsupported_filesystem(chain.last().ok_or_else(refused)?)?;
+        Ok(chain)
+    }
+
+    pub(super) fn open_chain(
+        &self,
+        base: &Path,
+        app: &str,
+        mut veto: Option<&mut bool>,
+        create: bool,
+    ) -> io::Result<Vec<File>> {
+        let mut chain = self.open_ancestors(base, veto.as_deref_mut())?;
+        let create = create && !veto.as_deref().copied().unwrap_or(false);
+        for leaf in [OsStr::new(app), OsStr::new("journal")] {
             let parent = chain.last().ok_or_else(refused)?;
             let file = self
-                .open_directory(parent, leaf, true)
+                .open_directory(parent, leaf, create)
                 .inspect_err(|_error| {
                     #[cfg(test)]
                     eprintln!("private state owned directory open/create: {_error}");
                 })?;
-            self.validate_directory(&file, leaf, false)
+            self.validate_directory(&file, leaf, false, None)
                 .inspect_err(|_error| {
                     #[cfg(test)]
                     eprintln!("private state owned directory ACL: {_error}");
@@ -637,6 +684,31 @@ mod tests {
                 i32::try_from(code).unwrap_or(i32::MAX),
             ));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn unsafe_ancestor_can_only_veto_profile_storage() -> io::Result<()> {
+        use super::super::storage::{profile_path, select};
+        let local = tempfile::tempdir()?;
+        let home = tempfile::tempdir()?;
+        let profile = Some(home.path());
+        let (old, lock) = select(local.path(), None, false)?;
+        drop(lock);
+        set_dacl(local.path(), false)?;
+        assert!(select(local.path(), None, false).is_err());
+        let (new, lock) = select(local.path(), profile, true)?;
+        assert_eq!(new.path(), profile_path(home.path()));
+        assert!(old.acquire_runtime_lock("runtime.lock").is_err());
+        drop(lock);
+        for leaf in ["active.drj", "candidate.drj"] {
+            fs::write(old.path().join(leaf), b"retain")?;
+            assert!(select(local.path(), profile, false).is_err());
+            assert_eq!(fs::read(old.path().join(leaf))?, b"retain");
+            fs::remove_file(old.path().join(leaf))?;
+        }
+        set_dacl(old.path(), false)?;
+        assert!(select(local.path(), profile, false).is_err());
         Ok(())
     }
 

@@ -93,6 +93,12 @@ impl LanguagePreference {
 }
 
 static STARTUP_LANGUAGE: OnceLock<Language> = OnceLock::new();
+static EARLY_LANGUAGE: OnceLock<Language> = OnceLock::new();
+
+#[cfg(windows)]
+pub(crate) fn set_early_language(language: Language) {
+    let _ = EARLY_LANGUAGE.set(language);
+}
 
 /// Called before app-owned startup diagnostics are formatted. Reinitializing a
 /// process with a different language is intentionally unsupported.
@@ -112,9 +118,13 @@ pub fn current_language() -> Language {
         return language;
     }
     // Pre-start callers of the existing Korean presentation APIs retain their
-    // historical default. Native startup always resolves and initializes the
-    // actual preference before formatting app-owned diagnostics.
-    STARTUP_LANGUAGE.get().copied().unwrap_or(Language::Korean)
+    // historical default. Storage errors before safe preference access use
+    // the Windows UI language.
+    STARTUP_LANGUAGE
+        .get()
+        .or_else(|| EARLY_LANGUAGE.get())
+        .copied()
+        .unwrap_or(Language::Korean)
 }
 
 #[cfg(test)]
