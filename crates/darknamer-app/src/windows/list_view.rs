@@ -503,16 +503,32 @@ unsafe extern "system" fn list_view_notification_subclass(
                 .flatten()
         });
         if let Some(palette) = palette {
-            paint_native_scrollbars(window, palette);
+            refresh_scrollbars(window, message, wparam, palette);
         }
     }
     result
 }
 
+const WM_REFRESH_SCROLLBARS: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 0x58;
+
+fn refresh_scrollbars(window: HWND, message: u32, wparam: WPARAM, palette: SemanticPalette) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SB_THUMBTRACK;
+    // The native tracking loop paints again after the synchronous scroll
+    // notification returns. Repaint from live geometry on the next dispatch.
+    if matches!(message, WM_HSCROLL | WM_VSCROLL) && (wparam & 0xffff) == SB_THUMBTRACK as usize {
+        // SAFETY: no pointers or borrowed resources cross the posted message.
+        if unsafe { PostMessageW(window, WM_REFRESH_SCROLLBARS, 0, 0) } != 0 {
+            return;
+        }
+    }
+    paint_native_scrollbars(window, palette);
+}
+
 fn scrollbar_message(message: u32) -> bool {
     matches!(
         message,
-        WM_NCPAINT
+        WM_REFRESH_SCROLLBARS
+            | WM_NCPAINT
             | WM_PAINT
             | WM_HSCROLL
             | WM_VSCROLL
@@ -583,7 +599,7 @@ unsafe extern "system" fn dialog_scrollbar_proc(
         && dialog_scrollbar_active(window)
         && let Some(palette) = semantic_palette(ResolvedTheme::Dark)
     {
-        paint_native_scrollbars(window, palette);
+        refresh_scrollbars(window, message, wparam, palette);
     }
     result
 }
