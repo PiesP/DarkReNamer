@@ -718,6 +718,15 @@ fn handle_thumb_drag(window: HWND, message: u32, position: LPARAM, owner: Option
         stop_thumb_drag(window);
         return false;
     }
+    // While captured the native nonclient paint would expose a light
+    // track before our pass. The controls have no other nonclient content
+    // to update during a thumb move. Size/theme changes end capture above.
+    if message == WM_NCPAINT
+        && let Some(palette) = semantic_palette(ResolvedTheme::Dark)
+    {
+        paint_native_scrollbars(window, palette);
+        return true;
+    }
     if !matches!(message, WM_MOUSEMOVE | WM_LBUTTONUP) {
         return false;
     }
