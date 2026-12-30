@@ -1076,7 +1076,7 @@ pub(super) fn dialog_palette(
     window: HWND,
     appearance: PromptAppearance,
     controls: &[HWND],
-) -> Option<AppearanceResources> {
+) -> (Option<AppearanceResources>, ResolvedTheme) {
     let resolved = appearance
         .preference
         .resolve(appearance.forced_colors, appearance.system_theme);
@@ -1086,16 +1086,16 @@ pub(super) fn dialog_palette(
         replacement.is_some() && set_prompt_control_theme_disabled(controls, true);
     if prompt_custom_theme_enabled(resolved, replacement.is_some(), controls_complete) {
         apply_auxiliary_dwm_title_frame(window, resolved.theme);
-        replacement
+        (replacement, resolved.theme)
     } else {
         set_prompt_control_theme_disabled(controls, false);
         apply_auxiliary_dwm_title_frame(window, ResolvedTheme::NativeSystem);
-        None
+        (None, ResolvedTheme::NativeSystem)
     }
 }
 
 fn apply_prompt_appearance(window: HWND, state: &mut PromptState) {
-    state.appearance_resources = dialog_palette(
+    let (resources, theme) = dialog_palette(
         window,
         state.appearance,
         &[
@@ -1106,6 +1106,10 @@ fn apply_prompt_appearance(window: HWND, state: &mut PromptState) {
             state.cancel,
         ],
     );
+    state.appearance_resources = resources;
+    if state.read_only {
+        super::list_view::set_dialog_scrollbar_theme(state.edit_one, theme);
+    }
     // SAFETY: all children remain live and use the newly installed palette.
     unsafe {
         RedrawWindow(
@@ -4093,6 +4097,40 @@ mod tests {
                         && layout.cancel.bottom() <= bounds.height
                 );
             });
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn read_only_scrollbar_follows_dark_mode_and_forced_colors() -> io::Result<()> {
+        let owner = PromptTestOwner::create()?;
+        let mut spec = prompt_test_spec();
+        spec.value_one = LegacyText::from("long example\r\n".repeat(60).as_str());
+        let prompt = create_prompt_window(
+            owner.0,
+            prompt_test_appearance(AppThemeMode::Dark),
+            spec,
+            true,
+        )?;
+        for (theme, forced, enabled) in [
+            (AppThemeMode::Dark, ForcedColorsState::Inactive, true),
+            (AppThemeMode::Light, ForcedColorsState::Inactive, false),
+            (AppThemeMode::Dark, ForcedColorsState::Inactive, true),
+            (
+                AppThemeMode::Dark,
+                ForcedColorsState::ActiveOrUnknown,
+                false,
+            ),
+        ] {
+            let mut lease = prompt.lease()?;
+            let state = lease.state_mut();
+            state.appearance = prompt_test_appearance(theme);
+            state.appearance.forced_colors = forced;
+            apply_prompt_appearance(prompt.window, state);
+            assert_eq!(
+                super::super::list_view::dialog_scrollbar_active(state.edit_one),
+                enabled
+            );
         }
         Ok(())
     }

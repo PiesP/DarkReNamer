@@ -203,18 +203,10 @@ impl Controls {
         appearance.forced_colors =
             ForcedColorsState::from_high_contrast_query(query_high_contrast_active());
         appearance.system_theme = query_system_theme();
-        self.resources = dialog::dialog_palette(window, appearance, &self.buttons());
-        // The edit owns a real scrollbar. Keep its native theming available
-        // even though the buttons use custom drawing.
-        let theme = if self.resources.is_some() {
-            appearance
-                .preference
-                .resolve(appearance.forced_colors, appearance.system_theme)
-                .theme
-        } else {
-            crate::ResolvedTheme::NativeSystem
-        };
+        let (resources, theme) = dialog::dialog_palette(window, appearance, &self.buttons());
+        self.resources = resources;
         apply_native_control_theme(self.body, NativeThemeTarget::ApplyPreview, theme);
+        super::list_view::set_dialog_scrollbar_theme(self.body, theme);
         self.format_body();
         // SAFETY: all brushes remain owned until replaced or the dialog exits.
         unsafe {
