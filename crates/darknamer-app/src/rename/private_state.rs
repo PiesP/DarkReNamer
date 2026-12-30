@@ -41,6 +41,7 @@ use windows_sys::Win32::System::SystemServices::{
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use super::windows_native;
+use crate::i18n::runtime::{self as text, Text};
 
 const SHARE_NO_DELETE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
 const DIRECTORY_ACCESS: u32 = FILE_TRAVERSE | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE;
@@ -55,7 +56,7 @@ const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-185329
 fn refused() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
-        "recovery-state owner or DACL is unsafe",
+        Text::JournalSecurityInvalid.get(),
     )
 }
 
@@ -322,7 +323,10 @@ fn validate(file: &File, user: &Sid, ancestor: bool, directory: bool) -> io::Res
         unsafe { EqualSid(owner, user.ptr()) != 0 }
     };
     if !owner_ok {
-        return Err(refused());
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            Text::JournalOwnerInvalid.get(),
+        ));
     }
     let dacl = NonNull::new(dacl).ok_or_else(refused)?;
     // SAFETY: checked non-null DACL is inside the live descriptor; validity
@@ -406,7 +410,13 @@ fn validate(file: &File, user: &Sid, ancestor: bool, directory: bool) -> io::Res
         };
         let granted = expanded_mask(allow.Mask);
         if granted & !FILE_ALL_ACCESS != 0 || granted & dangerous != 0 {
-            return Err(refused());
+            // Format the already validated SID while its descriptor is live.
+            // A formatting failure must still reject the grant.
+            let sid = sid_string(sid).map_err(|_| refused())?;
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                text::journal_unsafe_grant(&sid, granted),
+            ));
         }
     }
     Ok(())
@@ -483,6 +493,18 @@ impl PrivateState {
         Ok(file)
     }
 
+    fn validate_directory(&self, file: &File, name: &OsStr, ancestor: bool) -> io::Result<()> {
+        self.validate(file, ancestor, true).map_err(|error| {
+            if error.raw_os_error().is_some() {
+                return error;
+            }
+            io::Error::new(
+                error.kind(),
+                text::journal_folder_error(&name.to_string_lossy(), &error),
+            )
+        })
+    }
+
     pub(super) fn open_root(&self, local_app_data: &Path) -> io::Result<Vec<File>> {
         windows_native::validate_safe_local_root(local_app_data)?;
         let (drive, components) = windows_native::traversal_parts(local_app_data)?;
@@ -495,7 +517,7 @@ impl PrivateState {
         windows_native::validate_directory_handle(&drive_file)?;
         windows_native::reject_case_sensitive_directory(&drive_file)?;
         windows_native::reject_remote_protocol_if_reported(&drive_file)?;
-        self.validate(&drive_file, true, true)
+        self.validate_directory(&drive_file, drive.as_os_str(), true)
             .inspect_err(|_error| {
                 #[cfg(test)]
                 eprintln!("private state drive ACL: {_error}");
@@ -509,10 +531,11 @@ impl PrivateState {
                     #[cfg(test)]
                     eprintln!("private state ancestor open: {_error}");
                 })?;
-            self.validate(&file, true, true).inspect_err(|_error| {
-                #[cfg(test)]
-                eprintln!("private state ancestor ACL: {_error}");
-            })?;
+            self.validate_directory(&file, component, true)
+                .inspect_err(|_error| {
+                    #[cfg(test)]
+                    eprintln!("private state ancestor ACL: {_error}");
+                })?;
             chain.push(file);
         }
         for leaf in [OsStr::new("DarkReNamer"), OsStr::new("journal")] {
@@ -523,10 +546,11 @@ impl PrivateState {
                     #[cfg(test)]
                     eprintln!("private state owned directory open/create: {_error}");
                 })?;
-            self.validate(&file, false, true).inspect_err(|_error| {
-                #[cfg(test)]
-                eprintln!("private state owned directory ACL: {_error}");
-            })?;
+            self.validate_directory(&file, leaf, false)
+                .inspect_err(|_error| {
+                    #[cfg(test)]
+                    eprintln!("private state owned directory ACL: {_error}");
+                })?;
             chain.push(file);
         }
         windows_native::reject_unsupported_filesystem(chain.last().ok_or_else(refused)?)?;
@@ -632,7 +656,18 @@ mod tests {
                 active_path.parent().ok_or_else(refused)?
             };
             set_dacl(altered, false)?;
-            assert!(JournalRoot::open_private(fixture.path()).is_err());
+            let failure = JournalRoot::open_private_io(fixture.path())
+                .err()
+                .ok_or_else(refused)?;
+            assert_eq!(failure.kind(), io::ErrorKind::PermissionDenied);
+            let message = failure.to_string();
+            assert!(message.contains("S-1-1-0") && message.contains("0x001F01FF"));
+            assert!(message.contains(&*altered.file_name().ok_or_else(refused)?.to_string_lossy()));
+            let compact = JournalRoot::open_private(fixture.path())
+                .err()
+                .ok_or_else(refused)?;
+            assert_eq!(compact.kind, crate::rename::FileJournalErrorKind::Io);
+            assert_eq!(compact.os_code, None);
             assert_eq!(fs::read(&active_path)?, b"retained evidence");
             assert!(
                 !fixture
@@ -641,6 +676,33 @@ mod tests {
                     .exists()
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn ancestor_grant_reports_the_actual_component_before_creating_state()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = tempfile::tempdir()?;
+        let ancestor = fixture.path().join("ProfileParent");
+        let local = ancestor.join("Local");
+        fs::create_dir_all(&local)?;
+        let sid = "S-1-15-3-10-11-12-13-14-15-16";
+        set_dacl_with_extra(&ancestor, &format!("(A;;FA;;;{sid})"))?;
+        let error = JournalRoot::open_private_io(&local)
+            .err()
+            .ok_or_else(refused)?;
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(error.raw_os_error(), None);
+        let message = error.to_string();
+        assert!(
+            message.contains("ProfileParent")
+                && message.contains(sid)
+                && message.contains("0x001F01FF")
+        );
+        assert!(!local.join("DarkReNamer").exists());
+        // The same principal with read-only access cannot replace a child.
+        set_dacl_with_extra(&ancestor, &format!("(A;;FR;;;{sid})"))?;
+        drop(JournalRoot::open_private(&local)?);
         Ok(())
     }
 
