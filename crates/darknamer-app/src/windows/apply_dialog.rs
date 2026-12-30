@@ -58,6 +58,7 @@ struct Controls {
     font: OwnedFont,
     resources: Option<AppearanceResources>,
     expanded: bool,
+    body_inset: i32,
     dpi: u32,
 }
 
@@ -136,6 +137,18 @@ fn body_text(
     }
 }
 
+// Grow the window with the margins so the measured text keeps its wrapping
+// width and the footer never has to stack just to accommodate extra space.
+fn extra_apply_spacing(dpi: u32, spare_width: i32, spare_height: i32) -> (i32, i32) {
+    let outer = scale_dip(16, dpi) - scale_dip(14, dpi);
+    let inner = scale_dip(12, dpi) - scale_dip(8, dpi);
+    if spare_width >= 2 * (outer + inner) && spare_height >= 3 * outer + 2 * inner {
+        (outer, inner)
+    } else {
+        (0, 0)
+    }
+}
+
 impl Controls {
     fn new(window: HWND, spec: &PreparedTaskDialogSpec) -> io::Result<Self> {
         if !set_status(window, &spec.title) {
@@ -177,6 +190,7 @@ impl Controls {
             font: OwnedFont::default(),
             resources: None,
             expanded: false,
+            body_inset: 8,
             dpi: 96,
         })
     }
@@ -252,7 +266,7 @@ impl Controls {
         let frame_w = frame.right - frame.left;
         let frame_h = frame.bottom - frame.top;
         let dip = |value| scale_dip(value, dpi);
-        let pad = dip(14);
+        let minimum_pad = dip(14);
         let gap = dip(8);
         let measure = |text| {
             menu::measure_text(window, font, text, true)
@@ -267,11 +281,11 @@ impl Controls {
         let cancel = label_width(Text::DialogCancel.get())?;
         let actions = apply + gap + cancel;
         let info = toggle + gap + details;
-        let width = dip(554)
-            .max(info + actions + gap * 2 + pad * 2)
-            .min(work.right - work.left - frame_w);
-        let inner = width - pad * 2;
-        let stacked = info + gap * 2 + actions > inner;
+        let max_width = work.right - work.left - frame_w;
+        let max_height = work.bottom - work.top - frame_h;
+        let minimum_width = dip(554).max(info + actions + gap * 2 + minimum_pad * 2);
+        let content_width = minimum_width.min(max_width) - minimum_pad * 2;
+        let stacked = info + gap * 2 + actions > content_width;
         let button_height = (line + dip(12)).max(dip(30));
         let footer = if stacked {
             button_height * 2 + gap
@@ -279,7 +293,7 @@ impl Controls {
             button_height
         };
         let icon = dip(32);
-        let heading_width = inner - icon - gap;
+        let heading_width = content_width - icon - gap;
         let question_height =
             dialog::measured_prompt_text(window, font, &spec.main_instruction, heading_width)
                 .height;
@@ -287,13 +301,21 @@ impl Controls {
             return Err(io::Error::other("cannot measure Apply question"));
         }
         let heading = question_height.max(icon);
-        let body_top = pad + heading + gap;
+
         let body_height =
-            dialog::measured_prompt_text(window, font, &spec.content, inner - dip(36)).height
+            dialog::measured_prompt_text(window, font, &spec.content, content_width - dip(36))
+                .height
                 + line
                 + dip(12);
-        let height =
-            (body_top + body_height + pad * 2 + footer).min(work.bottom - work.top - frame_h);
+        let minimum_height = heading + gap + body_height + minimum_pad * 3 + footer;
+        let (outer_extra, inner_extra) =
+            extra_apply_spacing(dpi, max_width - minimum_width, max_height - minimum_height);
+        let pad = minimum_pad + outer_extra;
+        self.body_inset = dip(8) + inner_extra;
+        let inner = content_width + 2 * inner_extra;
+        let width = inner + 2 * pad;
+        let body_top = pad + heading + gap;
+        let height = (body_top + body_height + 2 * inner_extra + pad * 2 + footer).min(max_height);
         let bottom = height - pad - button_height;
         let upper = height - pad - footer;
         let visible = upper - pad - body_top;
@@ -364,7 +386,7 @@ impl Controls {
     }
 
     fn format_body(&self) {
-        let inset = scale_dip(8, self.dpi);
+        let inset = self.body_inset;
         let Some((_, line)) = menu::measure_text(self.body, self.font.as_raw(), "Mg", true) else {
             return;
         };
@@ -587,6 +609,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn apply_spacing_keeps_the_full_text_area_or_uses_the_original_margins() {
+        for dpi in [96, 120, 144, 168, 192] {
+            let outer = scale_dip(16, dpi) - scale_dip(14, dpi);
+            let inner = scale_dip(12, dpi) - scale_dip(8, dpi);
+            let width = 2 * outer + 2 * inner;
+            let height = width + outer;
+            assert_eq!(extra_apply_spacing(dpi, width, height), (outer, inner));
+            assert_eq!(extra_apply_spacing(dpi, width - 1, height), (0, 0));
+            assert_eq!(extra_apply_spacing(dpi, width, height - 1), (0, 0));
+        }
+    }
+
+    #[test]
     fn apply_requires_the_live_button_and_an_intact_preview() -> io::Result<()> {
         // Deliberately no native body. Even an otherwise valid click must
         // fail before EndDialog if the displayed preview cannot be read.
@@ -622,6 +657,7 @@ mod tests {
                 font: OwnedFont::default(),
                 resources: None,
                 expanded: false,
+                body_inset: 8,
                 dpi: 96,
             })),
             answer: Cell::new(None),

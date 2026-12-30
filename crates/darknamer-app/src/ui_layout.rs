@@ -624,14 +624,20 @@ impl MeasuredFontMetrics {
             .saturating_sub(text_and_gaps)
             .saturating_sub(scale_dip(24, dpi));
         let add_height = minimum_add_height.max(scale_dip(36, dpi).min(room));
+        // Keep the action at full height before opening the instruction gap.
+        let extra_gap = room
+            .saturating_sub(add_height)
+            .clamp(0, scale_dip(12, dpi) - gap);
         EmptyStateContentMetrics {
-            gap,
+            gap: gap + extra_gap,
             safety_gap,
             instruction_height,
             safety_height,
             add_width,
             add_height,
-            total_height: text_and_gaps.saturating_add(add_height),
+            total_height: text_and_gaps
+                .saturating_add(add_height)
+                .saturating_add(extra_gap),
         }
     }
 
