@@ -2071,9 +2071,14 @@ function Invoke-WithIsolatedEnvironment {
             throw 'The case-sensitive fixture is outside the isolated temporary root.'
         }
     }
+    # The native picker needs the real Windows shell folders. Never borrow
+    # an enrolled profile or let the default suite enroll the guest.
+    if ($IsWindows -and (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.DarkReNamer') -ErrorAction Stop)) {
+        throw 'The default storage suite requires a guest without profile enrollment.'
+    }
     $localAppData = New-PrivateDirectory -Parent $RuntimeRoot -Leaf 'localappdata'
     $names = @(
-        'TEMP', 'TMP', 'LOCALAPPDATA', 'USERPROFILE', 'DARKRENAMER_STORAGE',
+        'TEMP', 'TMP', 'LOCALAPPDATA', 'DARKRENAMER_STORAGE',
         'DARKRENAMER_REQUIRE_WINDOWS_BACKEND_CAPABILITIES',
         'DARKRENAMER_CASE_SENSITIVE_FIXTURE_ROOT', 'DARKRENAMER_REFRESH_PROFILE_ORDER',
         'DARKRENAMER_BENCH_ROOT', 'DARKRENAMER_BENCH_ROOT_PRIVATE',
@@ -2095,7 +2100,6 @@ function Invoke-WithIsolatedEnvironment {
         [Environment]::SetEnvironmentVariable('TEMP', $temporary, 'Process')
         [Environment]::SetEnvironmentVariable('TMP', $temporary, 'Process')
         [Environment]::SetEnvironmentVariable('LOCALAPPDATA', $localAppData, 'Process')
-        [Environment]::SetEnvironmentVariable('USERPROFILE', $RuntimeRoot, 'Process')
         [Environment]::SetEnvironmentVariable('DARKRENAMER_STORAGE', [NullString]::Value, 'Process')
         [Environment]::SetEnvironmentVariable('DARKRENAMER_REQUIRE_WINDOWS_BACKEND_CAPABILITIES', '1', 'Process')
         [Environment]::SetEnvironmentVariable(

@@ -2760,7 +2760,10 @@ while (-not [IO.File]::Exists($ReleasePath)) { Start-Sleep -Milliseconds 50 }
         'DARKRENAMER_BENCH_SOURCE_SHA'
     )
     $originalBenchEnvironment = [Environment]::GetEnvironmentVariables('Process')
+    $shellProfile = $env:USERPROFILE
     try {
+        $env:DARKRENAMER_STORAGE = 'profile'
+
         for ($index = 0; $index -lt $benchNames.Count; $index++) {
             switch ($index % 3) {
                 0 { [Environment]::SetEnvironmentVariable($benchNames[$index], [NullString]::Value, 'Process') }
@@ -2798,10 +2801,14 @@ while (-not [IO.File]::Exists($ReleasePath)) { Start-Sleep -Milliseconds 50 }
                         throw "BENCH variable $name leaked into an ordinary test."
                     }
                 }
+                if ($env:USERPROFILE -cne $shellProfile -or $isolated.Contains('DARKRENAMER_STORAGE')) {
+                    throw 'Isolation must retain the shell profile and clear profile enrollment.'
+                }
                 throw 'intentional BENCH action failure'
             }
         } 'intentional BENCH action failure'
         & $assertBenchRestored
+        if ($env:DARKRENAMER_STORAGE -cne 'profile') { throw 'Enrollment option was not restored.' }
 
         $virtualRoot = Join-Path $valid.root 'bench-env-virtual'
         [void](New-Item -ItemType Directory -Path $virtualRoot)
@@ -2830,7 +2837,7 @@ while (-not [IO.File]::Exists($ReleasePath)) { Start-Sleep -Milliseconds 50 }
         & $assertBenchRestored
     }
     finally {
-        foreach ($name in $benchNames) {
+        foreach ($name in ($benchNames + 'DARKRENAMER_STORAGE')) {
             $value = if ($originalBenchEnvironment.Contains($name)) {
                 [string]$originalBenchEnvironment[$name]
             } else { [NullString]::Value }

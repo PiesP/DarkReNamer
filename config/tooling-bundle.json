@@ -516,7 +516,7 @@
       "bundle": "guest-process.ps1",
       "kind": "powershell",
       "module": null,
-      "sha256": "868195ac499af08be4f089a3a793560604601078eca0f8338a5cb36cc47f320e",
+      "sha256": "6b96f3368e1b40575523015289758719bee2ada7daadd640ec05ad483517e530",
       "dependencies": []
     },
     {
