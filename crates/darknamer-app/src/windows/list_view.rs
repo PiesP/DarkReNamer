@@ -418,6 +418,7 @@ pub(super) fn remove_list_view_notification_subclass(list_window: HWND) {
     if list_window.is_null() {
         return;
     }
+    stop_thumb_drag(list_window);
     // SAFETY: removal is idempotent for the exact live-or-destroying ListView,
     // callback, and identifier installed above.
     unsafe {
@@ -437,7 +438,7 @@ unsafe extern "system" fn list_view_notification_subclass(
     _subclass_id: usize,
     owner_ref: usize,
 ) -> LRESULT {
-    if handle_thumb_drag(window, message, lparam, true) {
+    if handle_thumb_drag(window, message, lparam, Some(owner_ref as HWND)) {
         return 0;
     }
     if matches!(message, WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK)
@@ -529,6 +530,7 @@ fn list_dark_palette(owner: HWND, window: HWND) -> Option<SemanticPalette> {
             .flatten()
     })
 }
+
 fn scroll_list_rows(window: HWND, rows: isize) {
     let mut rect = RECT {
         left: LVIR_BOUNDS as i32,
@@ -553,6 +555,7 @@ fn scroll_list_rows(window: HWND, rows: isize) {
         }
     }
 }
+
 // Windows repaints the thumb after each notification inside its modal tracking
 // loop. For a dark thumb only, capture movement and ask the control to scroll.
 #[derive(Clone, Copy)]
@@ -560,6 +563,8 @@ struct ThumbDrag {
     window: HWND,
     vertical: bool,
     grab: i32,
+    initial_coordinate: i32,
+    initial_position: i32,
 }
 
 thread_local! {
@@ -574,6 +579,7 @@ fn stop_thumb_drag(window: HWND) {
             if GetCapture() == window {
                 ReleaseCapture();
             }
+            RedrawWindow(window, null(), null_mut(), RDW_FRAME | RDW_INVALIDATE);
         }
     }
 }
@@ -608,32 +614,41 @@ fn thumb_geometry(window: HWND, vertical: bool) -> Option<(SCROLLBARINFO, SCROLL
     Some((bar, range))
 }
 
-fn thumb_target(
-    bar: &SCROLLBARINFO,
-    range: &SCROLLINFO,
-    vertical: bool,
-    point: POINT,
-    grab: i32,
-) -> Option<i32> {
-    let rect = bar.rcScrollBar;
-    let (start, end, coordinate) = if vertical {
-        (rect.top, rect.bottom, point.y)
-    } else {
-        (rect.left, rect.right, point.x)
-    };
-    let thumb = bar.xyThumbBottom - bar.xyThumbTop;
-    let travel =
-        i64::from(end) - i64::from(start) - 2 * i64::from(bar.dxyLineButton) - i64::from(thumb);
-    let span =
-        i64::from(range.nMax) - i64::from(range.nMin) - i64::from(range.nPage.saturating_sub(1));
-    if travel <= 0 || span <= 0 || !(0..thumb).contains(&grab) {
-        return None;
+impl ThumbDrag {
+    fn target(self, bar: &SCROLLBARINFO, range: &SCROLLINFO, point: POINT) -> Option<i32> {
+        let vertical = self.vertical;
+        let grab = self.grab;
+        let rect = bar.rcScrollBar;
+        let (start, end, coordinate) = if vertical {
+            (rect.top, rect.bottom, point.y)
+        } else {
+            (rect.left, rect.right, point.x)
+        };
+        let thumb = bar.xyThumbBottom.checked_sub(bar.xyThumbTop)?;
+        let travel =
+            i64::from(end) - i64::from(start) - 2 * i64::from(bar.dxyLineButton) - i64::from(thumb);
+        let span = i64::from(range.nMax)
+            - i64::from(range.nMin)
+            - i64::from(range.nPage.saturating_sub(1));
+        if travel <= 0 || span <= 0 || !(0..thumb).contains(&grab) {
+            return None;
+        }
+        // Many logical positions can share one thumb pixel. A stationary click
+        // or a return to the grab coordinate must retain the exact starting row.
+        if coordinate == self.initial_coordinate {
+            return Some(
+                self.initial_position
+                    .clamp(range.nMin, (i64::from(range.nMin) + span) as i32),
+            );
+        }
+        let offset = (i64::from(coordinate)
+            - i64::from(start)
+            - i64::from(bar.dxyLineButton)
+            - i64::from(grab))
+        .clamp(0, travel);
+        let delta = (offset.checked_mul(span)?.checked_add(travel / 2)?) / travel;
+        i32::try_from(i64::from(range.nMin) + delta).ok()
     }
-    let offset =
-        (i64::from(coordinate) - i64::from(start) - i64::from(bar.dxyLineButton) - i64::from(grab))
-            .clamp(0, travel);
-    let delta = (offset.checked_mul(span)?.checked_add(travel / 2)?) / travel;
-    i32::try_from(i64::from(range.nMin) + delta).ok()
 }
 
 fn begin_thumb_drag(window: HWND, hit: WPARAM, position: LPARAM, list: bool) -> bool {
@@ -663,7 +678,14 @@ fn begin_thumb_drag(window: HWND, hit: WPARAM, position: LPARAM, list: bool) -> 
     } else {
         point.x - rect.left
     } - bar.xyThumbTop;
-    if thumb_target(&bar, &range, vertical, point, grab).is_none() {
+    let drag = ThumbDrag {
+        window,
+        vertical,
+        grab,
+        initial_coordinate: if vertical { point.y } else { point.x },
+        initial_position: range.nPos,
+    };
+    if drag.target(&bar, &range, point).is_none() {
         return false;
     }
     // SAFETY: this live UI-thread control received the nonclient button press.
@@ -673,15 +695,13 @@ fn begin_thumb_drag(window: HWND, hit: WPARAM, position: LPARAM, list: bool) -> 
             return false;
         }
     }
-    THUMB_DRAG.set(Some(ThumbDrag {
-        window,
-        vertical,
-        grab,
-    }));
+    THUMB_DRAG.set(Some(drag));
+    // SAFETY: request the pressed state on the captured control.
+    unsafe { RedrawWindow(window, null(), null_mut(), RDW_FRAME | RDW_INVALIDATE) };
     true
 }
 
-fn handle_thumb_drag(window: HWND, message: u32, position: LPARAM, list: bool) -> bool {
+fn handle_thumb_drag(window: HWND, message: u32, position: LPARAM, owner: Option<HWND>) -> bool {
     let Some(drag) = THUMB_DRAG.get().filter(|drag| drag.window == window) else {
         return false;
     };
@@ -714,13 +734,13 @@ fn handle_thumb_drag(window: HWND, message: u32, position: LPARAM, list: bool) -
         stop_thumb_drag(window);
         return true;
     };
-    let Some(target) = thumb_target(&bar, &range, drag.vertical, point, drag.grab) else {
+    let Some(target) = drag.target(&bar, &range, point) else {
         stop_thumb_drag(window);
         return true;
     };
     let delta = target.saturating_sub(range.nPos);
     if delta != 0 {
-        if list {
+        if owner.is_some() {
             if drag.vertical {
                 scroll_list_rows(window, delta as isize);
             } else {
@@ -728,14 +748,25 @@ fn handle_thumb_drag(window: HWND, message: u32, position: LPARAM, list: bool) -
                 unsafe { SendMessageW(window, LVM_SCROLL, delta as usize, 0) };
             }
         } else {
-            // SAFETY: the multiline EDIT owns wrapping and accepts a signed line delta.
-            unsafe { SendMessageW(window, EM_LINESCROLL, 0, delta as LPARAM) };
+            // Suppress the edit's intermediate native scrollbar paint. Resume
+            // before painting the new thumb. The edit owns wrapping and selection.
+            // SAFETY: this visible, captured multiline EDIT accepts scalar line deltas.
+            unsafe {
+                let _redraw = RedrawGuard::suspend(window);
+                SendMessageW(window, EM_LINESCROLL, 0, delta as LPARAM);
+            }
         }
     }
     if message == WM_LBUTTONUP {
         stop_thumb_drag(window);
     }
-    if let Some(palette) = semantic_palette(ResolvedTheme::Dark) {
+    // Both scrolling and releasing capture may dispatch nested messages.
+    let palette = match owner {
+        Some(hwnd) => list_dark_palette(hwnd, window),
+        None if dialog_scrollbar_active(window) => semantic_palette(ResolvedTheme::Dark),
+        None => None,
+    };
+    if let Some(palette) = palette {
         paint_native_scrollbars(window, palette);
     }
     true
@@ -801,7 +832,7 @@ unsafe extern "system" fn dialog_scrollbar_proc(
 ) -> LRESULT {
     use windows_sys::Win32::UI::Controls::{EM_LINESCROLL, EM_SCROLL, EM_SCROLLCARET};
     use windows_sys::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_MOUSEWHEEL, WM_SETTEXT};
-    if handle_thumb_drag(window, message, lparam, false) {
+    if handle_thumb_drag(window, message, lparam, None) {
         return 0;
     }
     if matches!(message, WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK)
@@ -2051,7 +2082,7 @@ struct RedrawGuard {
 impl RedrawGuard {
     unsafe fn suspend(window: HWND) -> Self {
         if !window.is_null() {
-            // SAFETY: window is a live ListView and the message has no pointer.
+            // SAFETY: window is a live control and the message has no pointer.
             unsafe { SendMessageW(window, WM_SETREDRAW, 0, 0) };
         }
         Self { window }
@@ -2061,7 +2092,7 @@ impl RedrawGuard {
 impl Drop for RedrawGuard {
     fn drop(&mut self) {
         if !self.window.is_null() {
-            // SAFETY: this is the same live ListView suspended by the guard.
+            // SAFETY: this is the same live control suspended by the guard.
             unsafe {
                 SendMessageW(self.window, WM_SETREDRAW, 1, 0);
                 RedrawWindow(
