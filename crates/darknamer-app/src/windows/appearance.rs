@@ -1465,6 +1465,8 @@ pub(super) fn normalize_new_file_list_theme(window: HWND) {
 }
 
 pub(super) fn apply_native_appearance(window: HWND, state: &mut AppState) -> io::Result<()> {
+    // A failed resource refresh must not leave dark tracking active in Forced Colors.
+    super::list_view::stop_thumb_drag(state.list_window);
     let resolved = state.resolved_appearance();
     let palette = semantic_palette(resolved.theme);
     let replacement = palette.map(AppearanceResources::create).transpose()?;

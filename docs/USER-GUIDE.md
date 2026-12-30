@@ -174,11 +174,11 @@ the preference cannot be queried, DarkReNamer keeps the normal system font
 size. Windows-owned TaskDialogs retain the operating system's text-sizing
 behavior.
 
-The file list, Apply preview and read-only details keep native Windows
-scrolling, input and accessibility.
-When the app-owned Dark palette is enabled, DarkReNamer repaints the native
-scrollbar geometry with that palette. Native System, Forced Colors, and unavailable
-custom painting retain Windows rendering. The advanced appearance window
+The file list, Apply preview and read-only details use Windows scrolling and
+accessibility. In Dark, the app tracks thumb drags and paints each scrollbar
+using the control's own geometry. The control still scrolls the content and
+handles arrows, track clicks, keyboard and wheel input. Native System and
+Forced Colors keep Windows rendering. The advanced appearance window
 separately requests a dark native theme for its scrolling body and falls back
 to system rendering when unavailable. Native focus and selection are retained.
 
@@ -229,8 +229,7 @@ read [Startup recovery and corrupt evidence](../SAFETY.md#startup-recovery-and-c
 
 - Native System, Forced Colors, file dialogs, and other Windows TaskDialogs
   follow Windows and may not match the app-owned Light or Dark palette.
-  Scrollbars retain native behavior; app-owned Dark repainting is described
-  in [Appearance](#appearance).
+  See [Appearance](#appearance) for scrollbar behavior in Dark.
 - The model preview cannot certify the current filesystem; Apply always performs
   a fresh validation.
 - Proposal reset is not filesystem Undo.

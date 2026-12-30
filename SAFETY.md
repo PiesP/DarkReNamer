@@ -1336,17 +1336,22 @@ valid for interpreting their source-bound historical artifacts, including every
 failure, `not-run`, and `review_required` result. They do not define the current
 release gate and are not evidence that any current VM-Automated campaign passed.
 
-The file ListView's existing UI-thread notification subclass also paints dark
-nonclient scrollbar chrome after forwarding native processing exactly once.
-`GetScrollBarInfo` supplies the live native rectangle, arrow length, thumb and
-component states. Pure splitting rejects invalid or out-of-range geometry; a
-saved window DC excludes the entire client rectangle before bounded fills.
-The control continues to own ranges, hit-testing, dragging, wheel/keyboard input
-and accessibility. Only copied palette values cross the state lease boundary,
-with no lease retained across native scroll tracking. Failed state/DC/geometry
-queries leave native drawing intact. Native/Forced Colors resolution bypasses
-custom chrome. Stock GDI selections and clipping are restored, and every
-successfully acquired window DC is released on the UI thread.
+The ListView and read-only dialog edits retain native scroll ranges, content,
+selection and accessibility. In Dark, their UI-thread subclasses use
+`GetScrollBarInfo` and `GetScrollInfo` to recognize an enabled thumb, preserve
+the pointer offset and map movement to the live page-adjusted range. Only
+a successful thumb capture replaces the native tracking loop. Drag state
+stores copied geometry and an HWND, with no application lease retained
+between messages. An owner holding a lease may cancel tracking during
+refresh or teardown. Tracking is cleared before releasing capture so nested
+callbacks need no access to that lease. The ListView accepts pixel deltas
+and the multiline edit accepts line deltas. Release only the owned capture
+and clear tracking before reentry on release, cancellation or detachment.
+Arrows, track clicks, wheel and keyboard input remain native.
+
+While dragging, paint the track and thumb together in a bar-sized buffer.
+Exclude the client from the destination DC and restore its GDI state before
+release. Native System and Forced Colors bypass custom tracking and painting.
 
 Command rail hover tracking uses a control-local UI-thread subclass with scalar
 reference data and the documented `TrackMouseEvent(TME_LEAVE)` contract. It

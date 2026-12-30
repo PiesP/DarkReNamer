@@ -81,6 +81,13 @@ use windows_sys::Win32::UI::Shell::{
     SHFILEINFOW, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
 };
 
+use windows_sys::Win32::UI::Controls::{EM_LINESCROLL, STATE_SYSTEM_UNAVAILABLE};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    HTHSCROLL, HTVSCROLL, SB_VERT, SIF_PAGE, SIF_RANGE, WM_CANCELMODE, WM_CAPTURECHANGED,
+    WM_ENABLE, WM_KILLFOCUS, WM_LBUTTONUP, WM_NCLBUTTONDBLCLK,
+};
+
 const LIST_VIEW_NOTIFICATION_SUBCLASS_ID: usize = 1;
 const SORT_HEADER_SUBCLASS_ID: usize = 1;
 const STATUS_COLUMN_TEXT_PADDING_DIP: i32 = 24;
@@ -411,6 +418,7 @@ pub(super) fn remove_list_view_notification_subclass(list_window: HWND) {
     if list_window.is_null() {
         return;
     }
+    stop_thumb_drag(list_window);
     // SAFETY: removal is idempotent for the exact live-or-destroying ListView,
     // callback, and identifier installed above.
     unsafe {
@@ -430,6 +438,16 @@ unsafe extern "system" fn list_view_notification_subclass(
     _subclass_id: usize,
     owner_ref: usize,
 ) -> LRESULT {
+    if handle_thumb_drag(window, message, lparam, Some(owner_ref as HWND)) {
+        return 0;
+    }
+    if matches!(message, WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK)
+        && owner_ref != 0
+        && list_dark_palette(owner_ref as HWND, window).is_some()
+        && begin_thumb_drag(window, wparam, lparam, true)
+    {
+        return 0;
+    }
     if message == WM_NCDESTROY {
         remove_list_view_notification_subclass(window);
         // SAFETY: the original parameters are forwarded exactly once after the
@@ -493,20 +511,272 @@ unsafe extern "system" fn list_view_notification_subclass(
     if owner_ref != 0 && scrollbar_message(message) {
         // Resolve after default processing, without retaining a lease across the
         // native scroll tracking loop. A failed/reentrant lease keeps native paint.
-        let palette = try_app_state(owner_ref as HWND).and_then(|lease| {
-            let state = lease.state();
-            let resolved = state.resolved_appearance();
-            (state.list_window == window
-                && resolved.theme == ResolvedTheme::Dark
-                && resolved.custom_colors_enabled)
-                .then(|| semantic_palette(resolved.theme))
-                .flatten()
-        });
+        let palette = list_dark_palette(owner_ref as HWND, window);
         if let Some(palette) = palette {
             paint_native_scrollbars(window, palette);
         }
     }
     result
+}
+
+fn list_dark_palette(owner: HWND, window: HWND) -> Option<SemanticPalette> {
+    try_app_state(owner).and_then(|lease| {
+        let state = lease.state();
+        let resolved = state.resolved_appearance();
+        (state.list_window == window
+            && resolved.theme == ResolvedTheme::Dark
+            && resolved.custom_colors_enabled)
+            .then(|| semantic_palette(resolved.theme))
+            .flatten()
+    })
+}
+
+fn scroll_list_rows(window: HWND, rows: isize) {
+    let mut rect = RECT {
+        left: LVIR_BOUNDS as i32,
+        ..RECT::default()
+    };
+    // SAFETY: the native ListView fills the local rectangle synchronously
+    // or returns zero when row zero is unavailable.
+    if unsafe {
+        SendMessageW(
+            window,
+            LVM_GETITEMRECT,
+            0,
+            (&mut rect as *mut RECT) as isize,
+        )
+    } != 0
+    {
+        let height = rect.bottom.saturating_sub(rect.top);
+        if height > 0 {
+            let dy = rows.saturating_mul(height as isize);
+            // SAFETY: scalar pixel delta on the live report ListView.
+            unsafe { SendMessageW(window, LVM_SCROLL, 0, dy) };
+        }
+    }
+}
+
+// Windows repaints the thumb after each notification inside its modal tracking
+// loop. For a dark thumb only, capture movement and ask the control to scroll.
+#[derive(Clone, Copy)]
+struct ThumbDrag {
+    window: HWND,
+    vertical: bool,
+    grab: i32,
+    initial_coordinate: i32,
+    initial_position: i32,
+}
+
+thread_local! {
+    static THUMB_DRAG: std::cell::Cell<Option<ThumbDrag>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn stop_thumb_drag(window: HWND) {
+    if THUMB_DRAG.get().is_some_and(|drag| drag.window == window) {
+        THUMB_DRAG.set(None);
+        // SAFETY: clear ownership before ReleaseCapture can reenter the subclass.
+        unsafe {
+            if GetCapture() == window {
+                ReleaseCapture();
+            }
+            RedrawWindow(window, null(), null_mut(), RDW_FRAME | RDW_INVALIDATE);
+        }
+    }
+}
+
+fn thumb_geometry(window: HWND, vertical: bool) -> Option<(SCROLLBARINFO, SCROLLINFO)> {
+    let mut bar = SCROLLBARINFO {
+        cbSize: size_of::<SCROLLBARINFO>() as u32,
+        ..Default::default()
+    };
+    let mut range = SCROLLINFO {
+        cbSize: size_of::<SCROLLINFO>() as u32,
+        fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+        ..Default::default()
+    };
+    let (object, axis) = if vertical {
+        (OBJID_VSCROLL, SB_VERT)
+    } else {
+        (OBJID_HSCROLL, SB_HORZ)
+    };
+    // SAFETY: both native queries copy into sized local records.
+    if unsafe {
+        GetScrollBarInfo(window, object, &mut bar) == 0
+            || GetScrollInfo(window, axis, &mut range) == 0
+    } || (bar.rgstate[0] | bar.rgstate[3])
+        & (STATE_SYSTEM_INVISIBLE | STATE_SYSTEM_OFFSCREEN | STATE_SYSTEM_UNAVAILABLE)
+        != 0
+        || bar.xyThumbBottom <= bar.xyThumbTop
+        || bar.dxyLineButton < 0
+    {
+        return None;
+    }
+    Some((bar, range))
+}
+
+impl ThumbDrag {
+    fn target(self, bar: &SCROLLBARINFO, range: &SCROLLINFO, point: POINT) -> Option<i32> {
+        let vertical = self.vertical;
+        let grab = self.grab;
+        let rect = bar.rcScrollBar;
+        let (start, end, coordinate) = if vertical {
+            (rect.top, rect.bottom, point.y)
+        } else {
+            (rect.left, rect.right, point.x)
+        };
+        let thumb = bar.xyThumbBottom.checked_sub(bar.xyThumbTop)?;
+        let travel =
+            i64::from(end) - i64::from(start) - 2 * i64::from(bar.dxyLineButton) - i64::from(thumb);
+        let span = i64::from(range.nMax)
+            - i64::from(range.nMin)
+            - i64::from(range.nPage.saturating_sub(1));
+        if travel <= 0 || span <= 0 || !(0..thumb).contains(&grab) {
+            return None;
+        }
+        // Many logical positions can share one thumb pixel. A stationary click
+        // or a return to the grab coordinate must retain the exact starting row.
+        if coordinate == self.initial_coordinate {
+            return Some(
+                self.initial_position
+                    .clamp(range.nMin, (i64::from(range.nMin) + span) as i32),
+            );
+        }
+        let offset = (i64::from(coordinate)
+            - i64::from(start)
+            - i64::from(bar.dxyLineButton)
+            - i64::from(grab))
+        .clamp(0, travel);
+        let delta = (offset.checked_mul(span)?.checked_add(travel / 2)?) / travel;
+        i32::try_from(i64::from(range.nMin) + delta).ok()
+    }
+}
+
+fn begin_thumb_drag(window: HWND, hit: WPARAM, position: LPARAM, list: bool) -> bool {
+    let vertical = match hit as u32 {
+        HTVSCROLL => true,
+        HTHSCROLL if list => false,
+        _ => return false,
+    };
+    // SAFETY: query only the current thread's capture without changing it.
+    if THUMB_DRAG.get().is_some() || !unsafe { GetCapture() }.is_null() {
+        return false;
+    }
+    let Some((bar, range)) = thumb_geometry(window, vertical) else {
+        return false;
+    };
+    let point = POINT {
+        x: position as i16 as i32,
+        y: (position >> 16) as i16 as i32,
+    };
+    let rect = bar.rcScrollBar;
+    if point.x < rect.left || point.x >= rect.right || point.y < rect.top || point.y >= rect.bottom
+    {
+        return false;
+    }
+    let grab = if vertical {
+        point.y - rect.top
+    } else {
+        point.x - rect.left
+    } - bar.xyThumbTop;
+    let drag = ThumbDrag {
+        window,
+        vertical,
+        grab,
+        initial_coordinate: if vertical { point.y } else { point.x },
+        initial_position: range.nPos,
+    };
+    if drag.target(&bar, &range, point).is_none() {
+        return false;
+    }
+    // SAFETY: this live UI-thread control received the nonclient button press.
+    unsafe {
+        SetCapture(window);
+        if GetCapture() != window {
+            return false;
+        }
+    }
+    THUMB_DRAG.set(Some(drag));
+    // SAFETY: request the pressed state on the captured control.
+    unsafe { RedrawWindow(window, null(), null_mut(), RDW_FRAME | RDW_INVALIDATE) };
+    true
+}
+
+fn handle_thumb_drag(window: HWND, message: u32, position: LPARAM, owner: Option<HWND>) -> bool {
+    let Some(drag) = THUMB_DRAG.get().filter(|drag| drag.window == window) else {
+        return false;
+    };
+    if matches!(
+        message,
+        WM_CANCELMODE
+            | WM_CAPTURECHANGED
+            | WM_NCDESTROY
+            | WM_THEMECHANGED
+            | WM_SIZE
+            | WM_ENABLE
+            | WM_KILLFOCUS
+    ) {
+        stop_thumb_drag(window);
+        return false;
+    }
+    // While captured the native nonclient paint would expose a light
+    // track before our pass. The controls have no other nonclient content
+    // to update during a thumb move. Size/theme changes end capture above.
+    if message == WM_NCPAINT
+        && let Some(palette) = semantic_palette(ResolvedTheme::Dark)
+    {
+        return paint_native_scrollbars(window, palette);
+    }
+    if !matches!(message, WM_MOUSEMOVE | WM_LBUTTONUP) {
+        return false;
+    }
+    let mut point = POINT {
+        x: position as i16 as i32,
+        y: (position >> 16) as i16 as i32,
+    };
+    // SAFETY: mouse capture delivers signed client coordinates for this control.
+    if unsafe { GetCapture() != window || ClientToScreen(window, &mut point) == 0 } {
+        stop_thumb_drag(window);
+        return false;
+    }
+    let Some((bar, range)) = thumb_geometry(window, drag.vertical) else {
+        stop_thumb_drag(window);
+        return true;
+    };
+    let Some(target) = drag.target(&bar, &range, point) else {
+        stop_thumb_drag(window);
+        return true;
+    };
+    let delta = target.saturating_sub(range.nPos);
+    if delta != 0 {
+        // Native scrolling can expose a light track even before WM_NCPAINT.
+        // SAFETY: suspend only this visible, captured control for one synchronous
+        // movement. Redraw is restored before the final thumb is presented.
+        let _redraw = unsafe { RedrawGuard::suspend(window) };
+        if owner.is_some() {
+            if drag.vertical {
+                scroll_list_rows(window, delta as isize);
+            } else {
+                // SAFETY: signed horizontal pixel delta, no retained pointer.
+                unsafe { SendMessageW(window, LVM_SCROLL, delta as usize, 0) };
+            }
+        } else {
+            // SAFETY: the multiline EDIT owns wrapping and accepts a signed line delta.
+            unsafe { SendMessageW(window, EM_LINESCROLL, 0, delta as LPARAM) };
+        }
+    }
+    if message == WM_LBUTTONUP {
+        stop_thumb_drag(window);
+    }
+    // Both scrolling and releasing capture may dispatch nested messages.
+    let palette = match owner {
+        Some(hwnd) => list_dark_palette(hwnd, window),
+        None if dialog_scrollbar_active(window) => semantic_palette(ResolvedTheme::Dark),
+        None => None,
+    };
+    if let Some(palette) = palette {
+        paint_native_scrollbars(window, palette);
+    }
+    true
 }
 
 fn scrollbar_message(message: u32) -> bool {
@@ -532,6 +802,7 @@ pub(super) fn set_dialog_scrollbar_theme(window: HWND, theme: ResolvedTheme) {
     if window.is_null() {
         return;
     }
+    stop_thumb_drag(window);
     // SAFETY: only live UI-thread controls are passed here. The subclass has
     // no state to free. Failure to install leaves the native renderer intact.
     unsafe {
@@ -568,6 +839,14 @@ unsafe extern "system" fn dialog_scrollbar_proc(
 ) -> LRESULT {
     use windows_sys::Win32::UI::Controls::{EM_LINESCROLL, EM_SCROLL, EM_SCROLLCARET};
     use windows_sys::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_MOUSEWHEEL, WM_SETTEXT};
+    if handle_thumb_drag(window, message, lparam, None) {
+        return 0;
+    }
+    if matches!(message, WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK)
+        && begin_thumb_drag(window, wparam, lparam, false)
+    {
+        return 0;
+    }
     if message == WM_NCDESTROY {
         // SAFETY: remove this exact callback on the control's UI thread.
         unsafe { RemoveWindowSubclass(window, Some(dialog_scrollbar_proc), id) };
@@ -604,7 +883,7 @@ impl Drop for ScrollbarWindowDc {
     }
 }
 
-fn paint_native_scrollbars(window: HWND, palette: SemanticPalette) {
+fn paint_native_scrollbars(window: HWND, palette: SemanticPalette) -> bool {
     let mut bounds = RECT::default();
     let mut client = RECT::default();
     let mut origin = POINT::default();
@@ -617,21 +896,21 @@ fn paint_native_scrollbars(window: HWND, palette: SemanticPalette) {
             && ClientToScreen(window, &mut origin) != 0
     };
     if !geometry_known {
-        return;
+        return false;
     }
     // SAFETY: writable local POINT storage, no retained pointer.
     let cursor_known = unsafe { GetCursorPos(&mut cursor) } != 0;
     // SAFETY: the live control owns this window DC until ReleaseDC below.
     let dc = unsafe { GetWindowDC(window) };
     if dc.is_null() {
-        return;
+        return false;
     }
     // SAFETY: SaveDC copies this newly acquired DC's state.
     let saved = unsafe { SaveDC(dc) };
     if saved == 0 {
         // SAFETY: release the exact acquired DC even when saving fails.
         unsafe { ReleaseDC(window, dc) };
-        return;
+        return false;
     }
     let _dc = ScrollbarWindowDc { window, dc, saved };
     let dx = bounds.left;
@@ -649,7 +928,7 @@ fn paint_native_scrollbars(window: HWND, palette: SemanticPalette) {
         )
     } == 0
     {
-        return;
+        return false;
     }
     // SAFETY: stock objects are process-owned; SaveDC restores prior selections.
     unsafe {
@@ -692,50 +971,65 @@ fn paint_native_scrollbars(window: HWND, palette: SemanticPalette) {
         ) else {
             continue;
         };
-        paint_scrollbar_rect(dc, bar, palette.surface_window);
-        for (part_index, rect) in parts.into_iter().enumerate() {
-            let state = info.rgstate[[1, 3, 5][part_index]] | info.rgstate[0];
-            let disabled = state & windows_sys::Win32::UI::Controls::STATE_SYSTEM_UNAVAILABLE != 0;
-            let hot = cursor_known
-                && cursor.x - dx >= rect.x
-                && cursor.x - dx < rect.right()
-                && cursor.y - dy >= rect.y
-                && cursor.y - dy < rect.bottom();
-            // The thumb is the persistent position affordance; give it the
-            // stronger outline/foreground ramp, rather than an arrow surface.
-            let color = if part_index == 1 {
-                if disabled {
-                    palette.divider_subtle
-                } else if state & STATE_SYSTEM_PRESSED != 0 {
-                    palette.text_secondary
-                } else if hot {
-                    palette.text_disabled
-                } else {
-                    palette.scrollbar_thumb
+        let draw = |dc| {
+            paint_scrollbar_rect(dc, bar, palette.surface_window);
+            for (part_index, rect) in parts.into_iter().enumerate() {
+                let mut state = info.rgstate[[1, 3, 5][part_index]] | info.rgstate[0];
+                if part_index == 1
+                    && THUMB_DRAG
+                        .get()
+                        .is_some_and(|d| d.window == window && d.vertical == vertical)
+                {
+                    state |= STATE_SYSTEM_PRESSED;
                 }
-            } else if disabled {
-                palette.control_disabled
-            } else if state & STATE_SYSTEM_PRESSED != 0 {
-                palette.control_pressed
-            } else if hot {
-                palette.control_hover
-            } else {
-                palette.control_normal
-            };
-            paint_scrollbar_rect(dc, rect, color);
-            if part_index != 1 {
-                paint_scrollbar_arrow(
-                    dc,
-                    rect,
-                    vertical,
-                    part_index == 2,
+                let disabled =
+                    state & windows_sys::Win32::UI::Controls::STATE_SYSTEM_UNAVAILABLE != 0;
+                let hot = cursor_known
+                    && cursor.x - dx >= rect.x
+                    && cursor.x - dx < rect.right()
+                    && cursor.y - dy >= rect.y
+                    && cursor.y - dy < rect.bottom();
+                // The thumb is the persistent position affordance; give it the
+                // stronger outline/foreground ramp, rather than an arrow surface.
+                let color = if part_index == 1 {
                     if disabled {
+                        palette.divider_subtle
+                    } else if state & STATE_SYSTEM_PRESSED != 0 {
+                        palette.text_secondary
+                    } else if hot {
                         palette.text_disabled
                     } else {
-                        palette.text_primary
-                    },
-                );
+                        palette.scrollbar_thumb
+                    }
+                } else if disabled {
+                    palette.control_disabled
+                } else if state & STATE_SYSTEM_PRESSED != 0 {
+                    palette.control_pressed
+                } else if hot {
+                    palette.control_hover
+                } else {
+                    palette.control_normal
+                };
+                paint_scrollbar_rect(dc, rect, color);
+                if part_index != 1 {
+                    paint_scrollbar_arrow(
+                        dc,
+                        rect,
+                        vertical,
+                        part_index == 2,
+                        if disabled {
+                            palette.text_disabled
+                        } else {
+                            palette.text_primary
+                        },
+                    );
+                }
             }
+        };
+        if THUMB_DRAG.get().is_some_and(|drag| drag.window == window) {
+            paint_buffered_bar(dc, bar, draw);
+        } else {
+            draw(dc);
         }
         bars[index] = Some(bar);
     }
@@ -747,6 +1041,48 @@ fn paint_native_scrollbars(window: HWND, palette: SemanticPalette) {
             height: horizontal.height,
         };
         paint_scrollbar_rect(dc, corner, palette.surface_window);
+    }
+    // Only suppress default nonclient drawing if the captured axis was available.
+    THUMB_DRAG
+        .get()
+        .is_some_and(|drag| drag.window == window && bars[usize::from(drag.vertical)].is_some())
+}
+
+// Commit the complete bar in a single blit. Painting the track directly
+// before its thumb exposes a blank or partial thumb during rapid movement.
+fn paint_buffered_bar(target: HDC, bar: LayoutRect, draw: impl Fn(HDC)) {
+    use windows_sys::Win32::Graphics::Gdi::{
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, SRCCOPY,
+        SetWindowOrgEx,
+    };
+    // SAFETY: target is the saved window DC with the client excluded. The
+    // memory DC owns only a bar-sized surface. DeleteDC releases its selections
+    // before the bitmap is deleted. No window dispatch occurs inside draw.
+    unsafe {
+        let buffer = CreateCompatibleDC(target);
+        if buffer.is_null() {
+            return draw(target);
+        }
+        let bitmap = CreateCompatibleBitmap(target, bar.width, bar.height);
+        let mut copied = false;
+        if !bitmap.is_null()
+            && !SelectObject(buffer, bitmap).is_null()
+            && SetWindowOrgEx(buffer, bar.x, bar.y, null_mut()) != 0
+        {
+            SelectObject(buffer, GetStockObject(DC_BRUSH));
+            SelectObject(buffer, GetStockObject(NULL_PEN));
+            draw(buffer);
+            copied = BitBlt(
+                target, bar.x, bar.y, bar.width, bar.height, buffer, bar.x, bar.y, SRCCOPY,
+            ) != 0;
+        }
+        DeleteDC(buffer);
+        if !bitmap.is_null() {
+            DeleteObject(bitmap);
+        }
+        if !copied {
+            draw(target);
+        }
     }
 }
 
@@ -1803,7 +2139,7 @@ struct RedrawGuard {
 impl RedrawGuard {
     unsafe fn suspend(window: HWND) -> Self {
         if !window.is_null() {
-            // SAFETY: window is a live ListView and the message has no pointer.
+            // SAFETY: window is a live control and the message has no pointer.
             unsafe { SendMessageW(window, WM_SETREDRAW, 0, 0) };
         }
         Self { window }
@@ -1813,7 +2149,7 @@ impl RedrawGuard {
 impl Drop for RedrawGuard {
     fn drop(&mut self) {
         if !self.window.is_null() {
-            // SAFETY: this is the same live ListView suspended by the guard.
+            // SAFETY: this is the same live control suspended by the guard.
             unsafe {
                 SendMessageW(self.window, WM_SETREDRAW, 1, 0);
                 RedrawWindow(
@@ -1985,28 +2321,7 @@ impl RefreshViewport {
             // SAFETY: scalar top-index query on the same live ListView.
             let current = unsafe { SendMessageW(window, LVM_GETTOPINDEX, 0, 0) };
             if current != target {
-                let mut rect = RECT {
-                    left: LVIR_BOUNDS as i32,
-                    ..RECT::default()
-                };
-                // SAFETY: row zero exists and rect is writable for this
-                // synchronous bounds query.
-                if unsafe {
-                    SendMessageW(
-                        window,
-                        LVM_GETITEMRECT,
-                        0,
-                        (&mut rect as *mut RECT) as isize,
-                    )
-                } != 0
-                {
-                    let height = rect.bottom.saturating_sub(rect.top);
-                    if height > 0 {
-                        let dy = (target - current).saturating_mul(height as isize);
-                        // SAFETY: scalar pixel delta on the live report ListView.
-                        unsafe { SendMessageW(window, LVM_SCROLL, 0, dy) };
-                    }
-                }
+                scroll_list_rows(window, target - current);
             }
         }
         if let Some(target) = self.horizontal
@@ -3472,6 +3787,63 @@ mod native_tests {
     };
 
     const TEST_LIST_BACKGROUND_COLORREF: u32 = 0x001c_1917;
+
+    #[test]
+    fn thumb_tracking_retains_exact_positions_and_clamps_both_axes() {
+        let bar = SCROLLBARINFO {
+            rcScrollBar: RECT {
+                left: -200,
+                right: -60,
+                top: -200,
+                bottom: -60,
+            },
+            dxyLineButton: 10,
+            xyThumbTop: 40,
+            xyThumbBottom: 60,
+            ..Default::default()
+        };
+        let range = SCROLLINFO {
+            nMin: 7,
+            nMax: 1_000_016,
+            nPage: 10,
+            nPos: 300_024,
+            ..Default::default()
+        };
+        for vertical in [false, true] {
+            let drag = ThumbDrag {
+                window: null_mut(),
+                vertical,
+                grab: 4,
+                initial_coordinate: -156,
+                initial_position: range.nPos,
+            };
+            let at = |v| {
+                if vertical {
+                    POINT { x: 0, y: v }
+                } else {
+                    POINT { x: v, y: 0 }
+                }
+            };
+            assert_eq!(drag.target(&bar, &range, at(-156)), Some(range.nPos));
+            assert_eq!(drag.target(&bar, &range, at(-500)), Some(7));
+            assert_eq!(drag.target(&bar, &range, at(-136)), Some(500_007));
+            assert_eq!(drag.target(&bar, &range, at(100)), Some(1_000_007));
+            let moved = SCROLLINFO {
+                nPos: 500_007,
+                ..range
+            };
+            assert_eq!(drag.target(&bar, &moved, at(-156)), Some(range.nPos));
+            assert_eq!(
+                ThumbDrag { grab: 20, ..drag }.target(&bar, &range, at(0)),
+                None
+            );
+            let no_scroll = SCROLLINFO {
+                nPage: 1_000_010,
+                ..range
+            };
+            assert_eq!(drag.target(&bar, &no_scroll, at(0)), None);
+        }
+    }
 
     fn registered_test_zone(key: &str) -> io::Result<DYNAMIC_TIME_ZONE_INFORMATION> {
         let expected = wide(key);
