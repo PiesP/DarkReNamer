@@ -29,9 +29,9 @@ use windows_sys::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx, GetTime
 use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, DC_BRUSH, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
     DT_VCENTER, DrawTextW, ExcludeClipRect, FillRect, GetClipBox, GetPixel, GetStockObject,
-    GetWindowDC, HBRUSH, HDC, HFONT, NULL_PEN, Polygon, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
-    RedrawWindow, ReleaseDC, RestoreDC, SaveDC, SelectObject, SetBkMode, SetDCBrushColor,
-    SetTextColor, TRANSPARENT,
+    GetWindowDC, HBRUSH, HDC, HFONT, NULL_PEN, Polygon, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME,
+    RDW_INVALIDATE, RedrawWindow, ReleaseDC, RestoreDC, SaveDC, SelectObject, SetBkMode,
+    SetDCBrushColor, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTimeEx};
 use windows_sys::Win32::UI::Controls::{
@@ -490,22 +490,7 @@ unsafe extern "system" fn list_view_notification_subclass(
     if let Some((header, column)) = pending_fit {
         remember_native_fit(owner_ref as HWND, window, header, column);
     }
-    if owner_ref != 0
-        && matches!(
-            message,
-            WM_NCPAINT
-                | WM_PAINT
-                | WM_HSCROLL
-                | WM_VSCROLL
-                | WM_SIZE
-                | WM_NCMOUSEMOVE
-                | WM_NCMOUSELEAVE
-                | WM_NCLBUTTONDOWN
-                | WM_NCLBUTTONUP
-                | WM_MOUSEMOVE
-                | WM_THEMECHANGED
-        )
-    {
+    if owner_ref != 0 && scrollbar_message(message) {
         // Resolve after default processing, without retaining a lease across the
         // native scroll tracking loop. A failed/reentrant lease keeps native paint.
         let palette = try_app_state(owner_ref as HWND).and_then(|lease| {
@@ -518,19 +503,98 @@ unsafe extern "system" fn list_view_notification_subclass(
                 .flatten()
         });
         if let Some(palette) = palette {
-            paint_native_list_scrollbars(window, palette);
+            paint_native_scrollbars(window, palette);
         }
     }
     result
 }
 
+fn scrollbar_message(message: u32) -> bool {
+    matches!(
+        message,
+        WM_NCPAINT
+            | WM_PAINT
+            | WM_HSCROLL
+            | WM_VSCROLL
+            | WM_SIZE
+            | WM_NCMOUSEMOVE
+            | WM_NCMOUSELEAVE
+            | WM_NCLBUTTONDOWN
+            | WM_NCLBUTTONUP
+            | WM_MOUSEMOVE
+            | WM_THEMECHANGED
+    )
+}
+
+// A native EDIT can retain a light scrollbar even with DarkMode_Explorer.
+// Use the same nonclient painter as the file list without borrowing a dialog.
+pub(super) fn set_dialog_scrollbar_theme(window: HWND, theme: ResolvedTheme) {
+    if window.is_null() {
+        return;
+    }
+    // SAFETY: only live UI-thread controls are passed here. The subclass has
+    // no state to free. Failure to install leaves the native renderer intact.
+    unsafe {
+        if theme == ResolvedTheme::Dark {
+            SetWindowSubclass(window, Some(dialog_scrollbar_proc), 1, 0);
+        } else {
+            RemoveWindowSubclass(window, Some(dialog_scrollbar_proc), 1);
+        }
+        RedrawWindow(window, null(), null_mut(), RDW_FRAME | RDW_INVALIDATE);
+    }
+}
+
+pub(super) fn dialog_scrollbar_active(window: HWND) -> bool {
+    let mut data = 0;
+    // SAFETY: copied subclass data only. Native tracking may have closed the
+    // dialog or changed its theme during default processing.
+    unsafe {
+        windows_sys::Win32::UI::Shell::GetWindowSubclass(
+            window,
+            Some(dialog_scrollbar_proc),
+            1,
+            &mut data,
+        ) != 0
+    }
+}
+
+unsafe extern "system" fn dialog_scrollbar_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    use windows_sys::Win32::UI::Controls::{EM_LINESCROLL, EM_SCROLL, EM_SCROLLCARET};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_MOUSEWHEEL, WM_SETTEXT};
+    if message == WM_NCDESTROY {
+        // SAFETY: remove this exact callback on the control's UI thread.
+        unsafe { RemoveWindowSubclass(window, Some(dialog_scrollbar_proc), id) };
+    }
+    // SAFETY: native scrolling, hit testing and accessibility retain the
+    // original message and result. No lease or DC spans this call.
+    let result = unsafe { DefSubclassProc(window, message, wparam, lparam) };
+    if (scrollbar_message(message)
+        || matches!(
+            message,
+            WM_MOUSEWHEEL | WM_KEYDOWN | WM_SETTEXT | EM_SCROLLCARET | EM_LINESCROLL | EM_SCROLL
+        ))
+        && dialog_scrollbar_active(window)
+        && let Some(palette) = semantic_palette(ResolvedTheme::Dark)
+    {
+        paint_native_scrollbars(window, palette);
+    }
+    result
+}
+
 /// A synchronous window DC; never retained by the subclass or native control.
-struct ListWindowDc {
+struct ScrollbarWindowDc {
     window: HWND,
     dc: HDC,
     saved: i32,
 }
-impl Drop for ListWindowDc {
+impl Drop for ScrollbarWindowDc {
     fn drop(&mut self) {
         // SAFETY: these values belong to this successful GetWindowDC/SaveDC pair.
         unsafe {
@@ -540,12 +604,12 @@ impl Drop for ListWindowDc {
     }
 }
 
-fn paint_native_list_scrollbars(window: HWND, palette: SemanticPalette) {
+fn paint_native_scrollbars(window: HWND, palette: SemanticPalette) {
     let mut bounds = RECT::default();
     let mut client = RECT::default();
     let mut origin = POINT::default();
     let mut cursor = POINT::default();
-    // SAFETY: synchronous value-only queries on the current UI-thread ListView.
+    // SAFETY: synchronous value-only queries on the current UI-thread control.
     let geometry_known = unsafe {
         IsWindow(window) != 0
             && GetWindowRect(window, &mut bounds) != 0
@@ -557,7 +621,7 @@ fn paint_native_list_scrollbars(window: HWND, palette: SemanticPalette) {
     }
     // SAFETY: writable local POINT storage, no retained pointer.
     let cursor_known = unsafe { GetCursorPos(&mut cursor) } != 0;
-    // SAFETY: the live ListView owns this window DC until ReleaseDC below.
+    // SAFETY: the live control owns this window DC until ReleaseDC below.
     let dc = unsafe { GetWindowDC(window) };
     if dc.is_null() {
         return;
@@ -569,7 +633,7 @@ fn paint_native_list_scrollbars(window: HWND, palette: SemanticPalette) {
         unsafe { ReleaseDC(window, dc) };
         return;
     }
-    let _dc = ListWindowDc { window, dc, saved };
+    let _dc = ScrollbarWindowDc { window, dc, saved };
     let dx = bounds.left;
     let dy = bounds.top;
     // Exclude every client pixel, including rows and the header. All remaining

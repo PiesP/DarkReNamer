@@ -174,9 +174,10 @@ the preference cannot be queried, DarkReNamer keeps the normal system font
 size. Windows-owned TaskDialogs retain the operating system's text-sizing
 behavior.
 
-The file list uses native Windows ListView scrolling, input, and accessibility.
+The file list, Apply preview and read-only details keep native Windows
+scrolling, input and accessibility.
 When the app-owned Dark palette is enabled, DarkReNamer repaints the native
-scrollbar geometry with that palette. System, Forced Colors, and unavailable
+scrollbar geometry with that palette. Native System, Forced Colors, and unavailable
 custom painting retain Windows rendering. The advanced appearance window
 separately requests a dark native theme for its scrolling body and falls back
 to system rendering when unavailable. Native focus and selection are retained.
