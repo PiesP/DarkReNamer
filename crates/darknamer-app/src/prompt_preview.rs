@@ -10,8 +10,8 @@ use crate::i18n::common::Text as CommonText;
 use crate::i18n::native_ui::{self, Text as NativeText};
 #[cfg(any(windows, test))]
 use darknamer_core::{
-    LegacyInputError, LegacyList, LegacyListItem, LegacySequenceMode, LegacyText,
-    ProposalMutationError,
+    LegacyInputError, LegacyList, LegacyListItem, LegacySequenceMode, LegacySequencePosition,
+    LegacyText, ProposalMutationError,
 };
 
 #[cfg(any(windows, test))]
@@ -30,7 +30,7 @@ pub(crate) enum PromptPreviewKind {
     ExtensionAdd,
     ExtensionReplace,
     PadDigits,
-    Sequence,
+    Sequence(LegacySequencePosition),
     DeletePosition,
     DeleteDelimited,
 }
@@ -97,6 +97,16 @@ pub(crate) fn parse_legacy_atoi(text: &LegacyText) -> i32 {
         } else {
             i32::MAX
         })
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(crate) const fn sequence_mode(choice: usize) -> LegacySequenceMode {
+    match choice {
+        0 => LegacySequenceMode::Append,
+        1 => LegacySequenceMode::Prepend,
+        2 => LegacySequenceMode::AppendRestartPerFolder,
+        _ => LegacySequenceMode::PrependRestartPerFolder,
     }
 }
 
@@ -198,27 +208,23 @@ pub(crate) fn evaluate_prompt_preview_fitting(
                 result.err().map(proposal_error_hint)
             }
         }
-        PromptPreviewKind::Sequence => {
+        PromptPreviewKind::Sequence(position) => {
             let width = parse_legacy_atoi(value_one);
             if value_one.is_empty() {
                 None
             } else if width <= 0 {
                 Some(NativeText::DispatchInvalidDigits.get())
             } else {
-                let mode = match choice {
-                    0 => LegacySequenceMode::Append,
-                    1 => LegacySequenceMode::Prepend,
-                    2 => LegacySequenceMode::AppendRestartPerFolder,
-                    _ => LegacySequenceMode::PrependRestartPerFolder,
-                };
-                list.add_sequence_by_changed(
-                    width as usize,
-                    parse_legacy_atoi(value_two),
-                    mode,
-                    |left, right| left.case_insensitive_cmp(right),
-                )
-                .err()
-                .map(proposal_error_hint)
+                position
+                    .proposed_name(
+                        &config.sample,
+                        width as usize,
+                        parse_legacy_atoi(value_two),
+                        sequence_mode(choice),
+                    )
+                    .and_then(|name| list.manual_change_changed(0, name))
+                    .err()
+                    .map(proposal_error_hint)
             }
         }
         PromptPreviewKind::DeletePosition => {
@@ -477,13 +483,86 @@ mod tests {
         });
     }
 
+    fn sequence_preview(
+        list: &LegacyList,
+        row: usize,
+    ) -> Result<PromptPreviewConfig, &'static str> {
+        let position = list
+            .sequence_position_by(row, LegacyText::case_insensitive_cmp)
+            .ok_or("missing sequence sample")?;
+        Ok(PromptPreviewConfig {
+            kind: PromptPreviewKind::Sequence(position),
+            sample: list.items()[row].clone(),
+        })
+    }
+
     #[test]
-    fn sequence_pad_extension_and_manual_change_previews_work() {
+    fn sequence_preview_matches_the_focused_proposal_in_all_modes()
+    -> Result<(), Box<dyn std::error::Error>> {
         with_language(Language::English, || {
-            let seq = PromptPreviewConfig {
-                kind: PromptPreviewKind::Sequence,
-                sample: sample_item(r"C:\photos\clip.mp4"),
-            };
+            let mut list = LegacyList::new();
+            for path in [
+                r"C:\a\first.jpg",
+                r"C:\b\second.jpg",
+                r"C:\a\third.jpg",
+                r"c:\A\focused.jpg",
+            ] {
+                list.append(sample_item(path))?;
+            }
+            for (choice, start, expected) in [
+                (0, 1, "focused04.jpg"),
+                (1, 1, "04focused.jpg"),
+                (2, 1, "focused02.jpg"),
+                (3, -1, "01focused.jpg"),
+                (2, i32::MAX, "focused-2147483648.jpg"),
+            ] {
+                let row = 3;
+                let preview = evaluate_prompt_preview(
+                    &sequence_preview(&list, row)?,
+                    &LegacyText::from("2"),
+                    &LegacyText::from(start.to_string()),
+                    choice,
+                );
+                let mut full = list.clone();
+                full.add_sequence_changed(2, start, sequence_mode(choice))?;
+                assert_eq!(
+                    full.items()[row].proposed_name().to_string_lossy(),
+                    expected
+                );
+                assert_eq!(preview.tone, PromptPreviewTone::Changed);
+                assert!(preview.text.ends_with(expected));
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn sequence_preview_uses_proposed_destination_folder() -> Result<(), Box<dyn std::error::Error>>
+    {
+        with_language(Language::English, || {
+            let mut list = LegacyList::new();
+            list.append(sample_item(r"C:\first\first.jpg"))?;
+            list.append(sample_item(r"C:\second\second.jpg"))?;
+            list.unify_destination_parent_changed(&LegacyText::from(r"C:\target"))?;
+            let preview = evaluate_prompt_preview(
+                &sequence_preview(&list, 1)?,
+                &LegacyText::from("2"),
+                &LegacyText::from("1"),
+                2,
+            );
+            assert_eq!(preview.tone, PromptPreviewTone::Changed);
+            assert!(preview.text.ends_with("second02.jpg"));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn sequence_pad_extension_and_manual_change_previews_work()
+    -> Result<(), Box<dyn std::error::Error>> {
+        with_language(Language::English, || {
+            let mut list = LegacyList::new();
+            list.append(sample_item(r"C:\photos\clip.mp4"))?;
+            let seq = sequence_preview(&list, 0)?;
             let appended =
                 evaluate_prompt_preview(&seq, &LegacyText::from("3"), &LegacyText::from("5"), 0);
             assert_eq!(appended.tone, PromptPreviewTone::Changed);
@@ -502,7 +581,8 @@ mod tests {
                 evaluate_prompt_preview(&ext, &LegacyText::from("mkv"), &LegacyText::default(), 0);
             assert_eq!(ext_out.tone, PromptPreviewTone::Changed);
             assert!(ext_out.text.contains("clip.mkv"));
-        });
+            Ok(())
+        })
     }
 
     #[test]
