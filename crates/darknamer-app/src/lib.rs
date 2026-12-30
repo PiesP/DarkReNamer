@@ -2664,6 +2664,53 @@ mod tests {
     }
 
     #[test]
+    fn appearance_spacing_reserves_a_gutter_only_when_scrolling() -> Result<(), &'static str> {
+        for dpi in [96, 120, 144, 168, 192] {
+            let layout = |height| {
+                calculate_appearance_dialog_layout(
+                    dpi,
+                    scale_dip(600, dpi),
+                    height,
+                    false,
+                    AppearanceDialogMetrics::default(),
+                )
+            };
+            let full = layout(scale_dip(600, dpi)).ok_or("missing full settings layout")?;
+            assert_eq!(full.scroll_max, 0);
+            for rect in [full.density_group, full.emphasis_group, full.separator] {
+                assert_eq!(rect.x, full.reset.x);
+                assert_eq!(rect.right(), full.cancel.right());
+            }
+            assert_eq!(
+                full.emphasis_group.y - full.density_group.bottom(),
+                scale_dip(10, dpi)
+            );
+            for options in [
+                full.density_options.as_slice(),
+                full.emphasis_options.as_slice(),
+            ] {
+                for pair in options.windows(2) {
+                    assert_eq!(pair[1].y - pair[0].bottom(), scale_dip(4, dpi));
+                }
+            }
+            assert_eq!(
+                full.ok.y - full.separator.bottom(),
+                scale_dip(6, dpi) + scale_dip(9, dpi)
+            );
+            let short =
+                layout(full.client.height - 1).ok_or("missing scrollable settings layout")?;
+            assert_eq!(short.scroll_max, 1);
+            assert_eq!(
+                short.cancel.right() - short.separator.right(),
+                scale_dip(18, dpi)
+            );
+            assert_eq!(short.density_group.right(), short.separator.right());
+            assert_eq!(short.ok.y - short.footer.y, full.ok.y - full.footer.y);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn advanced_appearance_layout_keeps_every_control_inside_work_area_bounds() {
         for (dpi, width, height) in [
             (96, 360, 300),
@@ -3572,8 +3619,21 @@ mod tests {
                 preference,
             );
             assert_eq!(large.status_chrome.outer.height, scale_dip(28, dpi));
+            assert_eq!(
+                tight.left_buttons[1].y - tight.left_buttons[0].bottom(),
+                scale_dip(8, dpi)
+            );
             for rail in [&large.left_buttons, &large.right_buttons] {
                 assert_eq!(rail[0].y, scale_dip(8, dpi));
+                for start in [1, 4, 7] {
+                    assert_eq!(rail[start].y - rail[start - 1].bottom(), scale_dip(12, dpi));
+                }
+                let separators = calculate_command_rail_separator_layout(rail, dpi);
+                assert_eq!(separators.len(), 3);
+                for separator in separators {
+                    assert_eq!(separator.x - rail[0].x, scale_dip(10, dpi));
+                    assert_eq!(separator.width, rail[0].width - 2 * scale_dip(10, dpi));
+                }
                 for button in rail {
                     assert_eq!(button.x, scale_dip(8, dpi));
                     assert_eq!(button.width, scale_dip(78, dpi));

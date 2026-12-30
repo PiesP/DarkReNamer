@@ -206,7 +206,7 @@ pub(crate) fn calculate_appearance_dialog_layout(
                 .wrapped_option_height
                 .saturating_add(scale_dip(4, dpi)),
         );
-    let row_stride = row_height.saturating_add(scale_dip(2, dpi));
+    let row_stride = row_height.saturating_add(scale_dip(4, dpi));
     // The radio buttons are siblings of the group box. Keep their opaque
     // backgrounds below the full caption when Windows enlarges the font.
     let caption_band =
@@ -242,7 +242,7 @@ pub(crate) fn calculate_appearance_dialog_layout(
     let density_y = horizontal_margin;
     let emphasis_y = density_y
         .saturating_add(density_group_height)
-        .saturating_add(scale_dip(6, dpi));
+        .saturating_add(scale_dip(10, dpi));
     let content_y = emphasis_y
         .saturating_add(emphasis_group_height)
         .saturating_add(scale_dip(6, dpi));
@@ -252,7 +252,7 @@ pub(crate) fn calculate_appearance_dialog_layout(
         .saturating_add(scale_dip(4, dpi));
     let body_content_height = separator_y
         .saturating_add(scale_dip(1, dpi))
-        .saturating_add(scale_dip(12, dpi));
+        .saturating_add(scale_dip(6, dpi));
     let available_footer_width = client_width.saturating_sub(horizontal_margin.saturating_mul(2));
     let compact_footer =
         available_footer_width < button_row_width.saturating_sub(scale_dip(24, dpi));
@@ -287,10 +287,16 @@ pub(crate) fn calculate_appearance_dialog_layout(
         width: client_width,
         height: footer_height,
     };
+    let scroll_max = body_content_height.saturating_sub(body_viewport.height);
+    let scrollbar_width = if scroll_max > 0 {
+        scale_dip(18, dpi)
+    } else {
+        0
+    };
     let body_bounds = LayoutRect {
         x: 0,
         y: 0,
-        width: client_width.saturating_sub(scale_dip(18, dpi)),
+        width: client_width.saturating_sub(scrollbar_width),
         height: body_content_height,
     };
     let content_width = body_bounds
@@ -345,7 +351,7 @@ pub(crate) fn calculate_appearance_dialog_layout(
         client,
         body_viewport,
         body_content_height,
-        scroll_max: body_content_height.saturating_sub(body_viewport.height),
+        scroll_max,
         scroll_page: body_viewport.height,
         footer,
         compact_footer,
@@ -945,7 +951,7 @@ pub(crate) fn calculate_command_rail_separator_layout(
             .saturating_add(pair[0].width)
             .max(pair[1].x.saturating_add(pair[1].width));
         let rail_width = right.saturating_sub(left);
-        let inset = scale_dip(6, dpi).max(0).min(rail_width.saturating_div(2));
+        let inset = scale_dip(10, dpi).max(0).min(rail_width.saturating_div(2));
         separators.push(LayoutRect {
             x: left.saturating_add(inset),
             y: gap_top.saturating_add(gap.saturating_sub(height) / 2),
@@ -1652,18 +1658,30 @@ pub(crate) fn calculate_main_layout_with_safety(
                 .rail_width
                 .saturating_add(growth)
                 .min(metrics.rail_width.max(scale_dip(78, dpi)));
-            let required = required_command_rail_height(&LEFT_RAIL, metrics)
-                .ok()?
-                .max(required_command_rail_height(&RIGHT_RAIL, metrics).ok()?);
-            let extra = rail_height.saturating_sub(required).max(0);
+            let required = |metrics| {
+                let left = required_command_rail_height(&LEFT_RAIL, metrics).ok()?;
+                let right = required_command_rail_height(&RIGHT_RAIL, metrics).ok()?;
+                Some(left.max(right))
+            };
+            let extra = rail_height.saturating_sub(required(metrics)?).max(0);
             metrics.rail_top_padding = scale_dip(8, dpi).min(extra / 2);
             let count =
                 i32::try_from(LEFT_RAIL.command_count().max(RIGHT_RAIL.command_count())).ok()?;
             let growth = (extra - 2 * metrics.rail_top_padding).checked_div(count)?;
-            metrics.button_height = metrics
-                .button_height
-                .saturating_add(growth)
-                .min(metrics.button_height.max(scale_dip(44, dpi)));
+            // Expand gaps only if both rails can keep full-height buttons and bottom padding.
+            let spacious = UiMetrics {
+                button_height: metrics.button_height.max(scale_dip(44, dpi)),
+                group_gap: scale_dip(12, dpi),
+                ..metrics
+            };
+            if required(spacious)? <= rail_height {
+                metrics = spacious;
+            } else {
+                metrics.button_height = metrics
+                    .button_height
+                    .saturating_add(growth)
+                    .min(spacious.button_height);
+            }
         }
         let mut left = calculate_command_rail_layout(&LEFT_RAIL, rail_height, metrics).ok()?;
         let mut right = calculate_command_rail_layout(&RIGHT_RAIL, rail_height, metrics).ok()?;

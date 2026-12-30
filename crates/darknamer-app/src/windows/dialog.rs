@@ -103,11 +103,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_MENU, VK_SHIFT, VK_TAB,
 };
-#[cfg(test)]
 use windows_sys::Win32::UI::Shell::DefSubclassProc;
-#[cfg(test)]
 use windows_sys::Win32::UI::Shell::RemoveWindowSubclass;
-#[cfg(test)]
 use windows_sys::Win32::UI::Shell::SetWindowSubclass;
 use windows_sys::Win32::UI::WindowsAndMessaging::BN_CLICKED;
 #[cfg(test)]
@@ -699,6 +696,7 @@ fn redraw_prompt(window: HWND, slot: *mut PromptStateSlot) {
                 RDW_INVALIDATE
                     | RDW_ERASE
                     | RDW_ALLCHILDREN
+                    | windows_sys::Win32::Graphics::Gdi::RDW_FRAME
                     | windows_sys::Win32::Graphics::Gdi::RDW_ERASENOW
                     | windows_sys::Win32::Graphics::Gdi::RDW_UPDATENOW,
             )
@@ -1509,6 +1507,140 @@ fn reserve_validation_space(window: HWND, font: HFONT, layout: &mut PromptLayout
     }
 }
 
+// A single-line native EDIT ignores EM_SETRECT. Move the client origin instead,
+// keeping the full field clickable and leaving selection, IME and scrolling to Windows.
+unsafe extern "system" fn prompt_edit_subclass(
+    edit: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    top_padding: usize,
+) -> LRESULT {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HTCLIENT, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT,
+    };
+    if message == WM_NCDESTROY {
+        // SAFETY: terminal callback for this child. No heap or parent state is retained.
+        unsafe { RemoveWindowSubclass(edit, Some(prompt_edit_subclass), id) };
+    }
+    // SAFETY: forward the original native edit message exactly once.
+    let result = unsafe { DefSubclassProc(edit, message, wparam, lparam) };
+    match message {
+        WM_NCCALCSIZE if lparam != 0 => {
+            // SAFETY: both forms supply a writable RECT at offset zero (rgrc[0]
+            // for NCCALCSIZE_PARAMS). Keep the frame outside the editable client.
+            let client = unsafe { &mut *(lparam as *mut RECT) };
+            client.left = client.left.saturating_add(1).min(client.right);
+            client.right = client.right.saturating_sub(1).max(client.left);
+            client.top = client
+                .top
+                .saturating_add(top_padding as i32)
+                .min(client.bottom);
+            client.bottom = client.bottom.saturating_sub(1).max(client.top);
+            0
+        }
+        WM_NCHITTEST => {
+            let x = lparam as i16 as i32;
+            let y = (lparam >> 16) as i16 as i32;
+            let mut bounds = RECT::default();
+            // SAFETY: read the frame in the same screen coordinates as WM_NCHITTEST.
+            if unsafe { GetWindowRect(edit, &mut bounds) } != 0
+                && x > bounds.left
+                && x < bounds.right - 1
+                && y > bounds.top
+                && y < bounds.top + top_padding as i32
+            {
+                HTCLIENT as LRESULT
+            } else {
+                result
+            }
+        }
+        WM_NCPAINT => {
+            paint_edit_padding(edit, top_padding as i32);
+            result
+        }
+        _ => result,
+    }
+}
+
+fn paint_edit_padding(edit: HWND, padding: i32) {
+    use windows_sys::Win32::Graphics::Gdi::{
+        COLOR_WINDOWFRAME, FrameRect, GetSysColorBrush, GetWindowDC, HBRUSH,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetParent;
+
+    let mut bounds = RECT::default();
+    // SAFETY: query the live child after native frame processing. No parent
+    // reference or brush is held across the color request.
+    unsafe {
+        if GetWindowRect(edit, &mut bounds) == 0 {
+            return;
+        }
+        let dc = GetWindowDC(edit);
+        if dc.is_null() {
+            return;
+        }
+        let frame = RECT {
+            left: 0,
+            top: 0,
+            right: bounds.right - bounds.left,
+            bottom: bounds.bottom - bounds.top,
+        };
+        FrameRect(dc, &frame, GetSysColorBrush(COLOR_WINDOWFRAME));
+        let brush = SendMessageW(
+            GetParent(edit),
+            WM_CTLCOLOREDIT,
+            dc as WPARAM,
+            edit as LPARAM,
+        ) as HBRUSH;
+        if !brush.is_null() {
+            let band = RECT {
+                left: 1,
+                top: 1,
+                right: frame.right - 1,
+                bottom: padding.min(frame.bottom - 1),
+            };
+            FillRect(dc, &band, brush);
+        }
+        ReleaseDC(edit, dc);
+    }
+}
+
+fn place_prompt_edit(edit: HWND, rect: LayoutRect, dpi: u32, line_height: i32) {
+    use windows_sys::Win32::UI::Controls::EM_SETMARGINS;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EC_LEFTMARGIN, EC_RIGHTMARGIN, SWP_FRAMECHANGED,
+    };
+
+    let padding = if line_height > 0 {
+        ((rect.height - line_height) / 2).max(1)
+    } else {
+        1
+    };
+    let margin = scale_dip(5, dpi).min(rect.width / 4).clamp(0, 0xfffe) as LPARAM;
+    // SAFETY: this UI-thread edit owns only a scalar padding value. Recalculate
+    // the frame even when a font refresh preserves the outer dimensions.
+    unsafe {
+        SetWindowSubclass(edit, Some(prompt_edit_subclass), 1, padding as usize);
+        SetWindowPos(
+            edit,
+            null_mut(),
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
+        );
+        SendMessageW(
+            edit,
+            EM_SETMARGINS,
+            (EC_LEFTMARGIN | EC_RIGHTMARGIN) as WPARAM,
+            margin | (margin << 16),
+        );
+    }
+}
+
 fn arrange_prompt(window: HWND, state: &mut PromptState, center_on_owner: bool, text_scale: f64) {
     let fields = PromptFields {
         value_one: !state.spec.label_one.is_empty(),
@@ -1540,14 +1672,20 @@ fn arrange_prompt(window: HWND, state: &mut PromptState, center_on_owner: bool, 
         }
         move_prompt_control(control, rect);
     };
-    if let Some(rect) = layout.edit_one {
-        move_prompt_control(state.edit_one, rect);
+    for (edit, rect) in [
+        (state.edit_one, layout.edit_one),
+        (state.edit_two, layout.edit_two),
+    ] {
+        if let Some(rect) = rect {
+            if state.read_only {
+                move_prompt_control(edit, rect);
+            } else {
+                place_prompt_edit(edit, rect, state.dpi, measured.line_height);
+            }
+        }
     }
     if let Some(rect) = layout.label_one {
         place_label(state.label_one, rect);
-    }
-    if let Some(rect) = layout.edit_two {
-        move_prompt_control(state.edit_two, rect);
     }
     if let Some(rect) = layout.label_two {
         place_label(state.label_two, rect);
@@ -1931,13 +2069,13 @@ fn create_prompt_edit(parent: HWND, value: &LegacyText, id: u16) -> io::Result<H
     if value.len() > MAX_PROMPT_TEXT_UTF16_UNITS {
         return Err(prompt_text_too_long(value.len()));
     }
-    let edit = child(
-        parent,
-        "EDIT",
-        "",
-        id,
-        WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32,
-    )?;
+    let edit = child(parent, "EDIT", "", id, WS_TABSTOP | ES_AUTOHSCROLL as u32)?;
+    // EDIT paints WS_BORDER inside its client area. Keep the frame fixed to the
+    // outer bounds while centering only the editable line on each font change.
+    // SAFETY: install on the new, parent-owned UI-thread child with scalar data.
+    if unsafe { SetWindowSubclass(edit, Some(prompt_edit_subclass), 1, 1) } == 0 {
+        return Err(io::Error::other("cannot install the prompt edit frame"));
+    }
     let mut terminated = value.units().to_vec();
     terminated.push(0);
     // SAFETY: edit is the live standard EDIT just created. The first message
@@ -3955,6 +4093,72 @@ mod tests {
                         && layout.cancel.bottom() <= bounds.height
                 );
             });
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn native_prompt_edits_center_the_line_and_keep_the_padding_clickable() -> io::Result<()> {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+        use windows_sys::Win32::UI::Controls::{EM_GETMARGINS, EM_POSFROMCHAR};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{HTCLIENT, WM_NCHITTEST};
+
+        let owner = PromptTestOwner::create()?;
+        let prompt = create_prompt_window(
+            owner.0,
+            prompt_test_appearance(AppThemeMode::Light),
+            prompt_test_spec(),
+            false,
+        )?;
+        let window = prompt.window;
+        // SAFETY: exercise a font refresh on the live parent without retaining a state lease.
+        unsafe { SendMessageW(window, WM_FONTCHANGE, 0, 0) };
+        let (edits, dpi, font) = {
+            let lease = prompt.lease()?;
+            let state = lease.state();
+            (
+                [state.edit_one, state.edit_two],
+                state.dpi,
+                state.font.as_raw(),
+            )
+        };
+        let line = measured_prompt_text(window, font, "Mg", 512).height;
+        assert!(line > 0);
+        for edit in edits {
+            let mut bounds = RECT::default();
+            let mut origin = POINT::default();
+            // SAFETY: query copied metrics of both live non-empty single-line controls.
+            let (margins, pos) = unsafe {
+                if GetWindowRect(edit, &mut bounds) == 0 || ClientToScreen(edit, &mut origin) == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                (
+                    SendMessageW(edit, EM_GETMARGINS, 0, 0),
+                    SendMessageW(edit, EM_POSFROMCHAR, 0, 0),
+                )
+            };
+            let margin = scale_dip(5, dpi);
+            assert_eq!(margins as u32, (margin | margin << 16) as u32);
+            assert_ne!(pos, -1);
+            assert_eq!(origin.x - bounds.left, 1);
+            assert_eq!(
+                origin.y - bounds.top,
+                (bounds.bottom - bounds.top - line) / 2
+            );
+            let top = origin.y + (pos >> 16) as i16 as i32 - bounds.top;
+            let bottom = bounds.bottom - bounds.top - top - line;
+            assert!(
+                (top - bottom).abs() <= 2,
+                "unbalanced edit insets {top}/{bottom}"
+            );
+            let hit = |x: i32, y: i32| {
+                let point = (x as u16 as LPARAM) | ((y as u16 as LPARAM) << 16);
+                // SAFETY: WM_NCHITTEST receives only packed screen coordinates.
+                unsafe { SendMessageW(edit, WM_NCHITTEST, 0, point) }
+            };
+            assert_eq!(hit(bounds.left + 5, bounds.top + 1), HTCLIENT as LRESULT);
+            assert_ne!(hit(bounds.left - 4, bounds.top + 1), HTCLIENT as LRESULT);
         }
         Ok(())
     }
