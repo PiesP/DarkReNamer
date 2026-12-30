@@ -3232,8 +3232,12 @@ mod tests {
                 );
                 assert_eq!(empty.safety.height, measured.empty_safety_wrapped_height);
                 assert!(empty.safety.bottom() <= list.bottom());
-                assert!(empty.instruction.bottom() < empty.add.y);
-                assert!(empty.add.bottom() < empty.safety.y);
+                let spare = extra - (empty.add.height - scale_dip(28, dpi));
+                assert_eq!(
+                    empty.add.y - empty.instruction.bottom(),
+                    (scale_dip(8, dpi) + spare).min(scale_dip(12, dpi))
+                );
+                assert_eq!(empty.safety.y - empty.add.bottom(), scale_dip(12, dpi));
             }
         }
     }
