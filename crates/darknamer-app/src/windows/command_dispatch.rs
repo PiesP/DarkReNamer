@@ -486,24 +486,23 @@ mod accelerator_tests {
     }
 }
 
+fn next_list_index(list: HWND, after: i32, state: u32) -> Option<i32> {
+    if list.is_null() {
+        return None;
+    }
+    // SAFETY: LVM_GETNEXTITEM carries only an index and a state mask, no pointers.
+    // A failed message can return zero. Never enumerate the same row twice.
+    let index =
+        unsafe { SendMessageW(list, LVM_GETNEXTITEM, after as usize, state as isize) } as i32;
+    (index > after).then_some(index)
+}
+
 pub(super) fn selected_indices(list: HWND) -> Vec<usize> {
     let mut indices = Vec::new();
-    let mut index = -1_i32;
-    loop {
-        // SAFETY: list is the live AppState ListView HWND and LVM_GETNEXTITEM uses
-        // only index/state values, with no pointer payload.
-        index = unsafe {
-            SendMessageW(
-                list,
-                LVM_GETNEXTITEM,
-                index as usize,
-                LVNI_SELECTED as isize,
-            ) as i32
-        };
-        if index < 0 {
-            break;
-        }
+    let mut after = -1;
+    while let Some(index) = next_list_index(list, after, LVNI_SELECTED) {
         indices.push(index as usize);
+        after = index;
     }
     indices
 }
@@ -536,10 +535,7 @@ pub(super) fn select_rows(list: HWND, rows: &[usize]) {
 }
 
 pub(super) fn focused_index(list: HWND) -> Option<usize> {
-    // SAFETY: list is the live AppState ListView HWND and LVM_GETNEXTITEM carries
-    // only the focused-state mask, with no pointer payload.
-    let index = unsafe { SendMessageW(list, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize) };
-    (index >= 0).then_some(index as usize)
+    next_list_index(list, -1, LVNI_FOCUSED).map(|row| row as usize)
 }
 
 pub(super) fn select_rows_with_focus(list: HWND, rows: &[usize], focused: Option<usize>) {
@@ -1153,15 +1149,17 @@ pub(super) fn prompt_spec(
 
 fn sample_preview_row(state: &AppState) -> Option<usize> {
     let len = state.model.len();
+    if len == 0 {
+        return None;
+    }
     focused_index(state.list_window)
         .filter(|&row| row < len)
         .or_else(|| {
-            selected_indices(state.list_window)
-                .first()
-                .copied()
+            next_list_index(state.list_window, -1, LVNI_SELECTED)
+                .map(|row| row as usize)
                 .filter(|&row| row < len)
         })
-        .or_else(|| (len > 0).then_some(0))
+        .or(Some(0))
 }
 
 fn sample_preview(state: &AppState, kind: PromptPreviewKind) -> Option<PromptPreviewConfig> {
@@ -2260,12 +2258,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_uninitialized_list_has_no_focus_or_selection() {
+        let list = std::ptr::null_mut();
+        assert_eq!(focused_index(list), None);
+        assert!(selected_indices(list).is_empty());
+    }
+
+    #[test]
     fn choice_prompts_keep_a_distinct_localized_label_and_default() -> io::Result<()> {
         use crate::i18n::{Language, with_language};
         let directory = tempfile::tempdir()?;
         let mut state = AppState::new(crate::windows::initialize_safe_runtime_at(
             directory.path(),
         )?);
+        assert!(sample_preview_row(&state).is_none());
+        assert!(sample_sequence_preview(&state).is_none());
         for language in [Language::Korean, Language::English, Language::Japanese] {
             with_language(language, || -> io::Result<()> {
                 for (command, label, first, count) in [
