@@ -124,7 +124,7 @@ IME および Explorer ドラッグ＆ドロップを対象としません。Dar
 DarkNamer は元々 [`darkwalker`](https://blog.naver.com/darkwalk77) によって
 開発されました。上流 Git リポジトリには MIT License の下で
 `Copyright (c) 2018 Seo, Jang-won` と記載されています。Rust 移植版は同じ
-条件で `Copyright (c) 2026 PiesP` を追加します。
+条件で `Copyright (c) 2026-2027 PiesP` を追加します。
 
 完全な帰属と組み込みリソースの来歴は `LICENSE`、
 `THIRD_PARTY_NOTICES.md`、各パッケージの通知を参照してください。DarkReNamer

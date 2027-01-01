@@ -113,7 +113,7 @@ VM-Automated v2는 관찰된 제품 안전성, 필수 실행 환경, 소유 자�
 DarkNamer는 원래 [`darkwalker`](https://blog.naver.com/darkwalk77)가
 개발했습니다. 원본 Git 저장소에는 MIT License에 따라
 `Copyright (c) 2018 Seo, Jang-won`이 표시되어 있습니다. Rust 포트는 같은
-조건으로 `Copyright (c) 2026 PiesP`를 추가합니다.
+조건으로 `Copyright (c) 2026-2027 PiesP`를 추가합니다.
 
 전체 출처와 포함 리소스의 유래는 `LICENSE`, `THIRD_PARTY_NOTICES.md`, 패키지별
 고지에서 확인할 수 있습니다. 원본 DarkNamer 관리자가 아니라 이 저장소에
