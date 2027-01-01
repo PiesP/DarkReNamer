@@ -144,7 +144,7 @@ in [Windows acceptance history](docs/history/WINDOWS-ACCEPTANCE.md).
 DarkNamer was originally developed by
 [`darkwalker`](https://blog.naver.com/darkwalk77). The upstream Git repository
 carries `Copyright (c) 2018 Seo, Jang-won` under the MIT License. The Rust port
-adds `Copyright (c) 2026 PiesP` under the same terms.
+adds `Copyright (c) 2026-2027 PiesP` under the same terms.
 
 See `LICENSE`, `THIRD_PARTY_NOTICES.md`, and the package-level notices for full
 attribution and embedded-resource provenance. Report DarkReNamer bugs in this
